@@ -1,22 +1,36 @@
 <script setup>
-import { ref, watch, onBeforeUnmount } from 'vue';
+import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { t } from '../../i18n/index.mjs';
 const props = defineProps({ document: Object, pageNumber: Number, zoom: Number, active: Boolean });
 const emit = defineEmits(['navigate']),
-  links = ref([]);
+  baseLinks = ref([]),
+  links = computed(() =>
+    baseLinks.value.map((link) => ({
+      ...link,
+      style: {
+        left: link.x * props.zoom + 'px',
+        top: link.y * props.zoom + 'px',
+        width: link.width * props.zoom + 'px',
+        height: link.height * props.zoom + 'px',
+      },
+    })),
+  );
 let generation = 0;
 watch(
-  () => [props.document, props.pageNumber, props.zoom, props.active],
-  async () => {
+  [() => props.document, () => props.pageNumber, () => props.active],
+  async ([document, pageNumber, active]) => {
     const token = ++generation;
-    links.value = [];
-    if (!props.active || !props.document) return;
+    baseLinks.value = [];
+    if (!active || !document) return;
     try {
-      const page = await props.document.getPage(props.pageNumber),
+      const page = await document.getPage(pageNumber),
         annotations = await page.getAnnotations({ intent: 'display' });
       if (token !== generation) return;
-      const viewport = page.getViewport({ scale: props.zoom });
-      links.value = annotations
+      // PDF link geometry is stable in page coordinates; only its projection
+      // into CSS pixels changes with zoom. Keep the asynchronous PDF work off
+      // the zoom watcher and project the cached boxes reactively above.
+      const viewport = page.getViewport({ scale: 1 });
+      baseLinks.value = annotations
         .filter((a) => a.subtype === 'Link' && a.dest && a.rect)
         .flatMap((a) => {
           const regions = [];
@@ -35,12 +49,10 @@ watch(
             return {
               id: a.id + ':' + index,
               dest: a.dest,
-              style: {
-                left: left + 'px',
-                top: top + 'px',
-                width: Math.max(...xs) - left + 'px',
-                height: Math.max(...ys) - top + 'px',
-              },
+              x: left,
+              y: top,
+              width: Math.max(...xs) - left,
+              height: Math.max(...ys) - top,
             };
           });
         });

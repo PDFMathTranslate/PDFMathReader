@@ -3,7 +3,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, readFile, stat, unlink, writeFile } from 'node:fs/promises';
 import { basename, dirname, extname, isAbsolute, join, relative } from 'node:path';
-import { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } from 'pdf-lib';
 import { replaceFile } from '../../runtime/node/atomic-file.mjs';
 import { validateQuickLinks } from '../../shared/quick-links.mjs';
 
@@ -23,6 +22,12 @@ const PDF_MAGIC = Buffer.from('%PDF');
 const TRANSFER_KEY = 'PDFMathReaderTransfer';
 const TRANSFER_MARKER_KEY = 'PDFMathReaderTransferMetadata';
 const TRANSFER_MARKER = 'PDFMathReaderTransferMetadata:v1';
+let pdfLib;
+
+function loadPdfLib() {
+  pdfLib ??= import('pdf-lib');
+  return pdfLib;
+}
 
 export class CompanionDocumentError extends Error {
   constructor(message, code, status = 400, details = {}) {
@@ -250,11 +255,12 @@ function validateAnnotations(value) {
   return value.map((annotation, index) => validateAnnotation(annotation, index));
 }
 
-function textValue(dict, key) {
+function textValue(dict, key, { PDFHexString, PDFName, PDFString }) {
   return dict?.lookupMaybe(PDFName.of(key), PDFString, PDFHexString)?.decodeText() || '';
 }
 
-function transferText(pdf) {
+function transferText(pdf, pdfTypes) {
+  const { PDFDict, PDFHexString, PDFName, PDFString } = pdfTypes;
   const info = pdf.context.lookupMaybe(pdf.context.trailerInfo.Info, PDFDict);
   const infoValue = info?.lookupMaybe(PDFName.of(TRANSFER_KEY), PDFString, PDFHexString);
   if (infoValue) return infoValue.decodeText();
@@ -264,8 +270,8 @@ function transferText(pdf) {
     if (!annots) continue;
     for (let index = 0; index < annots.size(); index++) {
       const dict = annots.lookupMaybe(index, PDFDict);
-      if (textValue(dict, TRANSFER_MARKER_KEY) !== TRANSFER_MARKER) continue;
-      const value = textValue(dict, TRANSFER_KEY);
+      if (textValue(dict, TRANSFER_MARKER_KEY, pdfTypes) !== TRANSFER_MARKER) continue;
+      const value = textValue(dict, TRANSFER_KEY, pdfTypes);
       if (value) values.push(value);
     }
   }
@@ -274,8 +280,10 @@ function transferText(pdf) {
 
 async function transferMetadata(bytes, pageCount) {
   try {
+    const { PDFDict, PDFDocument, PDFHexString, PDFName, PDFString } = await loadPdfLib();
+    const pdfTypes = { PDFDict, PDFHexString, PDFName, PDFString };
     const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
-    const value = transferText(pdf);
+    const value = transferText(pdf, pdfTypes);
     if (!value || Buffer.byteLength(value, 'utf8') > 4 * 1024 * 1024) return undefined;
     const payload = JSON.parse(value);
     if (payload?.version !== 1) return undefined;
@@ -508,6 +516,7 @@ async function parsePDF(bytes, maxDocumentBytes, { allowEncrypted = false } = {}
     fail('The document is not a readable PDF.', 'INVALID_DOCUMENT', 400);
   let pdf;
   try {
+    const { PDFDocument } = await loadPdfLib();
     pdf = await PDFDocument.load(bytes, {
       updateMetadata: false,
       ignoreEncryption: allowEncrypted,

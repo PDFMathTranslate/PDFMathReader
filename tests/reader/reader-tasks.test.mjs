@@ -14,10 +14,12 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture() {
+function fixture({ statusResponses = [] } = {}) {
   const posts = [];
   const gates = [];
   const deletes = [];
+  const statuses = [];
+  const foreground = ref(true);
   const api = async (path, options = {}) => {
     if (path === '/api/reader-tasks') {
       const body = JSON.parse(options.body);
@@ -25,6 +27,11 @@ function fixture() {
       posts.push(body);
       gates.push({ body, ...gate });
       return gate.promise;
+    }
+    if (path.startsWith('/api/reader-tasks/') && !options.method) {
+      const index = statuses.length;
+      statuses.push(index);
+      return statusResponses[Math.min(index, statusResponses.length - 1)] || null;
     }
     if (path.startsWith('/api/reader-tasks/') && options.method === 'DELETE') {
       deletes.push(path);
@@ -67,14 +74,14 @@ function fixture() {
       activeGlossary: ref([]),
       currentTranslationService: ref({ id: 'auto', values: {} }),
     },
-    activity: { foreground: ref(true) },
+    activity: { foreground },
     actions: {
       backendRequests: { api },
       preferencePersistence: { currentKernelAdvancedOptions: () => ({}) },
       translationScope: { readingTranslationPages: () => [] },
     },
   });
-  return { tasks, posts, gates, deletes, session, preferences };
+  return { tasks, posts, gates, deletes, statuses, foreground, session, preferences };
 }
 
 async function waitFor(predicate) {
@@ -178,4 +185,167 @@ test('sends the page count and the skip-references setting only when enabled', a
   f.gates[1].resolve(response('task-2', f.gates[1].body));
   await second;
   assert.equal(f.posts[1].settings.skipReferences, true);
+});
+
+test('waitForPage polls progress without fetching a running page', async () => {
+  const f = fixture({
+    statusResponses: [
+      {
+        id: 'task-1',
+        state: 'running',
+        pages: [{ number: 1, state: 'queued', progress: null }],
+        completed: 0,
+        total: 1,
+      },
+      {
+        id: 'task-1',
+        state: 'running',
+        pages: [{ number: 1, state: 'running', progress: { percent: 37 } }],
+        completed: 0,
+        total: 1,
+      },
+      {
+        id: 'task-1',
+        state: 'complete',
+        pages: [{ number: 1, state: 'done', progress: null }],
+        completed: 1,
+        total: 1,
+      },
+    ],
+  });
+  const originalFetch = globalThis.fetch;
+  const pageRequests = [];
+  const progress = [];
+  globalThis.fetch = async (url) => {
+    pageRequests.push(url);
+    return Response.json({ paragraphs: [] });
+  };
+  try {
+    const pending = f.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => f.gates.length === 1);
+    f.gates[0].resolve(response('task-1', f.gates[0].body));
+    await pending;
+    const result = await f.tasks.waitForPage(1, { onProgress: (value) => progress.push(value) });
+    assert.equal(result.kind, 'inspector');
+    assert.equal(pageRequests.length, 1);
+    assert.deepEqual(progress, [null, { percent: 37 }, null]);
+    assert.equal(f.statuses.length, 3);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('waitForPage falls back to the page endpoint when state is missing', async () => {
+  const f = fixture({
+    statusResponses: [
+      {
+        id: 'task-1',
+        state: 'complete',
+        pages: [{ number: 1 }],
+        completed: 1,
+        total: 1,
+      },
+    ],
+  });
+  const originalFetch = globalThis.fetch;
+  const pageRequests = [];
+  globalThis.fetch = async (url) => {
+    pageRequests.push(url);
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const pending = f.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => f.gates.length === 1);
+    f.gates[0].resolve(response('task-1', f.gates[0].body));
+    await pending;
+    const result = await f.tasks.waitForPage(1);
+    assert.equal(result.kind, 'empty');
+    assert.equal(pageRequests.length, 1);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+test('waitForPage stops on failed, cancelled, switched, or background tasks', async () => {
+  const failed = fixture({
+    statusResponses: [
+      {
+        id: 'task-1',
+        state: 'failed',
+        pages: [{ number: 1, state: 'failed', error: 'provider failed' }],
+        completed: 1,
+        total: 1,
+      },
+    ],
+  });
+  const originalFetch = globalThis.fetch;
+  let pageRequests = 0;
+  globalThis.fetch = async () => {
+    pageRequests++;
+    return new Response(null, { status: 204 });
+  };
+  try {
+    const pending = failed.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => failed.gates.length === 1);
+    failed.gates[0].resolve(response('task-1', failed.gates[0].body));
+    await pending;
+    await assert.rejects(failed.tasks.waitForPage(1), /provider failed/);
+    assert.equal(pageRequests, 0);
+
+    const cancelled = fixture({
+      statusResponses: [
+        {
+          id: 'task-1',
+          state: 'cancelled',
+          pages: [{ number: 1, state: 'cancelled', progress: null }],
+          completed: 1,
+          total: 1,
+        },
+      ],
+    });
+    const cancelledPending = cancelled.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => cancelled.gates.length === 1);
+    cancelled.gates[0].resolve(response('task-1', cancelled.gates[0].body));
+    await cancelledPending;
+    assert.equal(await cancelled.tasks.waitForPage(1), null);
+
+    const switchedStatus = deferred();
+    const switched = fixture({ statusResponses: [switchedStatus.promise] });
+    const switchedPending = switched.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => switched.gates.length === 1);
+    switched.gates[0].resolve(response('task-1', switched.gates[0].body));
+    await switchedPending;
+    const switchedWait = switched.tasks.waitForPage(1);
+    await waitFor(() => switched.statuses.length === 1);
+    switched.session.epoch = 2;
+    switchedStatus.resolve({
+      id: 'task-1',
+      state: 'complete',
+      pages: [{ number: 1, state: 'done', progress: null }],
+      completed: 1,
+      total: 1,
+    });
+    assert.equal(await switchedWait, null);
+
+    const background = fixture({
+      statusResponses: [
+        {
+          id: 'task-1',
+          state: 'complete',
+          pages: [{ number: 1, state: 'done', progress: null }],
+          completed: 1,
+          total: 1,
+        },
+      ],
+    });
+    const backgroundPending = background.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => background.gates.length === 1);
+    background.gates[0].resolve(response('task-1', background.gates[0].body));
+    await backgroundPending;
+    background.foreground.value = false;
+    assert.equal(await background.tasks.waitForPage(1), null);
+    assert.equal(background.statuses.length, 0);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

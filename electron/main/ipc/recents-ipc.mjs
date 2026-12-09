@@ -216,6 +216,7 @@ export function registerRecentsIPC({
     'setThumbnail',
     'setView',
     'setTranslationStatus',
+    'setViewAndTranslationStatus',
     'setTranslation',
   ])
     handle('recents:' + action, async (event, value) => {
@@ -359,6 +360,8 @@ export function registerRecentsIPC({
       if (action === 'setView') return recents.setView(value?.id, value?.view);
       if (action === 'setTranslationStatus')
         return recents.setTranslationStatus(value?.id, value?.status);
+      if (action === 'setViewAndTranslationStatus')
+        return recents.setViewAndTranslationStatus(value?.id, value?.view, value?.status);
       if (action === 'setTranslation') return recents.setTranslation(value?.id, value?.choice);
       const state = registry.stateFor(target);
       const ownership = companionOwnership?.(target);

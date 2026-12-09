@@ -53,6 +53,7 @@ const props = defineProps({
   crop: { type: Object, default: () => ({ x: 0, y: 0 }) },
   zoom: Number,
   annotations: Array,
+  quickLinks: { type: Array, default: () => [] },
   translated: Boolean,
   selectedAnnotation: String,
 });
@@ -169,10 +170,13 @@ function rectsShown(a) {
 }
 // Measure the displayed page once for a shared margin rail, including async PDF text.
 const noteRail = computed(() => {
+  if (!visible.value.length && !props.quickLinks.length) return null;
   layoutVersion.value;
+  let right = 0;
+  // ReadingAnnotations stays mounted so a new selection can create the first
+  // annotation; only content needing the shared rail reaches this measurement.
   const host = props.host(),
     bounds = host?.getBoundingClientRect();
-  let right = 0;
   if (bounds)
     for (const span of host.querySelectorAll(
       '.reading-text-layer span,.reading-paragraph .paragraph-text',

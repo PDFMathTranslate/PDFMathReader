@@ -8,10 +8,13 @@ export function useAnnotationPersistence(notifyCopy) {
     annotationToast = ref(null);
   let annotationToastTimer,
     annotationWrites = Promise.resolve(),
+    pendingAnnotationWrites = new Map(),
     latestAnnotationWrite,
     latestAnnotationSnapshot,
+    latestAnnotationBarrier,
     annotationFlush;
   const annotationSaved = new Set();
+  const observedAnnotationWrites = new WeakSet();
   function annotationNotice(value) {
     clearTimeout(annotationToastTimer);
     annotationToast.value = value;
@@ -31,9 +34,25 @@ export function useAnnotationPersistence(notifyCopy) {
     }
   }
   function enqueueAnnotationWrite(snapshot) {
-    const write = annotationWrites.then(() => persistAnnotations(snapshot));
+    const pending = pendingAnnotationWrites.get(snapshot.key);
+    if (pending) {
+      pending.snapshot = snapshot;
+      return { write: pending.write, barrier: annotationWrites };
+    }
+    const task = { snapshot };
+    const write = annotationWrites.then(() => {
+      pendingAnnotationWrites.delete(snapshot.key);
+      return persistAnnotations(task.snapshot);
+    });
+    pendingAnnotationWrites.set(snapshot.key, task);
+    task.write = write;
     annotationWrites = write.catch(() => {});
-    return write;
+    return { write, barrier: annotationWrites };
+  }
+  function observeAnnotationWrite(write) {
+    if (observedAnnotationWrites.has(write)) return;
+    observedAnnotationWrites.add(write);
+    void write.catch(reportAnnotationFailure);
   }
   function reportAnnotationFailure(error) {
     notifyCopy(t('annotations.saveFailed', { error: error.message }), 5000);
@@ -48,29 +67,33 @@ export function useAnnotationPersistence(notifyCopy) {
         return a;
       }),
     };
-    const write = enqueueAnnotationWrite(snapshot);
+    const { write, barrier } = enqueueAnnotationWrite(snapshot);
     latestAnnotationSnapshot = snapshot;
     latestAnnotationWrite = write;
-    void write.catch(reportAnnotationFailure);
+    latestAnnotationBarrier = barrier;
+    observeAnnotationWrite(write);
   }
   async function flushLatestAnnotations() {
     while (latestAnnotationWrite) {
       const write = latestAnnotationWrite,
-        snapshot = latestAnnotationSnapshot;
+        barrier = latestAnnotationBarrier;
       try {
+        await barrier;
         await write;
       } catch {
         if (latestAnnotationWrite !== write) continue;
-        const retry = enqueueAnnotationWrite(snapshot);
-        latestAnnotationWrite = retry;
-        void retry.catch(reportAnnotationFailure);
+        const retry = enqueueAnnotationWrite(latestAnnotationSnapshot);
+        latestAnnotationWrite = retry.write;
+        latestAnnotationBarrier = retry.barrier;
+        observeAnnotationWrite(retry.write);
         try {
-          await retry;
+          await retry.barrier;
+          await retry.write;
         } catch (retryError) {
-          if (latestAnnotationWrite !== retry) continue;
+          if (latestAnnotationWrite !== retry.write) continue;
           throw retryError;
         }
-        if (latestAnnotationWrite !== retry) continue;
+        if (latestAnnotationWrite !== retry.write) continue;
       }
       if (latestAnnotationWrite === write) return;
     }

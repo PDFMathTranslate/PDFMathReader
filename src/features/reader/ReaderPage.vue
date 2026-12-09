@@ -445,6 +445,7 @@ function fit(el, b) {
             :crop="cropGeometry"
             :zoom="zoom"
             :annotations="displayAnnotations"
+            :quick-links="quickLinks"
             :selected-annotation="selectedAnnotation"
             :translated="translations"
             @rail="commentRail = $event"

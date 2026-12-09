@@ -1,4 +1,4 @@
-import { nextTick } from 'vue';
+import { computed, nextTick } from 'vue';
 import { t } from '../../i18n/index.mjs';
 import {
   cropFromView,
@@ -17,13 +17,11 @@ export function createReadingPosition({
   annotations,
   actions,
 }) {
-  function currentCrop() {
-    return normalizeCrop(readerView.pageCrop.value);
-  }
+  const currentCrop = computed(() => normalizeCrop(readerView.pageCrop.value));
 
   function croppedPage(p) {
     p = actions.rootActions.displayedPage(p);
-    const crop = currentCrop();
+    const crop = currentCrop.value;
     return {
       number: p.number,
       width: p.width * (1 - crop.left - crop.right),
@@ -38,7 +36,7 @@ export function createReadingPosition({
   // Last non-zero crop of this document, so Trim Margins can switch it back on.
   let trimmedCrop = null;
   function toggledCrop() {
-    const crop = currentCrop();
+    const crop = currentCrop.value;
     if (crop.x || crop.y) {
       trimmedCrop = { ...crop, epoch: session.epoch };
       return normalizeCrop();
@@ -70,7 +68,7 @@ export function createReadingPosition({
   }
 
   async function changeCrop(action) {
-    const crop = currentCrop();
+    const crop = currentCrop.value;
     if (action === 'crop:reset') return applyCrop();
     if (action === 'crop:toggle') return applyCrop(toggledCrop());
     const [, axis, step] = action.split(':');
@@ -107,7 +105,7 @@ export function createReadingPosition({
       sidebar: readerView.sidebar.value,
       sidebarMode: shell.sidebarMode.value,
       showTranslations: readerView.showTranslations.value,
-      ...cropViewFields(currentCrop()),
+      ...cropViewFields(currentCrop.value),
     };
     session.lastReadingView = view;
     return view;
@@ -122,8 +120,13 @@ export function createReadingPosition({
         if (session.currentRecentId) {
           const id = session.currentRecentId,
             status = actions.rootActions.translationSnapshot();
-          await window.previewRecents?.setView(id, view);
-          await window.previewRecents?.setTranslationStatus?.(id, status);
+          const recents = window.previewRecents;
+          if (typeof recents?.setViewAndTranslationStatus === 'function')
+            await recents.setViewAndTranslationStatus(id, view, status);
+          else {
+            await recents?.setView?.(id, view);
+            await recents?.setTranslationStatus?.(id, status);
+          }
         }
         await window.previewDocuments?.saveView(view);
       } catch (error) {

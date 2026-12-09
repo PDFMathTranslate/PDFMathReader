@@ -376,6 +376,16 @@ export async function createRecents(path) {
       await persist();
       return this.list();
     },
+    async setViewAndTranslationStatus(id, view, status) {
+      const validatedView = validateReadingView(view),
+        validatedStatus = validateTranslationStatus(status),
+        entry = entries.find((e) => e.id === id);
+      if (!entry) return this.list();
+      entry.view = validatedView;
+      entry.translationStatus = validatedStatus;
+      await persist();
+      return this.list();
+    },
     async clearTranslationStatus(id) {
       const entry = entries.find((e) => e.id === id);
       if (!entry) return this.list();

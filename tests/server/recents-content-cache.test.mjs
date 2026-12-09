@@ -25,6 +25,24 @@ const view = {
   showTranslations: true,
 };
 
+test('updates a recent view and translation status with one storage operation', async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), 'recent-view-status-'));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const storage = join(dir, 'recents.json'),
+    document = join(dir, 'document.pdf');
+  await writeFile(document, '%PDF fixture');
+  const recents = await createRecents(storage),
+    [{ id }] = await recents.remember(document);
+
+  await recents.setViewAndTranslationStatus(id, view, status);
+
+  assert.deepEqual(recents.list()[0].view, view);
+  assert.deepEqual(recents.list()[0].translationStatus, status);
+  const restored = await createRecents(storage);
+  assert.deepEqual(restored.list()[0].view, view);
+  assert.deepEqual(restored.list()[0].translationStatus, status);
+});
+
 test('same content restores cached state across renamed paths and restart, and remains writable', async (t) => {
   const dir = await mkdtemp(join(tmpdir(), 'recent-content-'));
   t.after(() => rm(dir, { recursive: true, force: true }));

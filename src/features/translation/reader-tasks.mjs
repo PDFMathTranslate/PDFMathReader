@@ -350,9 +350,9 @@ export function createReaderTasks({
     } catch {}
   }
 
-  async function taskStatus() {
-    if (!current?.id) return null;
-    const status = await api()('/api/reader-tasks/' + encodeURIComponent(current.id));
+  async function taskStatus(taskId = current?.id) {
+    if (!taskId) return null;
+    const status = await api()('/api/reader-tasks/' + encodeURIComponent(taskId));
     publishStatus(status);
     return status;
   }
@@ -361,9 +361,10 @@ export function createReaderTasks({
     return activity?.foreground?.value !== false;
   }
 
-  async function pageResult(page) {
+  async function pageResult(page, taskId = current?.id) {
+    if (!taskId) return null;
     const response = await fetch(
-      '/api/reader-tasks/' + encodeURIComponent(current.id) + '/pages/' + page,
+      '/api/reader-tasks/' + encodeURIComponent(taskId) + '/pages/' + page,
     );
     if (response.status === 202) return null;
     if (response.status === 204)
@@ -397,18 +398,24 @@ export function createReaderTasks({
 
   async function waitForPage(page, { token = session.epoch, onProgress } = {}) {
     if (!current?.id || token !== session.epoch) return null;
+    const taskId = current.id;
     for (;;) {
-      if (token !== session.epoch || !isForeground()) return null;
-      const status = await taskStatus();
-      if (token !== session.epoch) return null;
+      if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
+      const status = await taskStatus(taskId);
+      if (token !== session.epoch || current?.id !== taskId) return null;
       const entry = status?.pages?.find((item) => item.number === page);
       onProgress?.(entry?.progress ?? null);
+      if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       const pageDone = entry?.state === 'done' || entry?.state === 'completed';
+      if (entry?.state === 'cancelled' || (status?.state === 'cancelled' && !pageDone)) return null;
       if (entry?.state === 'failed' || (status?.state === 'failed' && !pageDone))
         throw Error(entry?.error || 'Reader translation task failed');
-      const result = await pageResult(page);
-      if (result) return result;
-      if (token !== session.epoch || !isForeground()) return null;
+      if (entry?.state !== 'running' && entry?.state !== 'queued') {
+        const result = await pageResult(page, taskId);
+        if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
+        if (result) return result;
+      }
+      if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       await new Promise((resolve) => setTimeout(resolve, POLL_DELAY_MS));
     }
   }

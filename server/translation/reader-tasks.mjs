@@ -367,13 +367,20 @@ export function createReaderTasks({
 
   function progressPoll(task, page, progressId) {
     let stopped = false;
+    let inFlight = false;
     const poll = async () => {
-      if (stopped || task.controller.signal.aborted) return;
+      if (stopped || task.controller.signal.aborted || inFlight) return;
+      inFlight = true;
       try {
         const response = await request(task, `/api/math-progress/${progressId}`);
-        if (response.status === 200) setProgress(page, await responseJSON(response));
+        if (response.status === 200) {
+          const value = await responseJSON(response);
+          if (!stopped && !task.controller.signal.aborted) setProgress(page, value);
+        }
       } catch {
         // The actual math request owns the failure. Polling is advisory.
+      } finally {
+        inFlight = false;
       }
     };
     const timer = setInterval(() => void poll(), 250);

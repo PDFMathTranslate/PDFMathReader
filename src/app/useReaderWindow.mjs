@@ -554,19 +554,23 @@ export function useReaderWindow() {
   onBeforeUnmount(() => stopSubscriptionSignIn?.());
 
   let translationCompletionPending = false;
-  watch(pages, () => (translationCompletionPending = false), { flush: 'sync' });
+  watch([pages, engine], () => (translationCompletionPending = false), { flush: 'sync' });
   watch(
-    () => ({
-      translating: pages.value.some(
-        (page) => page.status === 'detecting' && page.translationActivity === 'translating',
-      ),
-      complete:
-        pages.value.length > 0 &&
-        pages.value.every((page) => page.status === 'ready' && page.mathDocument),
-    }),
-    ({ translating, complete }) => {
-      if (translating) translationCompletionPending = true;
-      if (complete && translationCompletionPending) {
+    () => {
+      if (engine.value === 'pdf_inspector') return null;
+      return {
+        translating: pages.value.some(
+          (page) => page.status === 'detecting' && page.translationActivity === 'translating',
+        ),
+        complete:
+          pages.value.length > 0 &&
+          pages.value.every((page) => page.status === 'ready' && page.mathDocument),
+      };
+    },
+    (state) => {
+      if (!state) return;
+      if (state.translating) translationCompletionPending = true;
+      if (state.complete && translationCompletionPending) {
         translationCompletionPending = false;
         notifyCopy(t('translation.pdfCompleted'), 5000);
       }

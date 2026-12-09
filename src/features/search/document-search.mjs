@@ -8,6 +8,22 @@ const normalized = (value) =>
     .normalize('NFKC')
     .toLocaleLowerCase()
     .replace(/\s+/gu, '');
+// Both offsets increase along the paragraph. A match can start inside an item
+// or in the synthetic space between two PDF text items.
+function overlappingSpans(spans, start, length) {
+  let low = 0;
+  let high = spans.length;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (spans[middle].end <= start) low = middle + 1;
+    else high = middle;
+  }
+  const first = low;
+  const end = start + length;
+  while (low < spans.length && spans[low].start < end) low++;
+  return spans.slice(first, low);
+}
+
 export function searchSegments(segments, query, mode = 'fuzzy') {
   const pattern =
     mode === 'fuzzy'
@@ -62,7 +78,7 @@ export function searchSegments(segments, query, mode = 'fuzzy') {
         if (!match[0].length) continue;
         const start = match.index,
           length = match[0].length;
-        const selected = spans.filter((span) => span.end > start && span.start < start + length);
+        const selected = overlappingSpans(spans, start, length);
         if (selected.length)
           matches.push({
             boxes: selected.map((span) => span.box),
@@ -76,9 +92,7 @@ export function searchSegments(segments, query, mode = 'fuzzy') {
         start !== -1;
         start = text.indexOf(needle, start + needle.length)
       ) {
-        const selected = spans.filter(
-          (span) => span.end > start && span.start < start + needle.length,
-        );
+        const selected = overlappingSpans(spans, start, needle.length);
         matches.push({
           boxes: selected.map((span) => span.box),
           blocks: [...new Set(selected.map((span) => span.block).filter(Boolean))],
@@ -92,8 +106,7 @@ export function searchSegments(segments, query, mode = 'fuzzy') {
           start !== -1;
           start = text.indexOf(needle, start + needle.length)
         )
-          for (const span of spans)
-            if (span.end > start && span.start < start + needle.length) selected.add(span);
+          for (const span of overlappingSpans(spans, start, needle.length)) selected.add(span);
       const ordered = spans.filter((span) => selected.has(span));
       matches.push({
         boxes: ordered.map((span) => span.box),

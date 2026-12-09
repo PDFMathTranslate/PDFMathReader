@@ -241,6 +241,8 @@ contextBridge.exposeInMainWorld(
     setView: (id, view) => ipcRenderer.invoke('recents:setView', { id, view }),
     setTranslationStatus: (id, status) =>
       ipcRenderer.invoke('recents:setTranslationStatus', { id, status }),
+    setViewAndTranslationStatus: (id, view, status) =>
+      ipcRenderer.invoke('recents:setViewAndTranslationStatus', { id, view, status }),
     setTranslation: (id, choice) => ipcRenderer.invoke('recents:setTranslation', { id, choice }),
     remember: (file, ticket, thumbnail) =>
       ipcRenderer.invoke(

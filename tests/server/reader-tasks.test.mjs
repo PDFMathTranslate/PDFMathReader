@@ -30,17 +30,26 @@ async function waitForStatus(service, task) {
   throw Error(`Reader task ${task.id} did not settle.`);
 }
 
-async function serve({ delayMs = 15, taskTtlMs } = {}) {
+async function serve({ delayMs = 15, progressDelayMs = 0, taskTtlMs } = {}) {
   const root = await mkdtemp(join(tmpdir(), 'pdfmathreader-reader-task-'));
   const documents = new Map([
     ['doc-a', { id: 'doc-a', bytes: Buffer.from('%PDF-a'), documentHash: 'a'.repeat(64) }],
     ['doc-b', { id: 'doc-b', bytes: Buffer.from('%PDF-b'), documentHash: 'b'.repeat(64) }],
   ]);
   const calls = [];
+  const progress = { active: 0, maxActive: 0, total: 0 };
   const fakeFetch = async (url, options = {}) => {
     const parsed = new URL(url);
     const body = options.body ? JSON.parse(options.body) : {};
-    if (parsed.pathname === '/api/math-progress') return new Response(null, { status: 204 });
+    if (parsed.pathname.startsWith('/api/math-progress/')) {
+      if (!progressDelayMs) return new Response(null, { status: 204 });
+      progress.active++;
+      progress.maxActive = Math.max(progress.maxActive, progress.active);
+      progress.total++;
+      await new Promise((resolve) => setTimeout(resolve, progressDelayMs));
+      progress.active--;
+      return Response.json({ stage: 'Translating', percent: 42 });
+    }
     if (parsed.pathname === '/api/math-page') {
       const number = Number(parsed.searchParams.get('page'));
       calls.push({ documentId: body.documentId, page: number, cacheOnly: body.cacheOnly === true });
@@ -81,7 +90,7 @@ async function serve({ delayMs = 15, taskTtlMs } = {}) {
     await service.close();
     await rm(root, { recursive: true, force: true });
   };
-  return { calls, service, close };
+  return { calls, progress, service, close };
 }
 
 async function serveInspector() {
@@ -384,6 +393,20 @@ test('queued pages follow the latest reading priority', async () => {
         }),
       /Invalid priority/,
     );
+  } finally {
+    await close();
+  }
+});
+
+test('math progress polling never overlaps requests for one page', async () => {
+  const { service, progress, close } = await serve({ delayMs: 700, progressDelayMs: 400 });
+  try {
+    const task = create(service, 'doc-a', [1]);
+    assert.equal((await waitForStatus(service, task)).state, 'complete');
+    assert.equal(progress.maxActive, 1);
+    assert.ok(progress.total >= 1);
+    await new Promise((resolve) => setTimeout(resolve, 350));
+    assert.equal(service.page(task.id, 1).progress, null);
   } finally {
     await close();
   }

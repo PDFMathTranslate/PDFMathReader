@@ -29,15 +29,18 @@ export async function verifyReadingView(window, recents) {
       .addPage([612, 792])
       .drawRectangle({ x: 260, y: 350, width: 90, height: 90, color: rgb(0, 0, 0) });
   const bytes = await pdf.save();
+  pdf.setTitle('Independent reading-view fixture');
+  const otherBytes = await pdf.save();
   await mkdir(join(folder, 'other'));
   const first = join(folder, 'Portrait and landscape.pdf'),
     second = join(folder, 'other', 'Portrait and landscape.pdf');
   await writeFile(first, bytes);
-  await writeFile(second, bytes);
+  await writeFile(second, otherBytes);
   await recents.remember(first);
   const id = recents.list()[0].id;
   await recents.remember(second);
   const other = recents.list()[0].id;
+  assert.notEqual(id, other, 'independent fixtures must have separate recent IDs');
   await window.webContents.reload();
   await wait(`!!document.querySelector('[data-recent-id="${id}"]')`);
   const snapshot = async () => {
