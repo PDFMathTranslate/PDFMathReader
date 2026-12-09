@@ -41,6 +41,7 @@ const props = defineProps({
   emphasizeInformation: Boolean,
   informationCategories: Object,
   pdfDocument: Object,
+  sourceDocument: Object,
   pdfPageNumber: Number,
   annotations: Array,
   selectedAnnotation: String,
@@ -336,8 +337,9 @@ function fit(el, b) {
         :obscured-boxes="obscuredBoxes"
       /><ReadingLinks
         v-if="interactionMode === 'reading' && !translations"
-        :document="pdfDocument"
-        :page-number="pdfPageNumber"
+        :document="sourceDocument"
+        :page-number="p.number"
+        :cuts="p.paragraphCompaction"
         :zoom="zoom"
         :active="foreground && shown"
         @navigate="emit('navigate', $event)"

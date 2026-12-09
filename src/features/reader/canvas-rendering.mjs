@@ -77,16 +77,22 @@ export function createCanvasRendering({
     else renderState.canvasEls.delete(number);
   }
 
+  function displayPDFPage(page, translated) {
+    const document = (translated && page.mathDocument) || page.sourceDocument;
+    return document ? document.getPage(1) : session.pdf.getPage(page.number);
+  }
+
   function mathSource(number, translated) {
-    return translated
-      ? actions.rootActions.displayedPage(session.pages.value[number - 1]).mathDocument.getPage(1)
-      : session.pdf.getPage(number);
+    return displayPDFPage(
+      actions.rootActions.displayedPage(session.pages.value[number - 1]),
+      translated,
+    );
   }
 
   function nativeSource(number, b) {
     return {
       canvas: renderState.canvasEls.get(number),
-      page: session.pdf.getPage(number),
+      page: mathSource(number, false),
       scale: view.zoom.value,
       origin: { x: b.x * view.zoom.value - 3, y: b.y * view.zoom.value - 3 },
       boxes: [
@@ -277,7 +283,12 @@ export function createCanvasRendering({
     )
       return false;
     const base = page.getViewport({ scale }),
-      geometry = renderFrame(base.width, base.height, number ? view.pageCrop.value : undefined),
+      geometry = renderFrame(
+        base.width,
+        base.height,
+        number ? view.pageCrop.value : undefined,
+        number ? actions.rootActions.displayedPage(session.pages.value[number - 1]) : undefined,
+      ),
       cropKey = geometry.x + ':' + geometry.y + ':' + geometry.width + ':' + geometry.height,
       dpr = preview
         ? scrollPixelRatio(geometry.width, geometry.height, devicePixelRatio)
@@ -526,9 +537,7 @@ export function createCanvasRendering({
       const p = actions.rootActions.displayedPage(source);
       if (token !== renderState.renderEpoch || !session.pdf) return;
       const translated = view.showTranslations.value;
-      const page = await (p.mathDocument && translated
-        ? p.mathDocument.getPage(1)
-        : session.pdf.getPage(p.number));
+      const page = await displayPDFPage(p, translated);
       if (token !== renderState.renderEpoch) return;
       let previous =
         animate && p.mathDocument && renderState.visiblePages.has(p.number)
@@ -618,6 +627,7 @@ export function createCanvasRendering({
     resetBitmaps,
     bindPage,
     bindCanvas,
+    displayPDFPage,
     mathSource,
     nativeSource,
     presentFrame,

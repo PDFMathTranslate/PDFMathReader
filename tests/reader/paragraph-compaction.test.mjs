@@ -4,7 +4,6 @@ import {
   compactBands,
   mapCompactY,
   mapCompactRect,
-  trailingCut,
 } from '../../src/features/reader/paragraph-compaction.mjs';
 
 test('large empty bands shrink to 1.5 line heights, normal leading remains', () => {
@@ -15,7 +14,10 @@ test('large empty bands shrink to 1.5 line heights, normal leading remains', () 
     [120, 140],
   ])
     for (let i = a; i < b; i++) rows[i] = true;
-  assert.deepEqual(compactBands(rows, 1, 200, 12), [{ start: 78, end: 120 }]);
+  assert.deepEqual(compactBands(rows, 1, 200, 12), [
+    { start: 78, end: 120 },
+    { start: 149, end: 200 },
+  ]);
   assert.deepEqual(compactBands(Array(200).fill(false), 1, 200, 12), []);
 });
 test('content and annotation coordinates round-trip across compressed gaps', () => {
@@ -34,6 +36,27 @@ test('an occupied image or rule prevents removal through that row', () => {
   rows.fill(false, 20, 40);
   rows.fill(false, 41, 60);
   assert.deepEqual(compactBands(rows, 1, 100, 14), []);
+});
+
+test('edge whitespace keeps a compact seam cushion and never cuts occupied rows', () => {
+  const rows = Array(200).fill(false);
+  rows.fill(true, 40, 60);
+  rows.fill(true, 140, 160);
+  assert.deepEqual(compactBands(rows, 1, 200, 12, true), [
+    { start: 0, end: 31 },
+    { start: 169, end: 200 },
+  ]);
+  assert.deepEqual(compactBands(Array(200).fill(false), 1, 200, 12, true), []);
+});
+
+test('content coordinates round-trip across both trimmed page edges', () => {
+  const cuts = [
+    { start: 0, end: 31 },
+    { start: 169, end: 200 },
+  ];
+  for (const y of [32, 40, 160, 168])
+    assert.equal(mapCompactY(mapCompactY(y, cuts), cuts, true), y);
+  assert.equal(mapCompactY(200, cuts), 138);
 });
 
 test('clipped PDF strips expose only their visible text to selection and search', async () => {
@@ -85,18 +108,6 @@ test('paragraph gap uses measured baseline leading rather than glyph height', as
   );
 });
 
-test('space freed by a shorter last translation is trimmed to one line of slack', () => {
-  const source = Array(200).fill(false),
-    translated = Array(200).fill(false);
-  source.fill(true, 20, 180);
-  translated.fill(true, 20, 120);
-  assert.deepEqual(trailingCut(source, translated, 1, 12), { start: 132, end: 180 });
-  assert.equal(trailingCut(source, source, 1, 12), null);
-  assert.equal(trailingCut(source, Array(200).fill(false), 1, 12), null);
-  translated.fill(true, 120, 170);
-  assert.equal(trailingCut(source, translated, 1, 12), null);
-});
-
 test('a compacted page view follows scroll visibility without being rebuilt', async () => {
   const { effect, reactive, stop } = await import('vue');
   const { compactPageView } = await import('../../src/features/reader/paragraph-compaction.mjs');
@@ -122,4 +133,26 @@ test('a compacted page view follows scroll visibility without being rebuilt', as
   view.visible = 0;
   assert.equal(page.visible, 0);
   stop(runner);
+});
+
+test('source compaction keeps the translated document available', async () => {
+  const { compactPageView } = await import('../../src/features/reader/paragraph-compaction.mjs');
+  const translated = {},
+    sourceCompact = {},
+    page = {
+      number: 1,
+      height: 200,
+      status: 'ready',
+      mathDocument: translated,
+      blocks: [],
+    };
+  const view = compactPageView(page, {
+    height: 40,
+    document: sourceCompact,
+    cuts: [{ start: 0, end: 160 }],
+    mode: 'source',
+    pageNumber: 1,
+  });
+  assert.equal(view.sourceDocument, sourceCompact);
+  assert.equal(view.mathDocument, translated);
 });

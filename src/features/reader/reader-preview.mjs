@@ -65,10 +65,13 @@ export function createReaderPreview({
           continue;
         const display = actions.rootActions.displayedPage(p);
         const translated = view.showTranslations.value;
-        const page = await (display.mathDocument && translated
-          ? display.mathDocument.getPage(1)
-          : session.pdf.getPage(number));
+        const page = await actions.canvasRendering.displayPDFPage(display, translated);
         if (!activity.foreground.value || token !== session.epoch) return;
+        if (
+          translated !== view.showTranslations.value ||
+          display !== actions.rootActions.displayedPage(p)
+        )
+          continue;
         const changed =
           renderState.canvasCache.get(renderState.canvasEls.get(number))?.page !== page;
         let previous =

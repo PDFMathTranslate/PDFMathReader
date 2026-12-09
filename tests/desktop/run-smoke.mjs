@@ -60,6 +60,8 @@ export async function runDesktopSmoke({
     ).verifyInformationEmphasis(window, recents);
   else if (smoke === 'topic-sentences')
     await (await import('./topic-sentences-smoke.mjs')).verifyTopicSentences(window, recents);
+  else if (smoke === 'paragraph-gaps')
+    await (await import('./paragraph-gaps-smoke.mjs')).verifyParagraphGaps(window, recents);
   else if (smoke === 'paragraph-continuation')
     await (
       await import('./paragraph-continuation-smoke.mjs')

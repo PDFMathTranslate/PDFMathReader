@@ -6,6 +6,7 @@ import PageGallery from './PageGallery.vue';
 import { AppButton } from '../../ui/controls.mjs';
 import ReaderPage from './ReaderPage.vue';
 import CropDialog from './CropDialog.vue';
+import { mapCompactedCrop } from './render-resolution.mjs';
 import { useRecentMagicZoom } from '../library/useRecentMagicZoom.mjs';
 const recentView = ref('gallery');
 const preferences = inject('documentLanguagePreferences', null);
@@ -399,7 +400,7 @@ const hoveredParagraph = defineModel('hoveredParagraph');
             v-for="p in mountedPages"
             :key="p.number"
             :page="p"
-            :crop="pageCrop"
+            :crop="mapCompactedCrop(pageCrop, p)"
             :frame="pageLayout.frames[p.number - 1]"
             :zoom="zoom"
             :translations="showTranslations"
@@ -410,8 +411,13 @@ const hoveredParagraph = defineModel('hoveredParagraph');
             :emphasize-topic-sentences="emphasizeTopicSentences"
             :emphasize-information="emphasizeInformation"
             :information-categories="informationCategories"
-            :pdf-document="p.mathDocument && showTranslations ? p.mathDocument : pdf"
-            :pdf-page-number="p.mathDocument && showTranslations ? 1 : p.number"
+            :pdf-document="
+              p.mathDocument && showTranslations ? p.mathDocument : p.sourceDocument || pdf
+            "
+            :pdf-page-number="
+              p.mathDocument && showTranslations ? 1 : p.sourceDocument ? 1 : p.number
+            "
+            :source-document="pdf"
             :quick-links="quickLinkButtons(p.number)"
             @quick-link="followQuickLink"
             :annotations="annotations"

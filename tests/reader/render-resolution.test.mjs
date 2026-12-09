@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { renderFrame, renderPixelRatio } from '../../src/features/reader/render-resolution.mjs';
+import {
+  mapCompactedCrop,
+  normalizeCrop,
+  renderFrame,
+  renderPixelRatio,
+} from '../../src/features/reader/render-resolution.mjs';
 
 const fullPage = {
   fullWidth: 3000,
@@ -28,6 +33,54 @@ test('renderFrame returns the centered retained area in original page coordinate
     height: 4000,
     ...fullPage,
   });
+});
+
+test('manual crop boundaries map through compacted page bands', () => {
+  const page = { height: 150, paragraphCompaction: [{ start: 150, end: 200 }] };
+  assert.deepEqual(mapCompactedCrop({ top: 0.2, bottom: 0.1 }, page), {
+    left: 0,
+    right: 0,
+    top: 40 / 150,
+    bottom: 0,
+    x: 0,
+    y: 40 / 150,
+  });
+  const frame = renderFrame(300, 150, { top: 0.2, bottom: 0.1 }, page);
+  assert.deepEqual(
+    {
+      x: frame.x,
+      y: frame.y,
+      width: frame.width,
+      fullWidth: frame.fullWidth,
+      fullHeight: frame.fullHeight,
+    },
+    { x: 0, y: 40, width: 300, fullWidth: 300, fullHeight: 150 },
+  );
+  assert.ok(Math.abs(frame.height - 110) < 1e-9);
+});
+
+test('mapped crop retains valid large fractions after an interior compacted band', () => {
+  const page = { height: 160, paragraphCompaction: [{ start: 100, end: 140 }] },
+    crop = mapCompactedCrop({ top: 0.4, bottom: 0.4 }, page);
+  assert.deepEqual(normalizeCrop(crop), crop);
+  assert.equal(crop.top, 0.5);
+  assert.equal(crop.bottom, 0.375);
+  assert.equal(crop.y, 0.875);
+  assert.deepEqual(renderFrame(300, 160, { top: 0.4, bottom: 0.4 }, page), {
+    x: 0,
+    y: 80,
+    width: 300,
+    height: 20,
+    fullWidth: 300,
+    fullHeight: 160,
+  });
+});
+
+test('crop inside a collapsed band keeps a positive render frame', () => {
+  const page = { height: 40, paragraphCompaction: [{ start: 20, end: 80 }] },
+    frame = renderFrame(300, 40, { top: 0.3, bottom: 0.3 }, page);
+  assert.ok(frame.height > 0);
+  assert.ok(frame.height <= 1.000001);
 });
 
 test('renderFrame clamps finite crop fractions to the supported range', () => {

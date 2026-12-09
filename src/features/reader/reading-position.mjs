@@ -6,6 +6,63 @@ import {
   normalizeCrop,
   setCropAxis,
 } from '../../../shared/reader/crop-geometry.mjs';
+import { mapCompactedCrop } from './render-resolution.mjs';
+import { isFormulaBlock } from './formula-regions.mjs';
+import { quickLinkBox } from './quick-links.mjs';
+
+/**
+ * Pick the first paragraph intersecting the reader viewport and record its
+ * offset from the top of the viewport. The block ID is shared by source and translated
+ * layouts, while the offset is independent of the page's compacted height.
+ */
+export function findVisibleParagraphAnchor(
+  page,
+  {
+    pageTop,
+    pageLeft = 0,
+    viewportTop,
+    viewportBottom,
+    clipTop = -Infinity,
+    clipBottom = Infinity,
+    viewportLeft = -Infinity,
+    viewportRight = Infinity,
+    zoom = 1,
+    translated = false,
+  } = {},
+) {
+  const top = Math.max(viewportTop, clipTop),
+    bottom = Math.min(viewportBottom, clipBottom);
+  const visible = [];
+  for (const block of page.blocks) {
+    const box = quickLinkBox(block, translated);
+    if (!box || box.width <= 0 || box.height <= 0) continue;
+    const y = pageTop + box.y * zoom,
+      x = pageLeft + box.x * zoom,
+      height = box.height * zoom;
+    if (
+      y + height <= top ||
+      y >= bottom ||
+      x + box.width * zoom <= viewportLeft ||
+      x >= viewportRight
+    )
+      continue;
+    visible.push({ block, y, height });
+  }
+  visible.sort((a, b) => a.y - b.y);
+  const prose = visible.filter(({ block }) => !isFormulaBlock(block));
+  const candidates = prose.length ? prose : visible;
+  const first = candidates.find(({ y }) => y >= viewportTop) || candidates.at(-1);
+  return first
+    ? { blockId: first.block.id, offsetY: first.y - viewportTop, blockHeight: first.height }
+    : null;
+}
+
+export function anchoredParagraphTarget(anchor, targetTop, targetHeight) {
+  // A paragraph crossing the top edge may have a very different translated height.
+  const offset =
+    anchor.offsetY < 0 ? (anchor.offsetY / anchor.blockHeight) * targetHeight : anchor.offsetY;
+  return targetTop - offset;
+}
 
 export function createReadingPosition({
   session,
@@ -21,7 +78,7 @@ export function createReadingPosition({
 
   function croppedPage(p) {
     p = actions.rootActions.displayedPage(p);
-    const crop = currentCrop.value;
+    const crop = mapCompactedCrop(currentCrop.value, p);
     return {
       number: p.number,
       width: p.width * (1 - crop.left - crop.right),
@@ -31,6 +88,59 @@ export function createReadingPosition({
 
   function visiblePageHost(host) {
     return host?.closest('.page-wrap') || host;
+  }
+
+  function captureVisibleParagraphAnchor(translated = readerView.showTranslations.value) {
+    const el = readerView.reader.value;
+    if (!el) return null;
+    const bounds = el.getBoundingClientRect(),
+      candidates = [];
+    for (const [number, host] of renderState.pageEls) {
+      const source = session.pages.value[number - 1];
+      if (!source) continue;
+      const frame = visiblePageHost(host)?.getBoundingClientRect(),
+        pageBox = host.getBoundingClientRect();
+      if (!frame || !pageBox) continue;
+      const left = Math.max(bounds.left, frame.left),
+        right = Math.min(bounds.right, frame.right),
+        top = bounds.top,
+        bottom = bounds.bottom;
+      if (right <= left || frame.bottom <= top || frame.top >= bottom) continue;
+      const page = actions.rootActions.displayedPage(source),
+        anchor = findVisibleParagraphAnchor(page, {
+          pageTop: pageBox.top,
+          pageLeft: pageBox.left,
+          viewportTop: top,
+          viewportBottom: bottom,
+          clipTop: frame.top,
+          clipBottom: frame.bottom,
+          viewportLeft: left,
+          viewportRight: right,
+          zoom: readerView.zoom.value,
+          translated,
+        });
+      if (anchor) candidates.push({ ...anchor, page: source.number });
+    }
+    const anchor = candidates.sort((a, b) => a.offsetY - b.offsetY)[0];
+    return anchor ? { ...anchor, epoch: session.epoch } : null;
+  }
+
+  function restoreVisibleParagraphAnchor(anchor) {
+    if (!anchor || anchor.epoch !== session.epoch) return false;
+    const el = readerView.reader.value,
+      source = session.pages.value[anchor.page - 1],
+      host = source && renderState.pageEls.get(anchor.page);
+    if (!el || !source || !host) return false;
+    const page = actions.rootActions.displayedPage(source),
+      block = page.blocks.find((candidate) => candidate.id === anchor.blockId),
+      box = quickLinkBox(block, readerView.showTranslations.value);
+    if (!box) return false;
+    const scale = readerView.zoom.value,
+      top = host.getBoundingClientRect().top + box.y * scale,
+      delta =
+        anchoredParagraphTarget(anchor, top, box.height * scale) - el.getBoundingClientRect().top;
+    if (Math.abs(delta) > 0.5) el.scrollTop += delta;
+    return true;
   }
 
   // Last non-zero crop of this document, so Trim Margins can switch it back on.
@@ -188,6 +298,8 @@ export function createReadingPosition({
   return {
     croppedPage,
     visiblePageHost,
+    captureVisibleParagraphAnchor,
+    restoreVisibleParagraphAnchor,
     changeCrop,
     readingView,
     saveReadingView,

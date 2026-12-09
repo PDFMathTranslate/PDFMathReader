@@ -1,4 +1,4 @@
-import { mapCompactRect } from './paragraph-compaction.mjs';
+import { mapCompactRect, mapCompactY } from './paragraph-compaction.mjs';
 import { readOutline } from './sidebar-outline.mjs';
 import { resolvePDFDestination, destinationPoint, destinationScale } from './pdf-navigation.mjs';
 import { ownsTranslationGeometry } from '../translation/translation-versions.mjs';
@@ -52,11 +52,16 @@ export function createReferenceNavigation({
       const el = view.reader.value,
         host = renderState.pageEls.get(target.pageNumber);
       if (!el || !host) return;
-      const point = destinationPoint(page, target.dest, view.zoom.value),
+      const scale = view.zoom.value,
+        point = destinationPoint(page, target.dest, scale),
+        cuts = actions.rootActions.displayedPage(
+          session.pages.value[target.pageNumber - 1],
+        ).paragraphCompaction,
+        y = cuts ? mapCompactY(point.y / scale, cuts) * scale : point.y,
         rect = host.getBoundingClientRect(),
         bounds = el.getBoundingClientRect();
       el.scrollLeft += rect.left + point.x - bounds.left - el.clientLeft;
-      el.scrollTop += rect.top + point.y - bounds.top - el.clientTop;
+      el.scrollTop += rect.top + y - bounds.top - el.clientTop;
       motion.referenceReturn.value = { origin, targetPage: target.pageNumber };
       actions.readerViewport.viewportPages();
       actions.readerViewport.scheduleViewport();

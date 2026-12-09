@@ -198,6 +198,7 @@ const {
   showKernelToolbarShortcut,
   showScrollbar,
   showTranslations,
+  setTranslationView,
   sidebar,
   sidebarKeyboard,
   sidebarLeaving,
@@ -327,7 +328,8 @@ const copyToastDetail = computed(() =>
         :open-settings="openSettings"
         v-model:windows-menu-open="windowsMenuOpen"
         v-model:show-annotations="showAnnotations"
-        v-model:show-translations="showTranslations"
+        :show-translations="showTranslations"
+        @update:show-translations="setTranslationView"
         v-model:settings="settings"
       />
       <WindowTabBar v-if="tabsVisible && !fullscreen" :controller="windowTabs" />

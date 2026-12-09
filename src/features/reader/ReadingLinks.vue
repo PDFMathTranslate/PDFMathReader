@@ -1,19 +1,29 @@
 <script setup>
 import { computed, ref, watch, onBeforeUnmount } from 'vue';
 import { t } from '../../i18n/index.mjs';
-const props = defineProps({ document: Object, pageNumber: Number, zoom: Number, active: Boolean });
+import { mapCompactRect } from './paragraph-compaction.mjs';
+const props = defineProps({
+  document: Object,
+  pageNumber: Number,
+  cuts: Array,
+  zoom: Number,
+  active: Boolean,
+});
 const emit = defineEmits(['navigate']),
   baseLinks = ref([]),
   links = computed(() =>
-    baseLinks.value.map((link) => ({
-      ...link,
-      style: {
-        left: link.x * props.zoom + 'px',
-        top: link.y * props.zoom + 'px',
-        width: link.width * props.zoom + 'px',
-        height: link.height * props.zoom + 'px',
-      },
-    })),
+    baseLinks.value.map((link) => {
+      const box = props.cuts ? mapCompactRect(link, props.cuts) : link;
+      return {
+        ...link,
+        style: {
+          left: box.x * props.zoom + 'px',
+          top: box.y * props.zoom + 'px',
+          width: box.width * props.zoom + 'px',
+          height: box.height * props.zoom + 'px',
+        },
+      };
+    }),
   );
 let generation = 0;
 watch(

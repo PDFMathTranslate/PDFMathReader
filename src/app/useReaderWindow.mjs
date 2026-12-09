@@ -294,6 +294,7 @@ export function useReaderWindow() {
       annotationNotice: () => annotationNotice,
       cancelLayoutMotion: () => cancelLayoutMotion,
       displayedPage: () => displayedPage,
+      setTranslationView: () => setTranslationView,
       immersiveScroll: () => immersiveScroll,
       noteTranslationService: () => noteTranslationService,
       closeSearch: () => closeSearch,
@@ -642,23 +643,31 @@ export function useReaderWindow() {
     (state) => void window.previewActions?.viewState?.(state)?.catch(() => {}),
     { immediate: true },
   );
+  const compactReading = computed(
+    () =>
+      preferences.optimizeParagraphGaps.value &&
+      direction.value === 'vertical' &&
+      columns.value === 1 &&
+      interactionMode.value === 'reading',
+  );
   const compactParagraphPage = createParagraphCompaction({
-    enabled: computed(
-      () =>
-        preferences.optimizeParagraphGaps.value &&
-        direction.value === 'vertical' &&
-        columns.value === 1 &&
-        interactionMode.value === 'reading' &&
-        showTranslations.value,
-    ),
+    enabled: compactReading,
     pages,
     sourceDocument: () => session.pdf,
     getDocument: (options) => session.getDocument(options),
+    mode: () => (showTranslations.value ? 'translation' : 'source'),
+    // Original-page compaction is deliberately lazy. A long PDF should not
+    // re-embed every source page merely because the preference was enabled;
+    // the render window requests the pages that can actually enter the view.
+    scope: () => renderState.renderWindow.value,
     changing: (page, result) => {
+      const paragraphAnchor = featureActions.captureVisibleParagraphAnchor();
+      if (paragraphAnchor)
+        return () => featureActions.restoreVisibleParagraphAnchor(paragraphAnchor);
       const el = reader.value,
         number = active.value;
       const host = renderState.pageEls.get(number);
-      if (!el || !host) return () => {};
+      if (!el || !host) return;
       const top = el.getBoundingClientRect().top;
       const offset = top - host.getBoundingClientRect().top;
       const mapped =
@@ -679,6 +688,25 @@ export function useReaderWindow() {
   });
   function displayedPage(p) {
     return compactParagraphPage(searchedPage(p));
+  }
+
+  let pendingToggleAnchor = null;
+  function setTranslationView(translated) {
+    if (translated === showTranslations.value) return;
+    // Opposite toggles within one Vue flush return to the layout still on screen.
+    const anchor =
+      !pendingToggleAnchor && compactReading.value && !restoringView.value
+        ? featureActions.captureVisibleParagraphAnchor()
+        : null;
+    pendingToggleAnchor = anchor;
+    showTranslations.value = translated;
+    if (anchor)
+      nextTick(() => {
+        if (pendingToggleAnchor !== anchor) return;
+        pendingToggleAnchor = null;
+        featureActions.restoreVisibleParagraphAnchor(anchor);
+        featureActions.scheduleReadingSave();
+      });
   }
   // Read geometry only: spreading a reactive page subscribes the full-document
   // layout to visibility, translation and annotation updates on every scroll.
@@ -988,7 +1016,7 @@ export function useReaderWindow() {
         zoom.value,
         direction.value,
         columns.value,
-        reducePadding.value ? 0 : 24,
+        compactReading.value || reducePadding.value ? 0 : 24,
         reducePadding.value ? 0 : 2,
       ),
     ),
@@ -1415,6 +1443,7 @@ export function useReaderWindow() {
     showAnnotations,
     showKernelToolbarShortcut,
     showTranslations,
+    setTranslationView,
     sidebar,
     sidebarLeaving,
     sidebarMode,

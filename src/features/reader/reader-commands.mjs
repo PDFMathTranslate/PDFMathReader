@@ -173,7 +173,7 @@ export function createReaderCommands({
     else if (action === 'search') void actions.rootActions.openSearch();
     else if (action === 'open') shell.fileInput.value?.click();
     else if (action === 'translation') {
-      view.showTranslations.value = !view.showTranslations.value;
+      actions.rootActions.setTranslationView(!view.showTranslations.value);
     } else if (action === 'zoom-in') actions.readerZoom.changeZoom(0.1);
     else if (action === 'zoom-out') actions.readerZoom.changeZoom(-0.1);
     else if (action === 'page-previous') {

@@ -3,6 +3,7 @@
 // split equally between its two sides.
 export const CROP_SIDES = ['left', 'right', 'top', 'bottom'];
 export const CROP_MAX = 0.8;
+export const MAPPED_CROP = Symbol('mapped-crop');
 
 function finite(value, fallback = 0) {
   const number = Number(value);
@@ -42,6 +43,8 @@ function axisSides(input, first, second, legacy) {
  */
 export function normalizeCrop(crop = {}) {
   if (!crop || typeof crop !== 'object' || Array.isArray(crop)) crop = {};
+  // Projected display crops already have canonical sides in compact-page coordinates.
+  if (crop[MAPPED_CROP]) return crop;
   const flat = {};
   for (const side of CROP_SIDES) {
     const key = 'crop' + side[0].toUpperCase() + side.slice(1);
