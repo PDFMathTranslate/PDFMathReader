@@ -138,6 +138,28 @@ test('a page resolving after suspension cannot populate the original cache', asy
   }
 });
 
+test('comparison eviction releases settled and late PDF pages without blanking either lane', async () => {
+  const f = fixture();
+  try {
+    const requests = Array.from({ length: 9 }, (_, i) => f.compare.compareOriginalPage(i + 1, 100));
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.equal(f.pages.length, 0, 'pending renders still own their PDF pages');
+    f.gates.forEach((gate) => gate.resolve());
+    const canvases = await Promise.all(requests);
+    assert.equal(f.pages.length, 1);
+    const tenth = f.compare.compareOriginalPage(10, 100);
+    assert.equal(f.pages.length, 2, 'evicting a settled page releases it immediately');
+    await new Promise((resolve) => setImmediate(resolve));
+    f.gates[9].resolve();
+    await tenth;
+    assert.ok(canvases.every((canvas) => canvas.width === 100 && canvas.height === 200));
+    f.foreground.value = false;
+    assert.equal(new Set(f.pages).size, 10);
+  } finally {
+    f.restore();
+  }
+});
+
 test('comparison factory does not eagerly read a lazy foreground port', () => {
   let foreground;
   const activity = {};

@@ -1,6 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, writeFile, rename, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile, rename, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createRecents } from '../../electron/main/services/recents.mjs';
@@ -49,9 +50,13 @@ test('same content restores cached state across renamed paths and restart, and r
   const storage = join(dir, 'recents.json'),
     original = join(dir, 'original.pdf'),
     moved = join(dir, 'moved.pdf');
-  await writeFile(original, '%PDF fixture');
+  const bytes = Buffer.alloc(2 * 1024 * 1024 + 19, 42);
+  bytes.write('%PDF fixture');
+  await writeFile(original, bytes);
   let recents = await createRecents(storage);
   const [{ id }] = await recents.remember(original);
+  const [stored] = JSON.parse(await readFile(storage, 'utf8'));
+  assert.equal(stored.contentHash, createHash('sha256').update(bytes).digest('hex'));
   await recents.setView(id, view);
   await recents.setTranslationStatus(id, status);
   await rename(original, moved);
@@ -63,7 +68,8 @@ test('same content restores cached state across renamed paths and restart, and r
   assert.equal(recents.path(id), moved);
   await recents.setTranslationStatus(id, { ...status, updatedAt: 2 });
   assert.equal((await createRecents(storage)).list()[0].translationStatus.updatedAt, 2);
-  await writeFile(moved, '%PDF different content');
+  bytes[bytes.length - 1]++;
+  await writeFile(moved, bytes);
   const [changed] = await recents.remember(moved);
   assert.equal(changed.id, id);
   assert.equal(changed.translationStatus, undefined);

@@ -119,7 +119,7 @@ export async function createParagraphPDFPages(pdf, pages, overlay = paragraphOve
       height: viewport.height,
       rotate: degrees(rotation),
     });
-    result.push(Array.from(await output.save()));
+    result.push(await output.save());
   }
   return result;
 }

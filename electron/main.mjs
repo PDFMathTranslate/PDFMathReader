@@ -896,12 +896,7 @@ else {
         annotations,
         documentSession,
         readSystemPDF,
-        validateSystemPDF,
-        documentIdentity: windowController.documentIdentity,
-        focusDocumentWindow: windowController.focusDocumentWindow,
-        claimCompanionDocument: claimCompanionID,
-        claimCompanionPath: claimCompanionPath,
-        notifyCompanionLock,
+        claimCompanionPath,
         releaseCompanionDocument,
         companionOwnership,
         flushCompanionPersistence: () =>

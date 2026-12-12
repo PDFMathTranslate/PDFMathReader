@@ -12,6 +12,41 @@ export function createMathTranslation({
   shell,
   actions,
 }) {
+  async function installTranslation(p, token, data, layout, cached, model) {
+    const blocks = layout.paragraphs.map((b) =>
+      reactive({
+        ...restoreFormulaPlaceholders(b),
+        math: true,
+        status: 'ready',
+        translated: true,
+        cached,
+        translationModel: model,
+        error: '',
+      }),
+    );
+    const task = session.getDocument({ data });
+    let document;
+    try {
+      document = await task.promise;
+    } finally {
+      // Reset or close may have run while the shared PDF worker was parsing.
+      // Only this task owns the late result, never a newer page translation.
+      if (!document || token !== session.epoch) void task.destroy().catch(() => {});
+    }
+    if (token !== session.epoch) return;
+    const previous = p.mathDocument;
+    p.cached = cached;
+    p.translationModel = model;
+    p.blocks = blocks;
+    p.mathDocument = markRaw(document);
+    if (previous && previous !== document) void previous.loadingTask.destroy().catch(() => {});
+    p.status = 'ready';
+    p.translationActivity = '';
+    p.kernelProgress = null;
+    p.message = '';
+    actions.readerPreview.queuePreview(p);
+  }
+
   async function mathPageFromReaderTask(p, token, manual) {
     const readerTasks = actions.readerTasks;
     const historyRequest = provider.historyTracker?.begin({
@@ -56,25 +91,14 @@ export function createMathTranslation({
       '/api/math-layout/' + encodeURIComponent(result.layoutKey),
     );
     if (token !== session.epoch) return;
-    p.cached = result.cached === true;
-    p.translationModel = result.model || '';
-    p.blocks = layout.paragraphs.map((b) =>
-      reactive({
-        ...restoreFormulaPlaceholders(b),
-        math: true,
-        status: 'ready',
-        translated: true,
-        cached: p.cached,
-        translationModel: p.translationModel,
-        error: '',
-      }),
+    await installTranslation(
+      p,
+      token,
+      result.data,
+      layout,
+      result.cached === true,
+      result.model || '',
     );
-    p.mathDocument = markRaw(await session.getDocument({ data: result.data }).promise);
-    p.status = 'ready';
-    p.translationActivity = '';
-    p.kernelProgress = null;
-    p.message = '';
-    actions.readerPreview.queuePreview(p);
   }
 
   async function mathPage(p, token, manual = false) {
@@ -181,20 +205,7 @@ export function createMathTranslation({
           '/api/math-layout/' + response.headers.get('X-Layout-Key'),
         );
         if (token !== session.epoch) return;
-        p.cached = cacheHit;
-        p.translationModel = translationModel;
-        p.blocks = layout.paragraphs.map((b) =>
-          reactive({
-            ...restoreFormulaPlaceholders(b),
-            math: true,
-            status: 'ready',
-            translated: true,
-            cached: cacheHit,
-            translationModel,
-            error: '',
-          }),
-        );
-        p.mathDocument = markRaw(await session.getDocument({ data }).promise);
+        await installTranslation(p, token, data, layout, cacheHit, translationModel);
       } finally {
         pollingStopped = true;
         clearInterval(progressTimer);
@@ -202,13 +213,6 @@ export function createMathTranslation({
         translationState.controllers.delete(controller);
         translationState.translationRequests.delete(controller);
       }
-      if (token !== session.epoch) {
-        p.mathDocument?.loadingTask.destroy();
-        return;
-      }
-      p.status = 'ready';
-      p.message = '';
-      actions.readerPreview.queuePreview(p);
     } catch (e) {
       if (token === session.epoch) {
         p.status = e.name === 'AbortError' ? 'idle' : 'error';

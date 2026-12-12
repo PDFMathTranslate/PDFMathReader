@@ -185,7 +185,7 @@ function asBytes(value) {
   if (!(value instanceof Uint8Array) && !Buffer.isBuffer(value))
     invalid('Invalid annotation PDF bytes.');
   if (value.byteLength > MAX_PDF_BYTES) invalid('Annotation PDF exceeds the 200 MiB limit.');
-  return Buffer.from(value);
+  return value;
 }
 
 function sourceValue(source) {
@@ -395,12 +395,12 @@ export async function embedAnnotationDocument(pdf, annotations, nativeRefs = [],
     annots.push(ref);
     page.node.set(PDFName.Annots, annots);
   }
-  if (!changed && originalBytes) return asBytes(originalBytes);
-  return Buffer.from(await pdf.save({ useObjectStreams: false, updateFieldAppearances: false }));
+  if (!changed && originalBytes) return originalBytes;
+  return pdf.save({ useObjectStreams: false, updateFieldAppearances: false });
 }
 
 export async function stripManagedAnnotations(bytes) {
-  return embedAnnotations(asBytes(bytes), []);
+  return embedAnnotations(bytes, []);
 }
 
 async function durableWrite(path, data) {
@@ -431,7 +431,7 @@ async function durableWrite(path, data) {
 
 async function readIfPresent(path) {
   try {
-    return Buffer.from(await readFile(path));
+    return await readFile(path);
   } catch (error) {
     if (error?.code === 'ENOENT') return undefined;
     throw error;
@@ -442,6 +442,16 @@ export async function createAnnotationStore(root) {
   if (typeof root !== 'string' || !root) invalid('Invalid annotation storage directory.');
   await mkdir(root, { recursive: true });
   let writes = Promise.resolve();
+  function enqueueWrite(write) {
+    const operation = writes.then(write);
+    // The queue only needs completion. Retaining the last result would keep
+    // an entire edited PDF alive even after the reader has closed.
+    writes = operation.then(
+      () => {},
+      () => {},
+    );
+    return operation;
+  }
   let pageHistory = [];
   // Pages copied in any window, kept as their own PDF so they paste into any document.
   let pageClipboard = null;
@@ -484,7 +494,8 @@ export async function createAnnotationStore(root) {
       previous = JSON.parse(await readFile(metadataPath(key), 'utf8')).annotations || [];
     } catch {}
     const source = sourceValue(rawSource);
-    let sourceBytes = editedBytes,
+    let rewritten,
+      sourceBytes = editedBytes,
       sourcePathReadable = false;
     if (source.path && source.reliable) {
       sourceBytes ??= await readFile(source.path);
@@ -494,7 +505,7 @@ export async function createAnnotationStore(root) {
     sourceBytes ??= await readIfPresent(cachePath(key));
     if (sourceBytes) {
       // Keep annotations in the sidecar when the source cannot be rewritten.
-      const rewritten = await embedAnnotations(sourceBytes, annotations, nativeRefs, {
+      rewritten = await embedAnnotations(sourceBytes, annotations, nativeRefs, {
         skipEncrypted: !editedBytes,
       });
       if (rewritten) {
@@ -517,7 +528,7 @@ export async function createAnnotationStore(root) {
         changed = true;
       }
     if (changed) await durableWrite(settingsPath, JSON.stringify(settings));
-    return { saved: true };
+    return rewritten;
   }
   async function save(value, source) {
     const key = validateAnnotationKey(value?.key),
@@ -529,9 +540,10 @@ export async function createAnnotationStore(root) {
       nativeRefs.some((ref) => typeof ref !== 'string' || !/^\d+ \d+ R$/.test(ref))
     )
       invalid('Invalid annotation native references.');
-    const operation = writes.then(() => performSave(key, annotations, source, [...nativeRefs]));
-    writes = operation.catch(() => {});
-    return operation;
+    return enqueueWrite(async () => {
+      await performSave(key, annotations, source, [...nativeRefs]);
+      return { saved: true };
+    });
   }
   function pageEditRequest(value) {
     const key = validateAnnotationKey(value?.key),
@@ -558,7 +570,7 @@ export async function createAnnotationStore(root) {
     const { key, items, nativeRefs } = pageEditRequest(value),
       pages = value?.pages;
     if (!Array.isArray(pages) || !pages.length) invalid('Invalid copied pages.');
-    const operation = writes.then(async () => {
+    return enqueueWrite(async () => {
       const original = await readOriginal(key, sourceValue(rawSource));
       const { extractPDFPages } = await import('./page-edits.mjs');
       const { bytes, sizes } = await extractPDFPages(
@@ -573,8 +585,6 @@ export async function createAnnotationStore(root) {
       };
       return pageClipboardInfo();
     });
-    writes = operation.catch(() => {});
-    return operation;
   }
   function pageClipboardInfo() {
     return pageClipboard
@@ -593,7 +603,7 @@ export async function createAnnotationStore(root) {
     const copied = value.action === 'insert' ? pageClipboard : null;
     if (value.action === 'insert' && (!copied || copied.id !== value.clipboard))
       invalid('The copied pages are no longer available.');
-    const operation = writes.then(async () => {
+    return enqueueWrite(async () => {
       const source = sourceValue(rawSource);
       const original = await readOriginal(key, source);
       const { editPDFPages } = await import('./page-edits.mjs');
@@ -623,7 +633,7 @@ export async function createAnnotationStore(root) {
                 randomUUID,
               )
             : transformPageAnnotations(items, result.transforms);
-      await performSave(key, updated, source, [...nativeRefs], result.bytes);
+      const bytes = await performSave(key, updated, source, [...nativeRefs], result.bytes);
       rememberPageEdit({
         key,
         action: value.action,
@@ -633,10 +643,8 @@ export async function createAnnotationStore(root) {
         nativeRefs: [...nativeRefs],
         after: canonical(updated),
       });
-      return { bytes: new Uint8Array(await readFile(cachePath(key))), annotations: updated };
+      return { bytes, annotations: updated };
     });
-    writes = operation.catch(() => {});
-    return operation;
   }
   function rememberPageEdit(entry) {
     pageHistory.push(entry);
@@ -650,7 +658,7 @@ export async function createAnnotationStore(root) {
   // since then would be lost, so the history is dropped instead (`stale`).
   function undoPageEdit(value, rawSource) {
     const key = validateAnnotationKey(value?.key);
-    const operation = writes.then(async () => {
+    return enqueueWrite(async () => {
       const index = pageHistory.findLastIndex((item) => item.key === key);
       if (index < 0) return { undone: false };
       const entry = pageHistory[index];
@@ -662,18 +670,22 @@ export async function createAnnotationStore(root) {
         pageHistory = pageHistory.filter((item) => item.key !== key);
         return { undone: false, stale: true };
       }
-      await performSave(key, entry.annotations, rawSource, entry.nativeRefs, entry.bytes);
+      const bytes = await performSave(
+        key,
+        entry.annotations,
+        rawSource,
+        entry.nativeRefs,
+        entry.bytes,
+      );
       pageHistory.splice(index, 1);
       return {
         undone: true,
         action: entry.action,
         order: entry.order,
-        bytes: new Uint8Array(await readFile(cachePath(key))),
+        bytes,
         annotations: entry.annotations,
       };
     });
-    writes = operation.catch(() => {});
-    return operation;
   }
   async function loadState(key) {
     const annotations = await load(key);
@@ -692,12 +704,10 @@ export async function createAnnotationStore(root) {
     return { favorite: custom[0]?.[0] || '#82ddff', deleteHintShown: settings.deleteHintShown };
   }
   function markDeleteHint() {
-    const operation = writes.then(async () => {
+    return enqueueWrite(async () => {
       settings.deleteHintShown = true;
       await durableWrite(settingsPath, JSON.stringify(settings));
     });
-    writes = operation.catch(() => {});
-    return operation;
   }
   return {
     load,

@@ -8,6 +8,24 @@ import { normalizeBionicReading } from '../translation/bionic-reading.mjs';
 // A visible page left empty after a pass is painted again, a few times and with a growing pause.
 const PAINT_RETRIES = 3;
 const PAINT_RETRY_MS = 200;
+const MAX_CACHED_PAGES = 24;
+// Allow quick backtracking through scans, then shed cold images when reading pauses.
+const ACTIVE_IMAGE_BYTES = 192 * 1024 * 1024;
+const IDLE_IMAGE_BYTES = 96 * 1024 * 1024;
+const IMAGE_TRIM_DELAY_MS = 1500;
+const RECENT_READING_PAGES = 10;
+
+// Count only page-local images that PDFPageProxy.cleanup() can actually release.
+// Shared fonts and images belong to the document, not to each page using them.
+function decodedImageBytes(page) {
+  if (!page?.objs?.[Symbol.iterator]) return 0;
+  let bytes = 0;
+  for (const [, image] of page.objs)
+    bytes += image?.bitmap
+      ? image.bitmap.width * image.bitmap.height * 4
+      : image?.data?.byteLength || 0;
+  return bytes;
+}
 
 export function createCanvasRendering({
   renderState,
@@ -22,10 +40,50 @@ export function createCanvasRendering({
   fontSubstitution,
   translationCover,
 }) {
-  let paintRetryTimer;
+  let paintRetryTimer, imageTrimTimer;
   let bitmapEpoch = 0;
   let trackedPages = new WeakMap();
   const renderedPages = new Set();
+  const recentlyActive = new Set();
+
+  function trimPageCache(idle = false) {
+    clearTimeout(imageTrimTimer);
+    const budget = idle ? IDLE_IMAGE_BYTES : ACTIVE_IMAGE_BYTES;
+    let bytes = 0;
+    for (const entry of renderedPages) {
+      // A cancelled render may have finished decoding after its promise settled.
+      if (idle) entry.bytes = decodedImageBytes(entry.page.deref());
+      bytes += entry.bytes;
+    }
+    if (!idle && bytes > IDLE_IMAGE_BYTES)
+      imageTrimTimer = setTimeout(() => trimPageCache(true), IMAGE_TRIM_DELAY_MS);
+    if (renderedPages.size <= MAX_CACHED_PAGES && bytes <= budget) return;
+    // Keep the pages on screen ready for immediate zoom and selection. Evicting
+    // decoded data never touches the displayed or prefetched canvas pixels.
+    const visible = new Set();
+    for (const number of renderState.visiblePages) {
+      const canvas = renderState.canvasEls.get(number);
+      visible.add(renderState.canvasCache.get(canvas)?.page);
+    }
+    // Under image pressure, prefer pages the reader visited over speculative
+    // renders and thumbnails. Preserve LRU order within each group.
+    const candidates = [...renderedPages];
+    if (bytes > budget)
+      candidates.sort((a, b) => Number(recentlyActive.has(a)) - Number(recentlyActive.has(b)));
+    for (const entry of candidates) {
+      if (renderedPages.size <= MAX_CACHED_PAGES && bytes <= budget) break;
+      const page = entry.page.deref();
+      if (entry.draws || (page && visible.has(page))) continue;
+      if (page && !entry.bytes && renderedPages.size <= MAX_CACHED_PAGES) continue;
+      renderedPages.delete(entry);
+      recentlyActive.delete(entry);
+      bytes -= entry.bytes;
+      if (page) {
+        trackedPages.delete(page);
+        page.cleanup?.();
+      }
+    }
+  }
 
   function suspendRendering() {
     ++bitmapEpoch;
@@ -53,10 +111,12 @@ export function createCanvasRendering({
 
   function resetBitmaps() {
     suspendRendering();
+    clearTimeout(imageTrimTimer);
     // Page cleanup drops PDF.js operator lists and decoded images without
     // closing the document. PDF.js defers it while a render is still settling.
-    for (const reference of renderedPages) reference.deref()?.cleanup?.();
+    for (const entry of renderedPages) entry.page.deref()?.cleanup?.();
     renderedPages.clear();
+    recentlyActive.clear();
     trackedPages = new WeakMap();
     // Bitmap eviction must retain the mounted sidebar window so foreground
     // resume can repaint it even when its scroll position has not changed.
@@ -218,31 +278,41 @@ export function createCanvasRendering({
 
   async function draw(page, canvas, scale, preview = false, translated = false) {
     if (!activity.foreground.value || !canvas || !canvas.isConnected) return false;
+    const number = Number(canvas.closest('.page')?.dataset.page);
+    if (number && !renderState.renderWindow.value.has(number)) return false;
+    // The reader and its thumbnail can use the same page concurrently, even
+    // before async glyph and cover preparation creates a PDF.js render task.
+    let entry = trackedPages.get(page);
+    if (!entry) {
+      entry = { page: new WeakRef(page), bytes: 0, draws: 0 };
+      trackedPages.set(page, entry);
+    }
+    renderedPages.delete(entry);
+    renderedPages.add(entry);
+    if (number === view.active.value) {
+      recentlyActive.delete(entry);
+      recentlyActive.add(entry);
+      if (recentlyActive.size > RECENT_READING_PAGES)
+        recentlyActive.delete(recentlyActive.values().next().value);
+    }
+    entry.draws++;
+    try {
+      if (renderedPages.size > MAX_CACHED_PAGES) trimPageCache();
+      return await drawFrame(page, canvas, number, scale, preview, translated);
+    } finally {
+      entry.draws--;
+      if (!entry.draws && trackedPages.get(page) === entry) {
+        entry.bytes = decodedImageBytes(page);
+        trimPageCache();
+      }
+    }
+  }
+
+  async function drawFrame(page, canvas, number, scale, preview, translated) {
     const epoch = bitmapEpoch;
     const currentDraw = () =>
       epoch === bitmapEpoch && activity.foreground.value && canvas.isConnected;
-    // Tracking cleanup must not keep replaced translation documents alive.
-    let reference = trackedPages.get(page);
-    if (reference) renderedPages.delete(reference);
-    else {
-      reference = new WeakRef(page);
-      trackedPages.set(page, reference);
-    }
-    renderedPages.add(reference);
-    // PDF.js keeps operator lists and decoded images after a page scrolls out.
-    // Bound those caches as well as our bitmaps; cleanup defers active renders.
-    while (renderedPages.size > 24) {
-      const oldest = renderedPages.values().next().value;
-      renderedPages.delete(oldest);
-      const previous = oldest.deref();
-      if (previous) {
-        trackedPages.delete(previous);
-        previous.cleanup?.();
-      }
-    }
-    const number = Number(canvas.closest('.page')?.dataset.page),
-      isVisiblePage = () => Number.isFinite(number) && renderState.visiblePages.has(number);
-    if (number && !renderState.renderWindow.value.has(number)) return false;
+    const isVisiblePage = () => Number.isFinite(number) && renderState.visiblePages.has(number);
     const normalizedBionic = normalizeBionicReading({
         mode: preferences?.bionicReading?.value,
         fixedLength: preferences?.bionicFixedLength?.value,

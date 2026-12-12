@@ -140,7 +140,7 @@ async function arrangePages(pdf, order) {
 // Copies `pages` into a standalone PDF that can be pasted into any document later.
 export async function extractPDFPages(bytes, pages) {
   if (!(bytes instanceof Uint8Array)) throw TypeError('PDF bytes must be a Uint8Array.');
-  const source = await PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+  const source = await PDFDocument.load(bytes, { updateMetadata: false });
   const count = source.getPageCount();
   validatePageOrder(pages, count);
   const pdf = await PDFDocument.create({ updateMetadata: false });
@@ -153,7 +153,7 @@ export async function extractPDFPages(bytes, pages) {
     const { width, height } = displayedGeometry(source.getPage(page - 1));
     return { width, height };
   });
-  return { bytes: new Uint8Array(await pdf.save()), sizes };
+  return { bytes: await pdf.save(), sizes };
 }
 
 // Inserts every page of the PDF `pages` before position `at + 1`. The returned order names the
@@ -162,7 +162,7 @@ async function insertPages(pdf, pages, at) {
   const count = pdf.getPageCount();
   if (!Number.isSafeInteger(at) || at < 0 || at > count) throw Error('Invalid page position.');
   if (!(pages instanceof Uint8Array)) throw TypeError('Copied pages must be a Uint8Array.');
-  const source = await PDFDocument.load(new Uint8Array(pages), { updateMetadata: false });
+  const source = await PDFDocument.load(pages, { updateMetadata: false });
   if (count + source.getPageCount() > MAX_ARRANGED_PAGES) throw Error('Too many pages.');
   const copies = await pdf.copyPages(source, source.getPageIndices());
   copies.forEach((page, index) => pdf.insertPage(at + index, page));
@@ -174,14 +174,14 @@ async function insertPages(pdf, pages, at) {
 export async function editPDFPages(bytes, { action, page, order, at, pages: inserted } = {}) {
   validateAction(action);
   if (!(bytes instanceof Uint8Array)) throw TypeError('PDF bytes must be a Uint8Array.');
-  const pdf = await PDFDocument.load(new Uint8Array(bytes), { updateMetadata: false });
+  const pdf = await PDFDocument.load(bytes, { updateMetadata: false });
   if (action === 'arrange') {
     await arrangePages(pdf, order);
-    return { bytes: new Uint8Array(await pdf.save()), transforms: [] };
+    return { bytes: await pdf.save(), transforms: [] };
   }
   if (action === 'insert') {
     const arranged = await insertPages(pdf, inserted, at);
-    return { bytes: new Uint8Array(await pdf.save()), transforms: [], order: arranged };
+    return { bytes: await pdf.save(), transforms: [], order: arranged };
   }
   const pages = pdf.getPages();
   const before = pages.map(displayedGeometry);
@@ -212,5 +212,5 @@ export async function editPDFPages(bytes, { action, page, order, at, pages: inse
     }
   }
 
-  return { bytes: new Uint8Array(await pdf.save()), transforms };
+  return { bytes: await pdf.save(), transforms };
 }

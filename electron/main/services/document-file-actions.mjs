@@ -68,7 +68,7 @@ export function createDocumentFileActions({
         'window.previewTranslatedFilePages?.()',
       );
       if (!current()) return;
-      if (!Array.isArray(pages) || !pages.some((page) => Array.isArray(page) && page.length))
+      if (!Array.isArray(pages) || !pages.some((page) => page instanceof Uint8Array && page.length))
         throw Error('Translate at least one page before viewing or sharing the translated PDF.');
       const pdf = await PDFDocument.create();
       const originalPDF = pages.includes(null)
@@ -82,7 +82,7 @@ export function createDocumentFileActions({
           pdf.addPage(page);
           continue;
         }
-        const pagePDF = await PDFDocument.load(Uint8Array.from(bytes));
+        const pagePDF = await PDFDocument.load(bytes);
         for (const page of await pdf.copyPages(pagePDF, pagePDF.getPageIndices()))
           pdf.addPage(page);
       }

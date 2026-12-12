@@ -88,7 +88,7 @@ export function useRecentDocuments({
       try {
         const { bytes } = await window.previewRecents.preview(entry.id);
         if (generation !== recentPreviewGeneration) return;
-        task = await loadDocument(new Uint8Array(bytes));
+        task = await loadDocument(bytes);
         const image = await pagePreview(await task.promise);
         if (
           generation !== recentPreviewGeneration ||
@@ -108,7 +108,14 @@ export function useRecentDocuments({
       }
     }
   }
-  async function openRecent(id) {
+  // Wait for the first click to claim the blank window. A second click can
+  // then use the normal open-in-window path without replacing a pending PDF.
+  let pendingOpen = Promise.resolve();
+  function openRecent(id) {
+    pendingOpen = pendingOpen.then(() => openRecentDocument(id));
+    return pendingOpen;
+  }
+  async function openRecentDocument(id) {
     ++recentPreviewGeneration;
     const token = getEpoch();
     try {
@@ -122,11 +129,7 @@ export function useRecentDocuments({
           : null;
       const document = await window.previewRecents.open(id);
       if (token !== getEpoch() || !document) return;
-      await importFile(
-        new File([document.bytes], document.name, { type: 'application/pdf' }),
-        document.ticket,
-        origin,
-      );
+      await importFile(document, { origin });
     } catch {
       if (token === getEpoch()) error.value = t('error.thisPDFUnavailable');
     }

@@ -1,5 +1,4 @@
-import { randomBytes } from 'node:crypto';
-import { documentSource } from '../services/documents.mjs';
+import { stagePDF } from '../services/documents.mjs';
 
 export function registerDocumentIPC({
   handle,
@@ -10,9 +9,6 @@ export function registerDocumentIPC({
   documentSession,
   rememberClosedTab,
   readSystemPDF,
-  validateSystemPDF,
-  documentIdentity,
-  focusDocumentWindow,
   claimCompanionPath,
   releaseCompanionDocument,
   companionOwnership,
@@ -26,20 +22,12 @@ export function registerDocumentIPC({
     if (!document) return null;
     if (typeof document !== 'string') {
       const path = document.ticket && state.tickets.get(document.ticket);
-      state.unkeyedAnnotationSource = path
-        ? { ...documentSource(path), bytes: Buffer.from(document.bytes) }
-        : registry.annotationSourceForDocument(document);
-      return document;
+      return stagePDF(state, path, document);
     }
     try {
       await claimCompanionPath?.(document, target);
       const loaded = await readSystemPDF(document);
-      const source = { ...documentSource(document), bytes: Buffer.from(loaded.bytes) };
-      state.unkeyedAnnotationSource = source;
-      state.annotationSources.set(document, source);
-      const ticket = randomBytes(16).toString('hex');
-      state.tickets.set(ticket, document);
-      return { ...loaded, ticket };
+      return stagePDF(state, document, loaded);
     } catch {
       await releaseCompanionDocument?.(target, companionOwnership?.(target)).catch(() => {});
       state.documentIdentity = null;
@@ -57,13 +45,9 @@ export function registerDocumentIPC({
     const source = registry.annotationSourceForWindow(state, value?.key);
     const result = await edit(value, source);
     if (!result.bytes) return result;
-    if (source) source.bytes = Buffer.from(result.bytes);
-    let ticket;
-    if (source?.path && source.reliable) {
-      ticket = randomBytes(16).toString('hex');
-      state.tickets.set(ticket, source.path);
-    }
-    return { ...result, ticket };
+    // The edit may have finished after the user closed this document.
+    if (source !== state.unkeyedAnnotationSource) return null;
+    return stagePDF(state, source?.path, result);
   }
   handle('documents:editPages', (event, value) =>
     replaceDocument(event, value, annotations.editPages),
@@ -89,6 +73,11 @@ export function registerDocumentIPC({
       state.documents.length
     );
     await rememberClosedTab?.(target);
+    state.unkeyedAnnotationSource = null;
+    state.annotationSources.clear();
+    for (const ticket of state.tickets.keys())
+      if (!state.documents.some((document) => document.ticket === ticket))
+        state.tickets.delete(ticket);
     state.documentIdentity = null;
     delete state.handoffPage;
     handoff?.refresh();
@@ -112,24 +101,6 @@ export function registerDocumentIPC({
     await releaseCompanionDocument?.(target, ownership);
     // Let the renderer finish releasing its document before closing its window.
     return { closeWindow };
-  });
-  handle('documents:claim', async (event, path) => {
-    const target = trustedWindow(event);
-    if (!path) return true;
-    await validateSystemPDF(path);
-    const identity = await documentIdentity(path);
-    const existing =
-      registry.findDocumentWindow(identity) ||
-      (registry.openingDocuments.has(identity)
-        ? await registry.openingDocuments.get(identity)
-        : null);
-    if (existing) {
-      focusDocumentWindow(existing);
-      return false;
-    }
-    await claimCompanionPath?.(path, target);
-    registry.stateFor(target).documentIdentity = identity;
-    return true;
   });
   handle('documents:view', async (event, view) => {
     const target = trustedWindow(event);

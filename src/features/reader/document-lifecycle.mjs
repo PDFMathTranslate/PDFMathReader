@@ -53,16 +53,7 @@ export function createDocumentLifecycle({
           continue;
         }
         while (session.closingDocument) await new Promise((resolve) => setTimeout(resolve, 20));
-        await actions.documentImport.importFile(
-          new File([document.bytes], document.name, { type: 'application/pdf' }),
-          document.ticket,
-          undefined,
-          {
-            resumeView: document.resumeView,
-            resumeDocumentId: document.resumeDocumentId,
-            resumeTranslation: document.resumeTranslation,
-          },
-        );
+        await actions.documentImport.importFile(document);
       }
     } catch {
       feedback.error.value = t('error.receivePDFFromDesktop');
@@ -237,7 +228,6 @@ export function createDocumentLifecycle({
     );
     session.pdf = undefined;
     session.pendingPDFTask = undefined;
-    session.bytes = undefined;
     session.pages.value = [];
     renderState.pageEls.clear();
     renderState.canvasEls.clear();

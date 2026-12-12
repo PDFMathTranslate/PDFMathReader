@@ -1,13 +1,24 @@
-import { readFile, writeFile, mkdir, rename } from 'node:fs/promises';
+import { open, readFile, writeFile, mkdir, rename } from 'node:fs/promises';
 import { dirname, basename } from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
 import { CROP_MAX } from '../../../shared/reader/crop-geometry.mjs';
 const contentHashPattern = /^[a-f0-9]{64}$/;
 async function fileHash(path) {
   try {
-    return createHash('sha256')
-      .update(await readFile(path))
-      .digest('hex');
+    const file = await open(path, 'r');
+    try {
+      // Hashing overlaps PDF parsing and painting. Reuse one buffer even for
+      // large books and legacy entries that need a content hash backfilled.
+      const chunk = Buffer.allocUnsafe(1024 * 1024);
+      const hash = createHash('sha256');
+      for (;;) {
+        const { bytesRead } = await file.read(chunk);
+        if (!bytesRead) return hash.digest('hex');
+        hash.update(chunk.subarray(0, bytesRead));
+      }
+    } finally {
+      await file.close();
+    }
   } catch {
     return undefined;
   }
@@ -324,7 +335,8 @@ export async function createRecents(path) {
       // Backfill old path-only history while the original file is accessible.
       if (contentHash)
         for (const item of entries)
-          if (!item.contentHash) item.contentHash = await fileHash(item.path);
+          if (!item.contentHash)
+            item.contentHash = item.path === file ? contentHash : await fileHash(item.path);
       const samePath = entries.find((e) => e.path === file);
       const sameContent = contentHash && entries.find((e) => e.contentHash === contentHash);
       const current = sameContent || samePath;

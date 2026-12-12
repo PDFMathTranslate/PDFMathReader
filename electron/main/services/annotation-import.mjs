@@ -192,8 +192,6 @@ export async function importPDFAnnotations(bytes, { prepare = false } = {}) {
     annotations,
     nativeRefs,
     ...(quickLinks === undefined ? {} : { transferQuickLinks: quickLinks }),
-    ...(prepare
-      ? { bytes: new Uint8Array(await embedAnnotationDocument(pdf, [], nativeRefs, bytes)) }
-      : {}),
+    ...(prepare ? { bytes: await embedAnnotationDocument(pdf, [], nativeRefs, bytes) } : {}),
   };
 }

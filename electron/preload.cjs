@@ -78,7 +78,6 @@ contextBridge.exposeInMainWorld(
   'previewDocuments',
   Object.freeze({
     next: () => ipcRenderer.invoke('documents:next'),
-    claim: (file) => ipcRenderer.invoke('documents:claim', webUtils.getPathForFile(file)),
     editPages: (value) => ipcRenderer.invoke('documents:editPages', value),
     undoPageEdit: (value) => ipcRenderer.invoke('documents:undoPageEdit', value),
     copyPages: (value) => ipcRenderer.invoke('documents:copyPages', value),
@@ -86,8 +85,9 @@ contextBridge.exposeInMainWorld(
     pageMenu: (value) => ipcRenderer.invoke('documents:pageMenu', value),
     closed: () => ipcRenderer.invoke('documents:closed'),
     saveView: (view) => ipcRenderer.invoke('documents:view', view),
-    open: async (file) => {
+    open: async (file, { pathOnly = false } = {}) => {
       const path = webUtils.getPathForFile(file);
+      if (pathOnly && !path) return false;
       return ipcRenderer.invoke(
         'documents:open',
         path ? { path } : { name: file.name, bytes: new Uint8Array(await file.arrayBuffer()) },

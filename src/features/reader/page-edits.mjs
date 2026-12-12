@@ -22,7 +22,7 @@ export function createPageEdits({
 }) {
   const pageEditing = ref(false);
 
-  // Runs one document replacement: `request` returns the rewritten PDF, or no bytes when
+  // Runs one document replacement: `request` returns a ticket for the rewritten PDF, or none when
   // nothing changed. `place` maps the current reading page to its page afterwards.
   async function replaceDocument(request, place) {
     if (
@@ -40,15 +40,11 @@ export function createPageEdits({
       await saveReadingView();
       if (token !== session.epoch) return null;
       const result = await request();
-      if (token !== session.epoch || !result?.bytes) return result ?? null;
+      if (token !== session.epoch || !result?.ticket) return result ?? null;
       let view = readingView();
       if (view) view = { ...view, page: place(view.page, result) };
-      await importFile(
-        new File([result.bytes], name, { type: 'application/pdf' }),
-        result.ticket,
-        null,
-        { skipAutoAlign: true },
-      );
+      const { size, ticket } = result;
+      await importFile({ name, size, ticket }, { skipAutoAlign: true });
       if (view && pages.value.length) {
         await restoreReadingView({
           ...view,
@@ -96,7 +92,7 @@ export function createPageEdits({
         return at >= 0 ? at + 1 : order.filter((source) => source && source < page).length + 1;
       },
     );
-    if (!result?.bytes) return false;
+    if (!result?.ticket) return false;
     notifyCopy(menuLabel('Page Changes Saved', uiLanguage.value));
     return true;
   }

@@ -62,34 +62,9 @@ export function createDocumentImport({
     }
   }
 
-  async function importFile(
-    file,
-    ticket,
-    origin,
-    { skipAutoAlign = false, resumeView, resumeDocumentId, resumeTranslation } = {},
-  ) {
-    // EPUB files are converted to PDF by the desktop process before they reach the reader.
-    const epub = /\.epub$/i.test(file?.name || '');
-    if (
-      file &&
-      !ticket &&
-      (session.pages.value.length || session.loading.value || epub) &&
-      window.previewDocuments?.open
-    ) {
-      // A blank window receives the converted book itself; show progress meanwhile.
-      const converting = epub && !session.pages.value.length && !session.loading.value;
-      if (converting) session.loading.value = true;
-      try {
-        await window.previewDocuments.open(file);
-      } catch (e) {
-        if (converting) session.loading.value = false;
-        feedback.error.value = e.message;
-      }
-      return;
-    }
+  async function importFile(file, { origin, skipAutoAlign = false } = {}) {
     if (!file) return;
-    actions.rootActions.invalidateRecentPreviews();
-    actions.rootActions.closeSearch();
+    const { ticket, resumeView, resumeDocumentId, resumeTranslation } = file;
     if (
       shell.testMode &&
       !['A quieter way to read.pdf', 'Portrait and landscape.pdf'].includes(file.name)
@@ -101,14 +76,22 @@ export function createDocumentImport({
       feedback.error.value = t('error.PDFTooLarge');
       return;
     }
-    if (!ticket && window.previewDocuments?.claim) {
+    if (!ticket && window.previewDocuments?.open) {
+      // Picked and dropped files use the same path-based delivery as Finder.
+      // Only a pathless PDF in a blank reader needs to be read here.
+      const blank = !session.pages.value.length && !session.loading.value;
+      const converting = blank && /\.epub$/i.test(file.name || '');
+      if (converting) session.loading.value = true;
       try {
-        if (!(await window.previewDocuments.claim(file))) return;
+        if (await window.previewDocuments.open(file, { pathOnly: blank && !converting })) return;
       } catch (e) {
+        if (converting) session.loading.value = false;
         feedback.error.value = e.message;
         return;
       }
     }
+    actions.rootActions.invalidateRecentPreviews();
+    actions.rootActions.closeSearch();
     actions.kernelSettings.resetKernelIgnore();
     session.documentMotionController?.abort();
     session.documentOpening.value = !!origin && !actions.rootActions.documentMotionReduced();
@@ -151,20 +134,27 @@ export function createDocumentImport({
       await scheduleAfterPaint(() => {}, { afterCommit: nextTick });
       if (token !== session.epoch) return;
       session.transferQuickLinks = undefined;
-      session.bytes = new Uint8Array(await file.arrayBuffer());
+      // Desktop deliveries send a ticket. A local File already owns the
+      // original bytes, which annotation preparation can leave unchanged.
+      let bytes = ticket ? undefined : new Uint8Array(await file.arrayBuffer());
+      if (token !== session.epoch) return;
       let imported = { annotations: [], nativeRefs: [] };
       if (window.previewAnnotations?.prepare) {
-        imported = await window.previewAnnotations.prepare(session.bytes);
-        session.bytes = imported.bytes;
+        const { bytes: prepared, ...metadata } = await window.previewAnnotations.prepare(
+          ticket || bytes,
+        );
+        imported = metadata;
+        bytes = prepared ?? bytes;
       } else if (window.previewAnnotations?.clean)
-        session.bytes = await window.previewAnnotations.clean(session.bytes);
+        bytes = await window.previewAnnotations.clean(bytes);
+      if (token !== session.epoch) return;
       session.transferQuickLinks = imported.transferQuickLinks;
       activity.performanceRecorder.mark('fileRead');
-      if (token !== session.epoch) return;
       await release;
       if (token !== session.epoch) return;
       await session.pdf?.loadingTask.destroy();
       if (token !== session.epoch) return;
+      session.pdf = undefined;
       activity.performanceRecorder.beginTransport?.();
       const registered = resumeDocumentId
         ? { id: resumeDocumentId }
@@ -174,7 +164,7 @@ export function createDocumentImport({
               'Content-Type': 'application/pdf',
               'X-Document-Name': encodeURIComponent(file.name || ''),
             },
-            body: session.bytes,
+            body: bytes,
           });
       if (token !== session.epoch) {
         await actions.backendRequests.api('/api/documents/' + registered.id, { method: 'DELETE' });
@@ -183,21 +173,25 @@ export function createDocumentImport({
       session.documentId = registered.id;
       activity.performanceRecorder.mark('upload');
       await runtimeReady;
-      const task = session.getDocument({ data: session.bytes });
+      if (token !== session.epoch) return;
+      const task = session.getDocument({ data: bytes });
+      bytes = undefined;
       session.pendingPDFTask = task;
-      const loaded = await task.promise;
-      if (token !== session.epoch) {
-        void task.destroy();
-        return;
+      let loaded;
+      try {
+        loaded = await task.promise;
+      } finally {
+        if (session.pendingPDFTask === task) session.pendingPDFTask = undefined;
+        if ((!loaded || token !== session.epoch) && !task.destroyed)
+          void task.destroy().catch(() => {});
       }
+      if (token !== session.epoch) return;
       session.pdf = markRaw(loaded);
       // Every opened document lends a few random pages to the TF-IDF corpus.
       actions.tfidfWeighting.record(session.pdf);
       const outlineReady = actions.referenceNavigation.loadOutline(session.pdf, token);
       activity.performanceRecorder.mark('pdfReady');
       activity.performanceRecorder.pages(session.pdf.numPages);
-      session.bytes = undefined;
-      if (session.pendingPDFTask === task) session.pendingPDFTask = undefined;
       // Geometry and recent-history/cache I/O are independent. Start page
       // requests now instead of serializing their worker round trips behind
       // native persistence before the first screen can be mounted.
@@ -279,6 +273,7 @@ export function createDocumentImport({
                   ),
               nativeRefs: [],
             };
+        if (token !== session.epoch) return;
         annotations.annotationNativeRefs.value = [
           ...new Set([...stored.nativeRefs, ...imported.nativeRefs]),
         ];
@@ -375,8 +370,13 @@ export function createDocumentImport({
     } catch (e) {
       if (token === session.epoch) {
         feedback.error.value = e.message;
+        if (!session.pages.value.length && session.pdf) {
+          const task = session.pdf.loadingTask;
+          session.pdf = undefined;
+          if (!task.destroyed) void task.destroy().catch(() => {});
+        }
         await actions.documentLifecycle.releaseDocument();
-        await window.previewDocuments?.closed();
+        if (token === session.epoch) await window.previewDocuments?.closed();
       }
     } finally {
       if (generation === importGeneration) {

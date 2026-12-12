@@ -1,7 +1,6 @@
 import { popupGlassMenu } from '../services/glass-menu.mjs';
 import { app, clipboard, dialog, Menu, shell } from 'electron';
-import { randomBytes } from 'node:crypto';
-import { documentSource } from '../services/documents.mjs';
+import { documentSource, stagePDF } from '../services/documents.mjs';
 
 const recentContextMenuLabels = {
   en: {
@@ -342,13 +341,8 @@ export function registerRecentsIPC({
           throw error;
         }
         const state = registry.stateFor(target);
-        const source = { ...documentSource(path), bytes: Buffer.from(document.bytes) };
-        state.annotationSources.set(value, source);
-        state.unkeyedAnnotationSource = source;
-        const ticket = randomBytes(16).toString('hex');
-        state.tickets.set(ticket, path);
         const recent = recents.list().find((entry) => entry.id === value);
-        return { ...document, ticket, recentId: value, view: recent?.view };
+        return { ...stagePDF(state, path, document), recentId: value, view: recent?.view };
       }
       if (action === 'preview') {
         const path = recents.path(value);

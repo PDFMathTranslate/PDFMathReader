@@ -66,7 +66,7 @@ export function createWindowController({
       source?.path ||
       state?.documents?.[0] ||
       (source?.bytes
-        ? { bytes: Buffer.from(source.bytes), name: target.getTitle().replace(/^TEST — /, '') }
+        ? { bytes: source.bytes, name: target.getTitle().replace(/^TEST — /, '') }
         : undefined);
     if (
       !saved?.path &&

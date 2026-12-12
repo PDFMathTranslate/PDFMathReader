@@ -36,6 +36,7 @@ test('page edits persist to the original PDF and annotation metadata before reso
       { path, reliable: true },
     );
     const disk = await PDFDocument.load(await readFile(path));
+    assert.deepEqual(Buffer.from(result.bytes), await readFile(path));
     assert.equal(disk.getPage(2).getWidth(), 600);
     assert.equal(disk.getPage(2).getHeight(), 800);
     assert.deepEqual(result.annotations[0].rects, [{ x: 40, y: 80, width: 100, height: 20 }]);
@@ -161,6 +162,7 @@ test('deleted pages leave the file and undo restores the previous PDF and annota
 
     const undone = await store.undoPageEdit({ key: 'document' }, source);
     assert.equal(undone.undone, true);
+    assert.deepEqual(Buffer.from(undone.bytes), await readFile(path));
     assert.deepEqual(undone.order, [1, 3]);
     const restored = await PDFDocument.load(await readFile(path));
     assert.equal(restored.getPageCount(), 3);

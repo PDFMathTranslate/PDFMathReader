@@ -773,6 +773,85 @@ test('long sessions bound PDF drawing caches and touch recently used pages', asy
   }
 });
 
+test('large scans release cold decoded images without disturbing visible or in-flight pages', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const gate = deferred();
+  const cleaned = [];
+  const scan = (id) => ({
+    ...f.pdfPages[0],
+    objs: new Map([['image', { bitmap: { width: 4096, height: 4096 } }]]),
+    cleanup: () => cleaned.push(id),
+  });
+  const visible = scan('visible');
+  const pending = scan('pending');
+  const thumbnail = () => ({ ...f.state.canvasEls.get(1), closest: () => null });
+  try {
+    const target = f.state.canvasEls.get(1);
+    await f.renderer.draw(visible, target, 1);
+    await f.renderer.draw(pending, f.state.canvasEls.get(2), 1);
+    pending.render = () => ({ promise: gate.promise, cancel() {} });
+    const zoom = f.renderer.draw(pending, f.state.canvasEls.get(2), 2);
+    f.state.visiblePages.delete(2);
+    const cold = scan('thumbnail');
+    cold.objs = new Map([['image', { data: { byteLength: 160 * 1024 * 1024 } }]]);
+    const thumb = thumbnail();
+    await f.renderer.draw(cold, thumb, 0.2);
+    assert.deepEqual(cleaned, ['thumbnail']);
+    assert.ok(thumb.width > 0);
+    t.mock.timers.tick(2000);
+    assert.deepEqual(cleaned, ['thumbnail']);
+    gate.resolve();
+    await zoom;
+    assert.deepEqual(cleaned, ['thumbnail'], 'keep recent scans ready while navigating');
+    t.mock.timers.tick(2000);
+    assert.deepEqual(cleaned, ['thumbnail', 'pending']);
+    assert.equal(f.state.canvasCache.get(target).page, visible);
+    assert.ok(target.width > 0);
+    f.renderer.resetBitmaps();
+    assert.deepEqual(cleaned, ['thumbnail', 'pending', 'visible']);
+  } finally {
+    gate.resolve();
+    f.restore();
+  }
+});
+
+test('scan eviction protects backtracking and concurrent drawing before PDF rendering starts', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = fixture();
+  const gate = deferred();
+  const cleaned = [];
+  const scan = (name) => ({
+    ...f.pdfPages[0],
+    objs: new Map([['image', { bitmap: { width: 4096, height: 4096 } }]]),
+    cleanup: () => cleaned.push(name),
+  });
+  const preparing = scan('preparing');
+  const thumbnail = { ...f.state.canvasEls.get(1), closest: () => null };
+  try {
+    await f.renderer.draw(scan('previous'), f.state.canvasEls.get(1), 1);
+    await f.renderer.draw(preparing, f.state.canvasEls.get(2), 1);
+    f.state.visiblePages = new Set([3]);
+    f.view.active.value = 3;
+    await f.renderer.draw(scan('current'), f.state.canvasEls.get(3), 1);
+    preparing.bionicPlans.set('bionic:fixed:2', gate);
+    f.preferences.bionicReading.value = 'fixed';
+    f.preferences.bionicFixedLength.value = 2;
+    const draw = f.renderer.draw(preparing, f.state.canvasEls.get(2), 2);
+    await f.renderer.draw(preparing, thumbnail, 0.2);
+    await f.renderer.draw(scan('thumbnail'), thumbnail, 0.2);
+    assert.deepEqual(cleaned, ['thumbnail']);
+    gate.resolve();
+    await draw;
+    t.mock.timers.tick(2000);
+    assert.deepEqual(cleaned, ['thumbnail', 'preparing', 'previous']);
+  } finally {
+    gate.resolve();
+    f.renderer.resetBitmaps();
+    f.restore();
+  }
+});
+
 test('settled rendering prefetches only two nearby pages beyond visible pages', async () => {
   const f = fixture();
   f.state.visiblePages = new Set([1]);

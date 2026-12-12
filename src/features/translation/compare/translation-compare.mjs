@@ -218,20 +218,24 @@ export function createTranslationCompare({ session, preferences, provider, kerne
       }
     })();
     originals.set(key, entry);
-    entry.promise.catch(() => {
-      if (originals.get(key) === entry) originals.delete(key);
-      if (entry.cancelled || epoch !== originalEpoch) {
-        entry.canvas && (entry.canvas.width = entry.canvas.height = 0);
-        cleanupOriginalPage(entry);
-      }
-    });
     entry.promise.then(
-      () => pendingOriginals.delete(entry),
-      () => pendingOriginals.delete(entry),
+      () => {
+        pendingOriginals.delete(entry);
+        // Eviction can race a render. Its callers still need the finished
+        // canvas, but the decoded PDF page can be released once it settles.
+        if (originals.get(key) !== entry) cleanupOriginalPage(entry);
+      },
+      () => {
+        pendingOriginals.delete(entry);
+        if (originals.get(key) === entry) originals.delete(key);
+        if (entry.canvas) entry.canvas.width = entry.canvas.height = 0;
+        cleanupOriginalPage(entry);
+      },
     );
     while (originals.size > ORIGINAL_CACHE_SIZE) {
-      const oldest = originals.keys().next().value;
+      const [oldest, evicted] = originals.entries().next().value;
       originals.delete(oldest);
+      if (!pendingOriginals.has(evicted)) cleanupOriginalPage(evicted);
     }
     return entry.promise;
   }

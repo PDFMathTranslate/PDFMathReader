@@ -90,7 +90,7 @@ test('Windows reveals and shares a partially translated PDF with original pages 
     await writeFile(path, await original.save());
     const translated = await PDFDocument.create();
     translated.addPage([250, 400]);
-    let pages = [null, Array.from(await translated.save()), null];
+    let pages = [null, await translated.save(), null];
     const target = {
       isDestroyed: () => false,
       webContents: { executeJavaScript: async () => pages },
@@ -123,7 +123,7 @@ test('Windows reveals and shares a partially translated PDF with original pages 
       actions.perform(target, 'translated', 'reveal'),
       /Translate at least one page/,
     );
-    pages = [Array.from(await translated.save()), null];
+    pages = [await translated.save(), null];
     await assert.rejects(actions.perform(target, 'translated', 'reveal'), /page count has changed/);
   } finally {
     await rm(directory, { recursive: true, force: true });
@@ -174,7 +174,7 @@ test('Linux sharing selects the exported file in the system file manager', async
     const state = { unkeyedAnnotationSource: { path: original } };
     const target = {
       isDestroyed: () => false,
-      webContents: { executeJavaScript: async () => [Array.from(bytes)] },
+      webContents: { executeJavaScript: async () => [bytes] },
     };
     const revealed = [];
     const actions = createDocumentFileActions({

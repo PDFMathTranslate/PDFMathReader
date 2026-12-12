@@ -260,8 +260,14 @@ export async function compactPDF(
         start = cut?.end ?? end;
       }
     }
-    const compactDocument = markRaw(await getDocument({ data: await output.save() }).promise);
-    return { cuts, height, document: compactTextDocument(compactDocument, bands, height) };
+    const task = getDocument({ data: await output.save() });
+    try {
+      const compactDocument = markRaw(await task.promise);
+      return { cuts, height, document: compactTextDocument(compactDocument, bands, height) };
+    } catch (error) {
+      void task.destroy().catch(() => {});
+      throw error;
+    }
   } finally {
     raster.width = raster.height = 0;
   }
@@ -317,7 +323,6 @@ export function createParagraphCompaction({
   const results = shallowRef({ source: new Map(), translation: new Map() });
   let epoch = 0,
     disposed = false;
-  const cache = new Map();
   const pageMode = (page, selectedMode) => {
     if (selectedMode === 'source') return 'source';
     // A ready page with no visible translated surface is still rendered from
@@ -328,17 +333,24 @@ export function createParagraphCompaction({
     return visibleTranslation ? 'translation' : 'source';
   };
   const activate = (page, result) => {
-    if (!result || results.value[result.mode].get(page.number) === result) return;
-    const restore = changing(page, result);
+    const side = results.value[result.mode];
+    const previous = side.get(page.number);
+    if (!result.document && !previous?.document) {
+      // Remember a page with no removable gaps without invalidating the layout.
+      side.set(page.number, result);
+      return;
+    }
+    const restore = result.document && changing(page, result);
     results.value = {
       ...results.value,
-      [result.mode]: new Map(results.value[result.mode]).set(page.number, result),
+      [result.mode]: new Map(side).set(page.number, result),
     };
     changed(restore);
+    releaseCompactDocument(previous?.document);
   };
   const clear = () => {
-    for (const value of cache.values()) releaseCompactDocument(value?.document);
-    cache.clear();
+    for (const side of Object.values(results.value))
+      for (const value of side.values()) releaseCompactDocument(value.document);
     results.value = { source: new Map(), translation: new Map() };
   };
   const scopedPages = computed(() => {
@@ -351,6 +363,7 @@ export function createParagraphCompaction({
   watch(
     [
       enabled,
+      pages,
       sourceDocument,
       mode,
       () => {
@@ -366,9 +379,12 @@ export function createParagraphCompaction({
     ],
     async () => {
       const id = ++epoch;
-      if (source !== sourceDocument()) {
+      // session.pdf is not reactive. Observe the pages ref even while compact
+      // reading is disabled so closing a book releases both display sides.
+      const current = pages.value.length ? sourceDocument() : null;
+      if (source !== current) {
         clear();
-        source = sourceDocument();
+        source = current;
       }
       if (!enabled.value || !source) return;
       const selectedMode = mode();
@@ -386,21 +402,11 @@ export function createParagraphCompaction({
         const document = !sourceMode && p.mathDocument ? p.mathDocument : source,
           pageNumber = !sourceMode && p.mathDocument ? 1 : p.number,
           overlayTranslations = !sourceMode;
-        const key =
-          resultMode +
-          ':' +
-          p.number +
-          ':' +
-          (document.fingerprints?.[0] || '') +
-          ':' +
-          (sourceMode ? '' : p.blocks.map((b) => b.translation).join('\n'));
-        if (cache.has(key)) {
-          const cached = cache.get(key);
-          // Keep both display sides warm. Switching sides reads this result
-          // synchronously; it must not capture and restore once per page.
-          activate(p, cached);
-          continue;
-        }
+        // Retain one version per side, including negative results. Switching
+        // views stays synchronous without pinning obsolete translated PDFs.
+        const inputText = sourceMode ? '' : p.blocks.map((b) => b.translation).join('\n');
+        const cached = results.value[resultMode].get(p.number);
+        if (cached?.inputDocument === document && cached.inputText === inputText) continue;
         try {
           const result = await compactPDF(document, pageNumber, getDocument, p.blocks, {
             overlayTranslations,
@@ -409,14 +415,13 @@ export function createParagraphCompaction({
             releaseCompactDocument(result?.document);
             return;
           }
-          if (result) {
-            result.inputDocument = document;
-            result.inputText = p.blocks.map((b) => b.translation).join('\n');
-            result.mode = resultMode;
-            result.pageNumber = pageNumber;
-          }
-          cache.set(key, result);
-          activate(p, result);
+          activate(p, {
+            ...result,
+            inputDocument: document,
+            inputText,
+            mode: resultMode,
+            pageNumber,
+          });
         } catch {
           /* Keep the original layout if a page cannot be safely compacted. */
         }
@@ -437,7 +442,7 @@ export function createParagraphCompaction({
       selectedMode === 'translation' && p.mathDocument ? p.mathDocument : sourceDocument();
     const pageNumber = selectedMode === 'translation' && p.mathDocument ? 1 : p.number;
     if (
-      !result ||
+      !result?.document ||
       result.mode !== selectedMode ||
       result.inputDocument !== document ||
       result.pageNumber !== pageNumber ||

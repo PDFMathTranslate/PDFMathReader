@@ -1,4 +1,5 @@
 import { fileURLToPath } from 'node:url';
+import { randomBytes } from 'node:crypto';
 import { open } from 'node:fs/promises';
 import { basename, extname, isAbsolute, resolve } from 'node:path';
 const MAX_PDF_BYTES = 200 * 1024 * 1024;
@@ -18,6 +19,30 @@ export const documentSource = (path) => ({
   reliable: !isEPUBPath(path),
   preserveWithoutPath: false,
 });
+
+// Each window imports one document at a time. Keep the original here until
+// annotation preparation so only the prepared PDF needs to cross IPC.
+export function stagePDF(
+  state,
+  path,
+  { bytes, ticket = randomBytes(16).toString('hex'), ...info },
+) {
+  if (path) state.tickets.set(ticket, path);
+  const source = path ? documentSource(path) : { reliable: false, preserveWithoutPath: true };
+  state.unkeyedAnnotationSource = { ...source, ticket, bytes };
+  return { ...info, size: bytes.byteLength, ticket };
+}
+
+export function takeStagedPDF(state, ticket) {
+  const source = state.unkeyedAnnotationSource;
+  if (!ticket || source?.ticket !== ticket || source.path !== state.tickets.get(ticket))
+    throw Error('Document no longer available.');
+  const { bytes } = source;
+  delete source.ticket;
+  // Edits read a regular PDF from disk. Converted EPUBs and pathless tabs need their bytes.
+  if (source.reliable) delete source.bytes;
+  return bytes;
+}
 
 async function inspectSystemPDF(path, readBytes) {
   const epub = isEPUBPath(path) && epubAvailable();
@@ -41,7 +66,12 @@ async function inspectSystemPDF(path, readBytes) {
     if (!readBytes) return true;
     const bytes = await file.readFile();
     if (bytes.length > MAX_PDF_BYTES) throw Error('Choose a PDF smaller than 200 MB.');
-    return { name: basename(path), bytes: new Uint8Array(bytes) };
+    // Only share a backing store wholly owned by this file, never a pooled slab.
+    const data =
+      bytes.byteLength === bytes.buffer.byteLength
+        ? new Uint8Array(bytes.buffer)
+        : new Uint8Array(bytes);
+    return { name: basename(path), bytes: data };
   } finally {
     await file.close();
   }

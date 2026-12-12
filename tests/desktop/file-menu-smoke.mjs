@@ -139,9 +139,13 @@ export async function verifyFileMenu(window, recents) {
     }
     const source = { path: join(dir, 'original.pdf'), reliable: true };
     const fileState = { unkeyedAnnotationSource: source };
+    // Exercise the renderer-to-main conversion used by translated file export.
     const fileTarget = {
       isDestroyed: () => false,
-      webContents: { executeJavaScript: async () => translatedPages },
+      webContents: {
+        executeJavaScript: () =>
+          evaluate(`${JSON.stringify(translatedPages)}.map(bytes => new Uint8Array(bytes))`),
+      },
     };
     const revealed = [],
       shared = [];
@@ -260,6 +264,31 @@ export async function verifyFileMenu(window, recents) {
     menu().getMenuItemById('file-close-document').click(undefined, window);
     await wait('window.previewRenderDiagnostics?.().totalPages===0');
     assert.equal(menu().getMenuItemById('file-other-app').enabled, false);
+    // A real file input carries a native path, unlike a JavaScript-created File.
+    // Opening it must reuse this blank reader and restore the file menu target.
+    await wait(
+      '!!document.querySelector(".empty") && !document.querySelector(".document-closing")',
+    );
+    const debuggerAPI = window.webContents.debugger;
+    debuggerAPI.attach('1.3');
+    try {
+      const { root } = await debuggerAPI.sendCommand('DOM.getDocument');
+      const { nodeId } = await debuggerAPI.sendCommand('DOM.querySelector', {
+        nodeId: root.nodeId,
+        selector: 'input[type="file"][accept*="application/pdf"]',
+      });
+      await debuggerAPI.sendCommand('DOM.setFileInputFiles', { nodeId, files: [path] });
+      await wait(
+        'window.previewRenderDiagnostics().totalPages===1 && !window.previewRenderDiagnostics().opening',
+      );
+      assert.equal(
+        recents.path(await evaluate('window.previewRenderDiagnostics().recentId')),
+        path,
+      );
+      assert.equal(menu().getMenuItemById('file-other-app').enabled, true);
+    } finally {
+      debuggerAPI.detach();
+    }
     console.log(
       'File menu smoke passed: inline recent section, preferences in Edit, opening document, dynamic updates, external application submenu and targeting, preserved page actions.',
     );

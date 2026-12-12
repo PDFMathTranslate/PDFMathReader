@@ -66,14 +66,18 @@ export function useReaderWindow() {
     const epoch = session.epoch;
     const documents = pages.value.map((page) => page.mathDocument);
     const snapshot = pages.value.map((page) => ({
-      blocks: page.blocks.map((block) => ({ ...block })),
+      blocks: page.mathDocument
+        ? []
+        : page.blocks
+            .filter((block) => !block.math && block.translation)
+            .map((block) => ({ ...block })),
     }));
     if (!documents.some(Boolean) && !snapshot.some(hasParagraphTranslation)) return null;
     const paragraphPages = await createParagraphPDFPages(session.pdf, snapshot);
+    // Keep PDF bytes packed across the Electron boundary. Expanding each byte
+    // into an array element is especially costly when exporting a whole book.
     const bytes = await Promise.all(
-      documents.map(async (document, index) =>
-        document ? Array.from(await document.getData()) : paragraphPages[index],
-      ),
+      documents.map((document, index) => (document ? document.getData() : paragraphPages[index])),
     );
     if (epoch !== session.epoch) return null;
     if (bytes.includes(null)) notifyCopy(t('translation.pdfIncomplete'), 5000);

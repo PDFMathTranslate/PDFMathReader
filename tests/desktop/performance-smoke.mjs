@@ -5,7 +5,7 @@ import { PDFDocument, rgb } from 'pdf-lib';
 const PAGE_COUNT = 120;
 const STRESS_PAGE_COUNT = 1000;
 const MEGABYTE = 1024 * 1024;
-const CACHE_BYTES = 64 * MEGABYTE;
+const CACHE_BYTES = 32 * MEGABYTE;
 const CACHE_ENTRIES = 96;
 const RESIDENT_BYTES = 135 * MEGABYTE;
 const MAX_MOUNTED_PAGES = 60;

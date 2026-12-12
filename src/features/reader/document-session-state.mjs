@@ -11,7 +11,6 @@ export function createDocumentSessionState() {
   const pdfWorker = undefined;
   const pdf = undefined;
   const pendingPDFTask = undefined;
-  const bytes = undefined;
   const transferQuickLinks = undefined;
   const documentId = undefined;
   const epoch = 0;
@@ -32,7 +31,6 @@ export function createDocumentSessionState() {
     pdfWorker,
     pdf,
     pendingPDFTask,
-    bytes,
     transferQuickLinks,
     documentId,
     epoch,

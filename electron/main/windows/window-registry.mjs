@@ -38,7 +38,7 @@ export function createWindowRegistry() {
   const annotationSourceForDocument = (document) => {
     if (typeof document === 'string') return documentSource(document);
     if (document?.bytes instanceof Uint8Array)
-      return { bytes: Buffer.from(document.bytes), reliable: false, preserveWithoutPath: true };
+      return { bytes: document.bytes, reliable: false, preserveWithoutPath: true };
     return null;
   };
   const annotationSourceForWindow = (state, key) =>

@@ -156,3 +156,77 @@ test('source compaction keeps the translated document available', async () => {
   assert.equal(view.sourceDocument, sourceCompact);
   assert.equal(view.mathDocument, translated);
 });
+
+test('compaction keeps both sides warm, releases replaced translations and clears on close', async (t) => {
+  const { createRenderer, markRaw, nextTick, reactive, ref, shallowRef } = await import('vue');
+  const { createParagraphCompaction } =
+    await import('../../src/features/reader/paragraph-compaction.mjs');
+  const previous = globalThis.window;
+  globalThis.window = {
+    document: {
+      createElement: () => ({
+        getContext: () => ({ getImageData: () => ({ data: new Uint8Array(40 * 40 * 4) }) }),
+      }),
+    },
+  };
+  const input = () =>
+    markRaw({
+      fingerprints: ['same-fingerprint'],
+      getPage: async () => ({
+        getViewport: () => ({ width: 40, height: 40 }),
+        render: () => ({ promise: Promise.resolve() }),
+        getTextContent: async () => ({ items: [] }),
+      }),
+    });
+  const enabled = ref(true);
+  const mode = ref('source');
+  const page = reactive({ number: 1, status: 'ready', blocks: [], mathDocument: input() });
+  const pages = shallowRef([page]);
+  let source = input();
+  let display, changed;
+  const released = [];
+  let count = 0;
+  const app = createRenderer({ createComment: () => ({}), insert() {}, remove() {} }).createApp({
+    setup() {
+      display = createParagraphCompaction({
+        enabled,
+        pages,
+        sourceDocument: () => source,
+        mode: () => mode.value,
+        getDocument: () => {
+          const id = ++count;
+          const loadingTask = { destroy: async () => released.push(id) };
+          return { promise: Promise.resolve({ id, loadingTask }) };
+        },
+        changed: () => changed.resolve(),
+      });
+      return () => null;
+    },
+  });
+  t.after(() => {
+    app.unmount();
+    globalThis.window = previous;
+  });
+  changed = Promise.withResolvers();
+  app.mount({});
+  await changed.promise;
+  assert.equal(display(page).sourceDocument.id, 1);
+  changed = Promise.withResolvers();
+  mode.value = 'translation';
+  await changed.promise;
+  assert.equal(display(page).mathDocument.id, 2);
+  changed = Promise.withResolvers();
+  page.mathDocument = input();
+  await changed.promise;
+  assert.equal(display(page).mathDocument.id, 3);
+  assert.deepEqual(released, [2]);
+  mode.value = 'source';
+  await nextTick();
+  assert.equal(display(page).sourceDocument.id, 1);
+  enabled.value = false;
+  await nextTick();
+  source = null;
+  pages.value = [];
+  await nextTick();
+  assert.deepEqual(released, [2, 1, 3]);
+});

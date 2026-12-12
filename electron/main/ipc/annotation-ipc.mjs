@@ -1,6 +1,7 @@
 import { ANNOTATION_MENU_LABELS } from '../../../shared/i18n/annotation-menu-labels.mjs';
 import { popupGlassMenu } from '../services/glass-menu.mjs';
 import { createAIDiscussionService } from '../services/ai-discussion.mjs';
+import { takeStagedPDF } from '../services/documents.mjs';
 import { clipboard, dialog, Menu, ShareMenu, shell } from 'electron';
 import { writeFile } from 'node:fs/promises';
 import { basename, dirname, join } from 'node:path';
@@ -24,15 +25,18 @@ export function registerAnnotationIPC({
       app.getPreferredSystemLanguages()[0] || app.getLocale(),
     );
   handle('previewAnnotations:prepare', async (event, value) => {
-    const target = trustedWindow(event);
-    if (!(value instanceof Uint8Array) || value.byteLength > 200 * 1024 * 1024)
+    const state = registry.stateFor(trustedWindow(event));
+    const staged = typeof value === 'string';
+    const bytes = staged ? takeStagedPDF(state, value) : value;
+    if (!(bytes instanceof Uint8Array) || bytes.byteLength > 200 * 1024 * 1024)
       throw Error('Invalid annotation PDF bytes.');
-    const imported = await importPDFAnnotations(value, { prepare: true });
-    registry.stateFor(target).unkeyedAnnotationSource = {
-      bytes: Buffer.from(value),
-      reliable: false,
-      preserveWithoutPath: true,
-    };
+    if (!staged) {
+      // Claim the IPC copy before parsing so a close during import can release it.
+      state.unkeyedAnnotationSource = { bytes, reliable: false, preserveWithoutPath: true };
+    }
+    const imported = await importPDFAnnotations(bytes, { prepare: true });
+    // A local File already provided these bytes to the renderer.
+    if (!staged && imported.bytes === bytes) delete imported.bytes;
     return imported;
   });
   handle('previewAnnotations:confirmDelete', async (event, kind) => {
