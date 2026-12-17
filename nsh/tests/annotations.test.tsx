@@ -5,6 +5,7 @@ import {
   caretAt,
   highlightShapes,
   markerPositions,
+  maskText,
   mergeBoxes,
   prepare,
   rangeBoxes,
@@ -12,6 +13,8 @@ import {
   wipeTimings,
   wordRange,
 } from '../src/annotations/geometry';
+import { blockAt, prepareTranslation } from '../src/annotations/translated-text';
+import type { ShownParagraph } from '../src/translation/state';
 
 /** Two lines of 10-point-wide glyphs: `ab-` at y 10 and `cd` at y 30, on
  * a 100 by 200 page. */
@@ -100,6 +103,58 @@ describe('geometry', () => {
       { x: 566, y: 10 },
       { x: 566, y: 50 },
       { x: 566, y: 486 },
+    ]);
+  });
+
+  test('text under a translation cover can be neither hit nor selected', () => {
+    const page = maskText(prepare(sample(), 100, 200), [{ x: 0, y: 25, width: 100, height: 30 }]);
+    expect(page.lines.map((line) => [line.start, line.end])).toEqual([[0, 3]]);
+    expect(caretAt(page, 12, 33)).toBe(1);
+    expect(selectedText(page, 0, 6)).toBe('ab-');
+  });
+});
+
+describe('translated text', () => {
+  const paragraph = (id: number, text: string, lines: ShownParagraph['lines']): ShownParagraph => ({
+    id,
+    language: 'Simplified Chinese',
+    text,
+    cover: { x: 0, y: lines[0].box.y - 2, width: 200, height: 40 },
+    lines,
+    fontSize: 10,
+    fontWeight: 400,
+  });
+  const measure = (text: string) => (/\s/u.test(text) ? 2 : /[a-z]/u.test(text) ? 5 : 10);
+  const shown = [
+    paragraph(4, '合成控制法比较', [
+      { text: '合成控制', box: { x: 10, y: 100, width: 80, height: 12 } },
+      { text: '法比较', box: { x: 10, y: 112, width: 60, height: 12 } },
+    ]),
+    paragraph(7, 'ab cd', [{ text: 'ab cd ', box: { x: 10, y: 140, width: 22, height: 12 } }]),
+  ];
+
+  test('each laid-out line splits its box by the measured widths', () => {
+    const text = prepareTranslation(shown, 600, 800, measure);
+    expect(text.text).toBe('合成控制法比较\nab cd');
+    expect(text.lines.map((line) => [line.start, line.end, line.paragraph])).toEqual([
+      [0, 4, false],
+      [4, 7, false],
+      [8, 13, true],
+    ]);
+    expect(text.glyphs[1]).toEqual({ x: 30, y: 100, width: 20, height: 12 });
+    expect(text.glyphs[10]).toEqual({ x: 20, y: 140, width: 2, height: 12 });
+    expect(caretAt(text, 52, 118)).toBe(6);
+    expect(blockAt(text, 9)?.id).toBe(7);
+    expect(blockAt(text, 7)).toBeUndefined();
+  });
+
+  test('a copy joins wrapped Chinese without spaces and paragraphs by a line break', () => {
+    const text = prepareTranslation(shown, 600, 800, measure);
+    expect(selectedText(text, 2, 6)).toBe('控制法比');
+    expect(selectedText(text, 0, 13)).toBe('合成控制法比较\nab cd');
+    expect(rangeBoxes(text, 2, 6)).toEqual([
+      { x: 50, y: 100, width: 40, height: 12 },
+      { x: 10, y: 112, width: 40, height: 12 },
     ]);
   });
 });
@@ -193,5 +248,99 @@ describe('the page', () => {
     await selectAcrossTwoLines(app);
     await app.press('id:zoom');
     expect(app.shows('id:highlight-toolbar')).toBe(false);
+  });
+
+  test('a comment draft outlives a relaunch until it is saved', async () => {
+    const seed = `draft-${Date.now()}`;
+    const app = await openPage(seed);
+    await selectAcrossTwoLines(app);
+    await app.press('id:comment-highlight');
+    await app.waitFor('id:comment-editor');
+    await app.type('id:comment-input', 'Half a thought');
+    await app.press('id:comment-close');
+    await app.waitUntil(() => (app.storage().commentDrafts ?? '').includes('Half a thought'));
+    await app.wait(300);
+
+    const again = await open('./annotations-harness.tsx', {
+      storage: app.storage(),
+      width: 800,
+      height: 900,
+      platform: 'macos',
+    });
+    await again.waitUntil(() => again.count('id:highlight') === 2);
+    await again.press('id:text-surface-1', { position: { x: 350, y: 400 } });
+    await again.waitFor('id:comment-highlight');
+    await again.press('id:comment-highlight');
+    await again.waitFor('id:comment-editor');
+    expect(again.value('id:comment-input')).toBe('Half a thought');
+    await again.press('id:comment-save');
+    await again.waitFor('id:comment-marker');
+    await again.waitUntil(() => !(again.storage().commentDrafts ?? '').includes('Half'));
+  });
+});
+
+const ORIGIN = 'http://127.0.0.1:5199';
+const TRANSLATION =
+  '合成控制法把处理组与对照组的加权组合相比较，权重来自干预前的拟合。Synthetic control 方法广泛用于比较案例研究。';
+
+async function openTranslated(): Promise<App> {
+  const app = await open('./annotations-translation-harness.tsx', {
+    storage: { backend: JSON.stringify({ origin: ORIGIN, token: 't'.repeat(48) }) },
+    network: {
+      [`POST ${ORIGIN}/api/documents`]: () => ({ status: 201, body: { id: 'doc' } }),
+      [`POST ${ORIGIN}/api/layout`]: () => ({
+        body: {
+          paragraphs: [
+            {
+              id: 5,
+              text: 'Lines 20 to 22',
+              x: 72,
+              y: 380,
+              width: 400,
+              height: 40,
+              fontSize: 12,
+              bold: false,
+            },
+          ],
+        },
+      }),
+      [`POST ${ORIGIN}/api/translate`]: (request: { body?: string | null }) =>
+        JSON.parse(request.body ?? '{}').cacheOnly
+          ? { status: 204, body: '' }
+          : { body: { translation: TRANSLATION, cached: false } },
+    } as never,
+    width: 800,
+    height: 900,
+    platform: 'macos',
+  });
+  await app.waitUntil(() => app.texts().includes(TRANSLATION), { timeout: 15000 });
+  await app.wait(300);
+  return app;
+}
+
+describe('a translated paragraph', () => {
+  test('selects and copies its own text, not the original under it', async () => {
+    const app = await openTranslated();
+    await app.drag('id:text-surface-1', { x: 80, y: 0 });
+    await app.waitFor('id:highlight-toolbar');
+    expect(app.count('id:selection-rect')).toBe(1);
+    await app.keyboard.press('mod+c');
+    const copied = app.clipboard() ?? '';
+    expect(copied.length).toBeGreaterThan(2);
+    expect(TRANSLATION.replace(/\s/gu, '')).toContain(copied.replace(/\s/gu, ''));
+    expect(copied).not.toContain('Line');
+  });
+
+  test('a highlight on it is kept as a translation one and shows with the translation', async () => {
+    const app = await openTranslated();
+    await app.drag('id:text-surface-1', { x: 80, y: 0 });
+    await app.waitFor('id:highlight-toolbar');
+    await app.press('id:swatch-2');
+    await app.waitUntil(() => app.count('id:highlight') === 1);
+    expect(app.texts()).toContain('translation:5:Simplified Chinese');
+    await app.press('id:toggle');
+    await app.waitUntil(() => app.count('id:highlight') === 0);
+    await app.press('id:toggle');
+    await app.waitUntil(() => app.count('id:highlight') === 1, { timeout: 10000 });
   });
 });

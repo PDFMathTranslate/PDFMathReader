@@ -65,6 +65,19 @@ const zh = {
   baseUrl: '接口地址',
   version: '版本',
   github: 'GitHub',
+  interface: '界面',
+  interfaceLanguage: '语言',
+  systemLanguage: '系统语言',
+  keychainFailed: '无法将 API 密钥存入钥匙串：{error}',
+  apiKeyKeychain: 'API 密钥保存在 macOS 钥匙串中。',
+  shortcuts: '快捷键',
+  shortcutsDescription: '此版本的快捷键固定，暂不能修改。',
+  shortcutTabNumber: '显示第 1 至 8 个标签页',
+  shortcutLastTab: '显示最后一个标签页',
+  shortcutSearch: '搜索',
+  shortcutNextMatch: '下一个匹配项',
+  shortcutPreviousMatch: '上一个匹配项',
+  shortcutCloseSearch: '关闭搜索',
 } as const;
 
 export type SettingsKey = keyof typeof zh;
@@ -135,8 +148,22 @@ const en: Record<SettingsKey, string> = {
   baseUrl: 'Base URL',
   version: 'Version',
   github: 'GitHub',
+  interface: 'Interface',
+  interfaceLanguage: 'Language',
+  systemLanguage: 'System language',
+  keychainFailed: 'The API key could not be saved in the Keychain: {error}',
+  apiKeyKeychain: 'The API key is kept in the macOS Keychain.',
+  shortcuts: 'Keyboard Shortcuts',
+  shortcutsDescription: 'Shortcuts are fixed in this build and cannot be changed yet.',
+  shortcutTabNumber: 'Show tabs 1 to 8',
+  shortcutLastTab: 'Show the last tab',
+  shortcutSearch: 'Search',
+  shortcutNextMatch: 'Next match',
+  shortcutPreviousMatch: 'Previous match',
+  shortcutCloseSearch: 'Close search',
 };
 
-export function st(key: SettingsKey): string {
-  return uiLanguage() === 'zh' ? zh[key] : en[key];
+export function st(key: SettingsKey, values: Record<string, string | number> = {}): string {
+  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

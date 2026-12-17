@@ -4,20 +4,50 @@ A native client for PDFMathReader built with [Native Shell](https://nsh.dev) (NS
 Electron app as a pilot, following NSH's own advice for teams coming from Electron: rebuild one important path
 natively, keep the rest, and compare. Nothing outside `nsh/` changes how the Electron app works.
 
-The path rebuilt here is the core reading loop: open a PDF, read its pages, and translate the page in view.
+The app now covers the reading loop end to end: open PDFs in tabs, read and search them, translate the
+pages in view over the original text, highlight and comment, rearrange pages, and choose how translation runs.
+
+## The app
+
+- **Toolbar** (`src/shell/Toolbar.tsx`): the window's hidden title bar. It holds the thumbnail sidebar toggle, the
+  document title and page, and the page gallery, annotation, translation (with a progress ring), search and settings
+  buttons.
+- **Tabs** (`src/tabs/`, state in `src/session.ts`): each tab has its own document, page, zoom, scroll offset,
+  search and view mode. The tab bar shows while two or more tabs are open. Tabs reorder by dragging, close with
+  their button, the middle button or the context menu, and switch with ⌃Tab, ⌃⇧Tab and ⌘1 to ⌘9. ⌘W works as
+  in the Electron app: a document goes back to the start page, or its tab closes while another tab shows a
+  document; on a start page it closes the tab, and quits the app when no tab shows a document. ⇧⌘T reopens what
+  was closed.
+- **Translation overlay** (`src/translation/`): paragraphs from the backend's layout route are translated and
+  drawn over the page image, a few pages ahead of and behind the one in view. ⌘R switches between original and
+  translation.
+- **Annotations** (`src/annotations/`): highlights and comments on the page's text, saved as JSON beside the
+  library.
+- **Search** (`src/search/`): ⌘F opens a bar over the pages, or puts the focus back in it when it is open. It
+  matches fuzzy, exact or regex, in the original or the translated text. Return, ⇧Return, ⌘G and ⇧⌘G step
+  through the matches.
+- **Settings** (`src/settings/`, ⌘,): General (kernel, how new documents open), Appearance (light, dark or
+  automatic; interface language: system, 简体中文 or English), Translation Behavior (languages, mode,
+  parallelism, reuse), Providers (service, OpenAI-compatible key, model and base URL), Keyboard Shortcuts
+  (read-only) and About. The API key is kept in the macOS Keychain (`ext/pdf-native/src/keychain.rs`); a key
+  that earlier builds saved in Storage moves there at launch.
+- **Page gallery** (`src/gallery/`): thumbnails of every page to reorder, rotate, copy, paste and delete, with
+  undo and redo (⌘Z, ⇧⌘Z, and the Edit menu while the gallery shows).
+
+Everything follows the light and dark appearance through the tokens in `src/shell/theme.ts`.
 
 ## Architecture
 
-| Layer                                    | Where                              | What it does                                                                                                                                             |
-| ---------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| UI (TSX on QuickJS, native AppKit views) | `App.tsx`, `src/`                  | Library, reader with a virtualized page list, translation panel, menus, drag and drop                                                                    |
-| PDF engine (Rust nshm)                   | `ext/pdf-native/`                  | Imports documents by content hash, renders pages with Core Graphics to PNG, extracts lines with PDFKit and joins them into paragraphs, reads the outline |
-| Backend (unchanged Node server)          | `backend/serve.mjs` → `../server/` | The existing translation routes, providers and cache, started headless on a free `127.0.0.1` port behind a per-launch token                              |
+| Layer                                    | Where                              | What it does                                                                                                                                          |
+| ---------------------------------------- | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| UI (TSX on QuickJS, native AppKit views) | `App.tsx`, `src/`                  | Library, tabs, reader, overlays, menus, settings, drag and drop                                                                                       |
+| PDF engine (Rust nshm)                   | `ext/pdf-native/`                  | Imports documents by content hash, renders pages with Core Graphics, reads text, outlines and annotations, edits pages, keeps secrets in the Keychain |
+| Backend (unchanged Node server)          | `backend/serve.mjs` → `../server/` | The existing translation routes, providers and cache, started headless on a free `127.0.0.1` port behind a per-launch token                           |
 
-The app spawns `node backend/serve.mjs` through NSH's `process` module and talks to `/api/translate-batch`
-with the `x-preview-token` header. The backend exits when the app closes its standard input, so it never
-outlives the app. `nsh.json` declares narrow capabilities: HTTP to `127.0.0.1` only, `node` as the only
-executable, files in the app's own data and cache directories, the open panel and one window.
+The app spawns `node backend/serve.mjs` through NSH's `process` module and sends the `x-preview-token` header.
+The backend exits when the app closes its standard input, so it never outlives the app. `nsh.json` declares
+narrow capabilities: HTTP to `127.0.0.1` only, `node` as the only executable, files in the app's own data and
+cache directories, the open panel and one window.
 
 ## Running
 
@@ -28,35 +58,42 @@ nsh run nsh                       # from the repository root: builds the Rust cr
 ```
 
 Open a PDF with **Open PDF…** (⌘O), by dropping it on the window, or from the recent list. The first run
-compiles the crate and the macOS development host, which takes a minute or two.
-
-Translation uses the backend's default service: `OPENAI_API_KEY` from the environment when set, otherwise
-the free service. To use a backend that is already running, store
-`{"origin":"http://127.0.0.1:<port>","token":"<token>"}` under the `backend` storage key.
+compiles the crate and the macOS development host, which takes a minute or two. To use a backend that is already
+running, store `{"origin":"http://127.0.0.1:<port>","token":"<token>"}` under the `backend` storage key.
 
 ## Testing
 
+Checks that do not open windows run on the host:
+
 ```sh
 cd nsh
-nsh check .   # TypeScript and cargo check
-nsh test .    # the crate's Rust tests, then App.test.tsx headless
+nsh check .                                 # TypeScript and cargo check
+(cd ext/pdf-native && cargo test)           # the crate's Rust tests
 ```
 
-The headless tests open the real app with the real PDF crate. They pick a generated PDF
-(`tests/sample-pdf.ts`) and stub the backend's HTTP. `nsh test App.tsx --target macos` runs steps from
-standard input on the AppKit host, which also starts the real backend.
+The tests that run the app go in a Tart macOS VM (`pmr-nsh-test`, set up once with `scripts/vm-setup.sh`), so
+they never take the desktop's focus. `scripts/vm.sh` copies the checkout into the VM with rsync, runs the command
+in its `nsh/` and copies `nsh/.shots/` back. `PMR_VM_DIR` names a separate VM-side copy, so parallel runs do not
+overwrite each other; GUI runs (`--target`) take a lock and run one at a time.
 
-## What the pilot covers, and what it does not
+```sh
+PMR_VM_DIR=work/mine nsh/scripts/vm.sh 'nsh test tests/tabs.test.tsx'       # headless, from the repository root
+PMR_VM_DIR=work/mine nsh/scripts/vm.sh 'nsh test App.test.tsx'
+PMR_VM_DIR=work/mine nsh/scripts/vm.sh 'nsh test App.tsx --target macos < .shots/steps.txt'   # AppKit host
+```
 
-Covered: the library, opening by panel, drop or Finder, crisp page rendering at the screen's pixel density,
-zoom, the current page, paragraph extraction, batch translation into eight languages with per-page caching,
-error display, and menus with shortcuts.
+The headless tests (`App.test.tsx`, `tests/*.test.tsx`) open the real app or a harness with the real PDF crate,
+generated PDFs (`tests/sample-pdf.ts`) and a stubbed backend; native functions such as `Keychain.get` are stubbed
+per test. Steps files under `.shots/` drive the AppKit host and save screenshots there with
+`await app.screenshot(".shots/<name>.png")`.
 
-Not yet ported from the Electron app: layout-aware kernels (`pdf_math_fast` and `pdf_math_precise`),
-translations drawn over the page, annotations, search, outline and thumbnails in the UI, tabs, settings and
-provider keys, the companion API, and the reading aids (bionic reading, TF-IDF emphasis). PDF rendering is
-macOS-only (PDFKit and Core Graphics). Other platforms need another renderer, such as PDFium, behind the same
-`Pdf` module.
+## Not ported yet
+
+The layout-aware kernels (`pdf_math_fast`, `pdf_math_precise`), whole-document translation, the comparison
+view, ChatGPT Subscription, the companion API, reading aids (bionic reading, TF-IDF emphasis), page crop,
+pages per row and Fit Height (whose ⌘1 to ⌘3 and ⌘9 the tabs use until then), editable shortcuts, and the
+Advanced, Performance and Experimental settings. PDF rendering and the Keychain are macOS-only; other
+platforms need another renderer, such as PDFium, behind the same `Pdf` module.
 
 ## Findings so far
 

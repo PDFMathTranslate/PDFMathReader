@@ -29,6 +29,10 @@ rsync -a -l -e "${ssh_cmd[*]}" \
   --exclude .git --exclude node_modules --exclude dist --exclude dist-pages --exclude release \
   --exclude .cache --exclude target --exclude '.nsh/' --exclude '.shots/nsh-dist' --exclude '.shots/nshdocs' \
   "$root/" "admin@$IP:$remote/"
+if (( $? )); then
+  print -u2 "vm.sh: upload to the VM failed; nothing was run."
+  exit 1
+fi
 "${ssh_cmd[@]}" "admin@$IP" \
   "export PATH=/opt/homebrew/bin:\$HOME/.cargo/bin:\$HOME/nsh/bin:/usr/local/bin:\$PATH; \
    ln -sfn /Users/rongxin/Developer/oss/PDFMathReader/node_modules ~/$remote/node_modules; \

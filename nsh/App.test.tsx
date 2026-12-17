@@ -122,3 +122,25 @@ test('remembers opened documents on the start page', async () => {
   await app.press('label:Remove paper');
   expect(app.texts()).not.toContain('Recent documents');
 });
+
+test('Find while the search bar is open puts the focus back in its field, the query selected', async () => {
+  const app = await openPaper();
+  await app.keyboard.press('mod+f');
+  await app.waitFor('id:search-field');
+  await app.type('id:search-field', 'Method');
+  await app.keyboard.press('tab');
+  await app.keyboard.press('mod+f');
+  await app.keyboard.press('x');
+  expect(app.value('id:search-field')).toBe('x');
+});
+
+test('the search bar and the toolbar follow the dark appearance', async () => {
+  const app = await openPaper();
+  await app.keyboard.press('mod+f');
+  await app.waitFor('id:search-bar');
+  const light = app.viewStyle('id:search-bar')!.backgroundColor;
+  const toolbar = app.viewStyle('id:toolbar')!.backgroundColor;
+  await app.setColorScheme('dark');
+  await app.waitUntil(() => app.viewStyle('id:search-bar')!.backgroundColor !== light);
+  expect(app.viewStyle('id:toolbar')!.backgroundColor).not.toBe(toolbar);
+});

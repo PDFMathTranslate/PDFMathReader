@@ -1,4 +1,4 @@
-import { colorScheme, Image, type JSX, Scroll, signal, Text, View, windowSize } from 'nsh';
+import { colorScheme, Image, type JSX, keymap, Scroll, signal, Text, View, windowSize } from 'nsh';
 import { Dialog, Input, Select, Slider, Switch } from 'nsh/base';
 import boltFill from '../../assets/symbols/bolt-fill@2x.png';
 import bookClosedFill from '../../assets/symbols/character-book-closed-fill@2x.png';
@@ -6,6 +6,7 @@ import circleLefthalf from '../../assets/symbols/circle-lefthalf-filled@2x.png';
 import gauge from '../../assets/symbols/gauge-with-dots-needle-67percent@2x.png';
 import gearshapeFill from '../../assets/symbols/gearshape-fill@2x.png';
 import infoCircleFill from '../../assets/symbols/info-circle-fill@2x.png';
+import keyboard from '../../assets/symbols/keyboard@2x.png';
 import network from '../../assets/symbols/network@2x.png';
 import sparkles from '../../assets/symbols/sparkles@2x.png';
 import { settingsOpen, toolbarHeight } from '../session';
@@ -16,6 +17,8 @@ import {
   DOCUMENT_OPEN_MODES,
   ENGINES,
   INTERACTION_MODES,
+  INTERFACE_LANGUAGES,
+  keychainError,
   LANGUAGES,
   MAX_PARALLEL,
   MIN_PARALLEL,
@@ -31,6 +34,7 @@ import {
   SUPPORTED_TRANSLATION_MODES,
   TRANSLATION_MODES,
 } from './preferences';
+import { shortcutGroups } from './shortcuts';
 import { type SettingsKey, st } from './strings';
 
 const SECTIONS = [
@@ -38,6 +42,7 @@ const SECTIONS = [
   { id: 'appearance', label: 'appearance', icon: circleLefthalf, tile: '#1f1f21' },
   { id: 'translation', label: 'translationBehavior', icon: bookClosedFill, tile: '#0a8cff' },
   { id: 'providers', label: 'providers', icon: network, tile: '#0a8cff' },
+  { id: 'shortcuts', label: 'shortcuts', icon: keyboard, tile: '#68686d' },
   { id: 'about', label: 'about', icon: infoCircleFill, tile: '#7257fa' },
 ] as const;
 type SectionId = (typeof SECTIONS)[number]['id'];
@@ -67,6 +72,8 @@ const OPEN_LABELS = {
 } as const;
 const INTERACTION_LABELS = { reading: 'readingMode', comparison: 'comparisonMode' } as const;
 const APPEARANCE_LABELS = { light: 'light', dark: 'dark', system: 'auto' } as const;
+/** The interface languages by their own names, as Electron's language pop-up lists them. */
+const INTERFACE_LANGUAGE_TITLES = { zh: '简体中文', en: 'English' } as const;
 
 /** The Electron settings workspace's `--chrome*` tokens. */
 const palette = () =>
@@ -447,18 +454,35 @@ function GeneralPage() {
 
 function AppearancePage() {
   return (
-    <Section title={st('appearance')}>
-      <Tiles
-        testID="setting-appearance"
-        label={st('appearance')}
-        value={preferences().appearance}
-        onChange={(value) => setPreference('appearance', value as never)}
-        options={APPEARANCES.map((appearance) => ({
-          value: appearance,
-          title: st(APPEARANCE_LABELS[appearance]),
-        }))}
-      />
-    </Section>
+    <>
+      <Section title={st('appearance')}>
+        <Tiles
+          testID="setting-appearance"
+          label={st('appearance')}
+          value={preferences().appearance}
+          onChange={(value) => setPreference('appearance', value as never)}
+          options={APPEARANCES.map((appearance) => ({
+            value: appearance,
+            title: st(APPEARANCE_LABELS[appearance]),
+          }))}
+        />
+      </Section>
+      <Section title={st('interface')}>
+        <Row label={st('interfaceLanguage')}>
+          <PopUp
+            testID="setting-interface-language"
+            label={st('interfaceLanguage')}
+            value={preferences().interfaceLanguage}
+            onChange={(value) => setPreference('interfaceLanguage', value as never)}
+            items={INTERFACE_LANGUAGES.map((language) => ({
+              value: language,
+              title:
+                language === 'system' ? st('systemLanguage') : INTERFACE_LANGUAGE_TITLES[language],
+            }))}
+          />
+        </Row>
+      </Section>
+    </>
   );
 }
 
@@ -572,7 +596,7 @@ function ProvidersPage() {
                   borderRadius: 8,
                   borderWidth: checked() ? 5 : 1,
                   borderColor: checked() ? colors.accent : colors.tertiary,
-                  backgroundColor: '#ffffff',
+                  backgroundColor: palette().control,
                 }}
               />
               <Text style={{ fontSize: 13, color: colors.text }}>
@@ -604,9 +628,59 @@ function ProvidersPage() {
             field="baseUrl"
             placeholder="https://api.openai.com/v1"
           />
+          <If
+            when={keychainError()}
+            else={<Muted testID="openai-key-storage">{st('apiKeyKeychain')}</Muted>}
+          >
+            {(error) => (
+              <Text
+                testID="openai-key-error"
+                role="alert"
+                style={{
+                  fontSize: 12,
+                  lineHeight: 18,
+                  color: colorScheme() === 'dark' ? '#ff6961' : '#d92d20',
+                }}
+              >
+                {st('keychainFailed', { error: error() })}
+              </Text>
+            )}
+          </If>
         </View>
       </If>
     </Section>
+  );
+}
+
+/** A keystroke as the menus show it (⌘⇧T), for each key of an entry. */
+function keysLabel(keys: string[], range = false): string {
+  return keys.map((key) => keymap.label(key)).join(range ? ' – ' : ' / ');
+}
+
+/** Electron's Keyboard Shortcuts page, read-only: the shortcuts are fixed in this build. */
+function ShortcutsPage() {
+  return (
+    <>
+      <Muted>{st('shortcutsDescription')}</Muted>
+      {shortcutGroups().map((group) => (
+        <Section title={group.title}>
+          {group.entries.map((entry) => (
+            <Row label={entry.label}>
+              <Text
+                testID={`shortcut-${entry.keys[0]}`}
+                style={{
+                  fontSize: 13,
+                  color: colors.secondary,
+                  fontVariant: ['tabular-nums'],
+                }}
+              >
+                {keysLabel(entry.keys, entry.range)}
+              </Text>
+            </Row>
+          ))}
+        </Section>
+      ))}
+    </>
   );
 }
 
@@ -771,6 +845,9 @@ export function SettingsPanel() {
             </If>
             <If when={settingsSection() === 'providers'}>
               <ProvidersPage />
+            </If>
+            <If when={settingsSection() === 'shortcuts'}>
+              <ShortcutsPage />
             </If>
             <If when={settingsSection() === 'about'}>
               <AboutPage />

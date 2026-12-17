@@ -1,9 +1,10 @@
 //! Where documents and page images live on disk.
 
 use std::{
+    collections::BTreeSet,
     fs,
     path::{Path, PathBuf},
-    sync::OnceLock,
+    sync::{Mutex, OnceLock},
 };
 
 use sha2::{Digest, Sha256};
@@ -130,6 +131,7 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> Result<(), String> {
 pub fn discard(id: &str) -> Result<(), String> {
     let dirs = dirs()?;
     let id = valid_id(id)?;
+    set_history_only(id, false)?;
     for path in [document_path(id)?, title_path(id)?, annotations_path(id)?] {
         match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
@@ -142,6 +144,62 @@ pub fn discard(id: &str) -> Result<(), String> {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
         _ => Ok(()),
     }
+}
+
+static HISTORY_LOCK: Mutex<()> = Mutex::new(());
+
+/// The ids page edits made and no import has brought in since, one per line
+/// in `library/history-only.txt`: the documents an undo history may have left
+/// behind when the app quit.
+fn history_path() -> Result<PathBuf, String> {
+    Ok(dirs()?.library.join("history-only.txt"))
+}
+
+fn read_history(path: &Path) -> BTreeSet<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| valid_id(line).is_ok())
+        .map(str::to_owned)
+        .collect()
+}
+
+fn write_history(path: &Path, ids: &BTreeSet<String>) -> Result<(), String> {
+    let mut text = String::new();
+    for id in ids {
+        text += id;
+        text.push('\n');
+    }
+    write_atomically(path, text.as_bytes())
+}
+
+/// Marks `id` as made by a page edit (`true`) or brought in by the user
+/// (`false`, which an import of the same bytes sets again).
+pub fn set_history_only(id: &str, history_only: bool) -> Result<(), String> {
+    let id = valid_id(id)?;
+    let path = history_path()?;
+    let _guard = HISTORY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut ids = read_history(&path);
+    let changed = if history_only {
+        ids.insert(id.to_owned())
+    } else {
+        ids.remove(id)
+    };
+    if changed {
+        write_history(&path, &ids)?;
+    }
+    Ok(())
+}
+
+/// The documents page edits made that no import has claimed since.
+pub fn history_only() -> Result<BTreeSet<String>, String> {
+    let path = history_path()?;
+    let _guard = HISTORY_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    Ok(read_history(&path))
 }
 
 #[cfg(test)]

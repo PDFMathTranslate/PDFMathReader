@@ -5,6 +5,7 @@ import {
   effect,
   Image,
   keymap,
+  OffscreenCanvas,
   resource,
   signal,
   untracked,
@@ -15,6 +16,8 @@ import { Clipboard } from 'nsh';
 import { Menu } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import type { PageLayerProps } from '../reader/types';
+import { dragNearEdge } from '../session';
+import { shownParagraphs } from '../translation/state';
 import { CommentEditor, CommentReader } from './CommentPopovers';
 import {
   caretAt,
@@ -23,6 +26,7 @@ import {
   lineRange,
   MARKER_SIZE,
   markerPositions,
+  maskText,
   prepare,
   rangeBoxes,
   selectedText,
@@ -46,13 +50,39 @@ import {
   selection,
   toolbar,
   type Annotation,
+  type TextSelection,
 } from './state';
 import { strings } from './strings';
+import { blockAt, prepareTranslation, type TranslatedText } from './translated-text';
 
 const SELECTION_COLOR = '#007aff';
 const CLICK_MS = 450;
 const CLICK_SLOP = 5;
 const DRAG_SLOP = 3;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u;
+const MEASURE_CACHE_LIMIT = 8000;
+
+let measureContext: { font: string; measureText(text: string): { width: number } } | null = null;
+const measured = new Map<string, number>();
+
+/** The width of `text` in `font` from the platform's text engine, with a
+ * rough estimate where it cannot measure. */
+function measure(text: string, font: string): number {
+  const key = `${font}\u0000${text}`;
+  let width = measured.get(key);
+  if (width !== undefined) return width;
+  try {
+    measureContext ??= new OffscreenCanvas(1, 1).getContext('2d');
+    measureContext.font = font;
+    width = measureContext.measureText(text).width;
+  } catch {
+    width = 0;
+  }
+  if (!(width > 0)) width = /^\s+$/u.test(text) ? 0.3 : CJK.test(text) ? 1 : 0.55;
+  if (measured.size >= MEASURE_CACHE_LIMIT) measured.clear();
+  measured.set(key, width);
+  return width;
+}
 
 /** One highlight's line boxes, wiping in left to right when just made. */
 function HighlightMark(props: { annotation: () => Annotation; scale: () => number }) {
@@ -141,7 +171,8 @@ function CommentMarker(props: {
   );
 }
 
-/** Text selection, highlights and comments over one page image. */
+/** Text selection, highlights and comments over one page image, on the
+ * page's own text and on the translated paragraphs drawn over it. */
 export function AnnotationLayer(props: PageLayerProps) {
   const page = props.page;
   const docId = () => page().docId;
@@ -161,17 +192,45 @@ export function AnnotationLayer(props: PageLayerProps) {
     const text = pageText();
     return text ? prepare(text, page().widthPt, page().heightPt) : null;
   });
+  const shown = computed(() => shownParagraphs(docId(), index())());
+  const covers = computed<Box[]>(() => shown().map((paragraph) => paragraph.cover));
+  /** The page's own text where no translation hides it. */
+  const sourceText = computed<PreparedText | null>(() => {
+    const text = prepared();
+    return text ? maskText(text, covers()) : null;
+  });
+  const translatedText = computed<TranslatedText | null>(() =>
+    shown().length ? prepareTranslation(shown(), page().widthPt, page().heightPt, measure) : null,
+  );
+  const textOf = (current: TextSelection | null): PreparedText | null =>
+    current?.surface === 'translation' ? translatedText() : sourceText();
 
   const items = computed(() =>
     annotations().docId === docId()
       ? annotations().items.filter((item) => item.page === index())
       : [],
   );
+  /** Highlights drawn now: one on a translation while its paragraph shows
+   * that translation, one on the page's text while no translation hides it. */
+  const drawn = computed(() =>
+    items().filter((item) => {
+      if (item.origin === 'translation')
+        return shown().some(
+          (paragraph) => paragraph.id === item.blockId && paragraph.language === item.language,
+        );
+      const hidden = covers();
+      return (
+        !hidden.length ||
+        !item.rects.every((rect) => hits(hidden, rect.x + rect.width / 2, rect.y + rect.height / 2))
+      );
+    }),
+  );
 
   const ownSelection = () => {
     const current = selection();
     return current && current.docId === docId() && current.page === index() ? current : null;
   };
+  const activeText = () => textOf(ownSelection());
   const selectionRange = (): [number, number] | null => {
     const current = ownSelection();
     if (!current || current.anchor === current.focus) return null;
@@ -179,7 +238,7 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
   const selectionBoxes = computed<Box[]>(() => {
     const range = selectionRange();
-    const text = prepared();
+    const text = activeText();
     return range && text ? rangeBoxes(text, range[0], range[1]) : [];
   });
 
@@ -217,13 +276,13 @@ export function AnnotationLayer(props: PageLayerProps) {
 
   const copySelection = () => {
     const range = selectionRange();
-    const text = prepared();
+    const text = activeText();
     if (range && text)
       void Clipboard.writeText(selectedText(text, range[0], range[1])).catch(() => undefined);
   };
 
   const highlightAt = (x: number, y: number) =>
-    [...items()].reverse().find((item) => hits(item.rects, x, y, 2));
+    [...drawn()].reverse().find((item) => hits(item.rects, x, y, 2));
 
   const openForHighlight = (annotation: Annotation) => {
     selection.set(null);
@@ -239,12 +298,22 @@ export function AnnotationLayer(props: PageLayerProps) {
 
   const openForSelection = () => {
     const range = selectionRange();
-    const text = prepared();
+    const text = activeText();
     if (!range || !text) return;
     const rects = rangeBoxes(text, range[0], range[1]);
     const copy = selectedText(text, range[0], range[1]);
     if (!rects.length || !copy) return;
-    toolbar.set({ docId: docId(), page: index(), rects, text: copy });
+    const block =
+      ownSelection()?.surface === 'translation'
+        ? blockAt(text as TranslatedText, range[0])
+        : undefined;
+    toolbar.set({
+      docId: docId(),
+      page: index(),
+      rects,
+      text: copy,
+      ...(block ? { translation: { blockId: block.id, language: block.language } } : {}),
+    });
   };
 
   let press = { x: 0, y: 0, time: 0, count: 0 };
@@ -258,8 +327,8 @@ export function AnnotationLayer(props: PageLayerProps) {
   });
 
   const extend = (caret: number) => {
-    const text = prepared();
     const current = ownSelection();
+    const text = textOf(current);
     if (!text || !current) return;
     if (unit === 'char') {
       selection.set({ ...current, focus: caret });
@@ -271,7 +340,6 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
 
   const onGrant = (event: GestureResponderEvent) => {
-    const text = prepared();
     const now = Date.now();
     const near =
       Math.abs(event.locationX - press.x) <= CLICK_SLOP &&
@@ -281,28 +349,31 @@ export function AnnotationLayer(props: PageLayerProps) {
     dragged = false;
     toolbar.set(null);
     commentReader.set(null);
-    if (!text) return true;
     const point = pointOf(event);
+    const surface =
+      translatedText() && hits(covers(), point.x, point.y) ? ('translation' as const) : undefined;
+    const text = surface ? translatedText() : sourceText();
+    if (!text) return true;
     const caret = caretAt(text, point.x, point.y);
     const current = ownSelection();
-    if (event.modifiers?.shift && current) {
+    if (event.modifiers?.shift && current && current.surface === surface) {
       unit = 'char';
       selection.set({ ...current, focus: caret });
       dragged = true;
     } else if (count >= 2) {
       unit = count === 2 ? 'word' : 'line';
       base = count === 2 ? wordRange(text, caret) : lineRange(text, caret);
-      selection.set({ docId: docId(), page: index(), anchor: base[0], focus: base[1] });
+      selection.set({ docId: docId(), page: index(), anchor: base[0], focus: base[1], surface });
       dragged = true;
     } else {
       unit = 'char';
-      selection.set({ docId: docId(), page: index(), anchor: caret, focus: caret });
+      selection.set({ docId: docId(), page: index(), anchor: caret, focus: caret, surface });
     }
     return true;
   };
 
   const onMove = (event: GestureResponderEvent) => {
-    const text = prepared();
+    const text = activeText();
     if (!text) return;
     if (
       !dragged &&
@@ -314,6 +385,13 @@ export function AnnotationLayer(props: PageLayerProps) {
     dragged = true;
     const point = pointOf(event);
     extend(caretAt(text, point.x, point.y));
+    const pointer = { locationX: event.locationX, locationY: event.locationY };
+    dragNearEdge(event.pageY, (deltaY) => {
+      const current = activeText();
+      pointer.locationY += deltaY;
+      const moved = pointOf(pointer);
+      if (current) extend(caretAt(current, moved.x, moved.y));
+    });
   };
 
   const click = (point: { x: number; y: number }) => {
@@ -329,6 +407,7 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
 
   const onRelease = (event: GestureResponderEvent) => {
+    dragNearEdge(null);
     if (!dragged) {
       click(pointOf(event));
       return;
@@ -376,7 +455,7 @@ export function AnnotationLayer(props: PageLayerProps) {
     >
       <If when={annotationsVisible()}>
         <View class="absolute inset-0" style={{ pointerEvents: 'none' }}>
-          <Each of={items()} key={(item) => `${item.id}:${item.color}`}>
+          <Each of={drawn()} key={(item) => `${item.id}:${item.color}`}>
             {(item) => <HighlightMark annotation={item} scale={scale} />}
           </Each>
         </View>
@@ -407,6 +486,7 @@ export function AnnotationLayer(props: PageLayerProps) {
         onResponderMove={onMove}
         onResponderRelease={onRelease}
         onResponderTerminationRequest={() => false}
+        onResponderTerminate={() => dragNearEdge(null)}
         onContextMenu={onContextMenu}
       />
       <If when={anchorBox()}>

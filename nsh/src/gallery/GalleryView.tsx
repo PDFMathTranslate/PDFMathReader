@@ -1,28 +1,35 @@
 import {
+  batch,
+  cleanup,
   computed,
+  createMotion,
   effect,
   Image,
   keymap,
+  LayoutAnimation,
   List,
   type ListRef,
   pixelRatio,
   type PressEvent,
+  reduceMotion,
   resource,
   signal,
   Text,
   untracked,
   View,
+  type ViewRef,
 } from 'nsh';
 import { Menu } from 'nsh/desktop';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { viewMode } from '../reader/mode';
-import { activeTab, currentPage, pageScale, showPage, type Tab, toolbarHeight } from '../session';
-import { colors, fills, PAGE_GUTTER } from '../shell/theme';
+import { activeTab, currentPage, showPage, type Tab, toolbarHeight } from '../session';
+import { colors, fills } from '../shell/theme';
 import {
   copyPages,
   editDocument,
   editing,
   type EditOutcome,
+  lastMove,
   pageClipboard,
   redoEdit,
   type SourcePage,
@@ -43,22 +50,28 @@ import {
   span,
   type StepKey,
 } from './order';
+import { DURATION, GALLERY_BEZIER, GALLERY_EASE, galleryColors } from './motion';
 import { gt } from './strings';
 
 /** The page gallery: a contact sheet of every page, as the Electron app's `PageGallery.vue`.
  * Pages are selected with clicks (⌘ adds or removes one, Shift extends from the last clicked)
  * and the arrow keys, dragged into a new place, copied, pasted, duplicated, turned and
  * deleted; every change is saved as the tab's document (`edits.ts`), and ⌘Z / ⇧⌘Z undo and
- * redo it. A double click, Return or Space reads the page; Escape goes back to reading. */
+ * redo it. A double click, Return or Space reads the page; Escape goes back to reading.
+ *
+ * Motion follows Electron's `page-gallery-motion.mjs`: the gallery fades in while its tiles
+ * ripple out from the current page; an edit slides moved pages from where they were (a layout
+ * animation within a row, a shared element across rows, as every tile keeps an identity of its
+ * own, its slot, that follows its page through edits, undo and redo); pasted pages grow in
+ * place; deleted ones shrink away; copied ones dip; and the insertion caret glides between
+ * gaps. When the user asks for less motion, every change lands at once. */
 
 const RENDER_STEP = 128;
 const RING_INSET = 7;
-const SHADOW =
-  '0 0 0 0.5px rgba(0,0,0,0.1), 0 0.5px 1px rgba(0,0,0,0.12), 0 2px 5px rgba(0,0,0,0.1), 0 6px 16px rgba(0,0,0,0.08)';
-const LIFTED_SHADOW =
-  '0 0 0 0.5px rgba(0,0,0,0.12), 0 1px 2px rgba(0,0,0,0.08), 0 4px 10px rgba(0,0,0,0.1), 0 14px 34px rgba(0,0,0,0.16)';
+/** How long tiles made after the gallery opens still ripple in with it. */
+const OPENING = 400;
+const CACHED_PATHS = 4000;
 const DRAG_KIND = 'pdfmathreader/gallery-pages';
-const PAGE_FRAME = 2;
 
 interface GalleryDrag {
   kind: typeof DRAG_KIND;
@@ -70,6 +83,28 @@ function isGalleryDrag(value: unknown, doc: string): value is GalleryDrag {
   const drag = value as GalleryDrag | null;
   return drag?.kind === DRAG_KIND && drag.doc === doc && Array.isArray(drag.pages);
 }
+
+/** Rendered images by document, page and width: a tile made again (its page moved to another
+ * row) shows its image from its first frame. */
+const renderedPaths = new Map<string, string>();
+const renderKey = (doc: string, page: number, pixels: number) => `${doc}:${page}@${pixels}`;
+
+let galleries = 0;
+
+/** The gallery's commands while one is open, for the Edit menu. */
+export interface GalleryCommands {
+  selectAll(): void;
+  copy(): void;
+  paste(): void;
+  duplicate(): void;
+  remove(): void;
+  /** Whether the page clipboard holds pages to paste. */
+  canPaste(): boolean;
+  /** Whether a page is selected. */
+  hasSelection(): boolean;
+}
+
+export const galleryCommands = signal<GalleryCommands | null>(null);
 
 /** The page a tile shows: a page of the open document, or while an edit is saved, the page of
  * the document it is made from. */
@@ -86,8 +121,14 @@ interface GalleryState {
   layout: () => ReturnType<typeof buildGalleryLayout>;
   marked: () => Set<number>;
   focus: () => number;
-  caret: () => number | null;
   lifted: () => Set<number>;
+  focused: () => number;
+  /** Whether the gallery is opening: tiles made now ripple in. */
+  opening: () => boolean;
+  /** Slots of pages an edit inserted, with how long each waits before it grows in. */
+  appearing: Map<string, number>;
+  /** Pages just copied, to dip once each time `tick` changes. */
+  pulse: () => { pages: Set<number>; tick: number };
   press: (event: PressEvent, index: number) => void;
   menu: (index: number, at: { x: number; y: number }) => void;
   dragValue: (index: number) => GalleryDrag;
@@ -96,7 +137,12 @@ interface GalleryState {
   drop: (value: unknown, gap: number) => void;
 }
 
-function Tile(props: { index: () => number; row: () => GalleryRow; state: GalleryState }) {
+function Tile(props: {
+  slot: string;
+  index: () => number;
+  row: () => GalleryRow;
+  state: GalleryState;
+}) {
   const state = props.state;
   const frame = (): GalleryFrame | undefined => state.layout().frames[props.index()];
   const shown = () => state.shown()[props.index()];
@@ -106,30 +152,82 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
     Math.ceil(((frame()?.width ?? 150) * pixelRatio()) / RENDER_STEP) * RENDER_STEP;
   const image = resource(
     () => shown() && { id: shown().doc, index: shown().page, pixels: pixels() },
-    (request) => Pdf.renderPage(request.id, request.index, request.pixels),
+    async (request) => {
+      const path = await Pdf.renderPage(request.id, request.index, request.pixels);
+      if (renderedPaths.size > CACHED_PATHS) renderedPaths.clear();
+      renderedPaths.set(renderKey(request.id, request.index, request.pixels), path);
+      return path;
+    },
   );
-  let lastPath: string | null = null;
+  const first = untracked(shown);
+  let lastPath: string | null = first
+    ? (renderedPaths.get(renderKey(first.doc, first.page, untracked(pixels))) ?? null)
+    : null;
   const src = computed(() => {
     const path = image();
     if (path) lastPath = path;
     return lastPath;
   });
   const gapAt = (x: number, width: number) => (x < width / 2 ? props.index() : props.index() + 1);
-  const caretBefore = () => state.caret() === props.index();
-  const caretAfter = () =>
-    state.caret() === props.index() + 1 && props.index() === props.row().end - 1;
+
+  const motion = createMotion();
+  const appear = state.appearing.get(props.slot);
+  if (appear !== undefined) {
+    state.appearing.delete(props.slot);
+    void motion.play({
+      duration: DURATION.appear,
+      delay: appear,
+      easing: GALLERY_BEZIER,
+      keyframes: { opacity: [0, 1], scale: [0.86, 1] },
+    });
+  } else if (untracked(state.opening)) {
+    const columns = untracked(state.layout).columns;
+    const index = untracked(props.index);
+    const focus = untracked(state.focused);
+    if (index !== focus) {
+      const rows = Math.abs(Math.floor(index / columns) - Math.floor(focus / columns));
+      const across = Math.abs((index % columns) - (focus % columns));
+      void motion.play({
+        duration: DURATION.ripple,
+        delay: Math.min(DURATION.rippleDelay, Math.hypot(rows, across) * DURATION.rippleStep),
+        easing: GALLERY_BEZIER,
+        keyframes: { opacity: [0, 1], scale: [0.9, 1], translateY: [10, 0] },
+      });
+    }
+  }
+  const dip = createMotion();
+  let pulsed = untracked(state.pulse).tick;
+  effect(() => {
+    const pulse = state.pulse();
+    if (pulse.tick === pulsed) return;
+    pulsed = pulse.tick;
+    if (pulse.pages.has(untracked(props.index)))
+      void dip.play({
+        duration: DURATION.copy,
+        easing: GALLERY_BEZIER,
+        keyframes: { scale: [1, 0.95, 1] },
+      });
+  });
+
   const preview = () => {
     const count = state.dragValue(props.index()).pages.length;
     const box = frame();
     return (
-      <View style={{ width: box?.width ?? 0, height: box?.height ?? 0 }}>
+      <View
+        style={{
+          width: box?.width ?? 0,
+          height: box?.height ?? 0,
+          transform: [{ scale: 1.04 }, { rotate: '-1.5deg' }],
+        }}
+      >
         {[2, 1]
           .filter((layer) => layer < count)
           .map((layer) => (
             <View
-              class="absolute inset-0 bg-white"
+              class="absolute inset-0"
               style={{
-                boxShadow: LIFTED_SHADOW,
+                backgroundColor: galleryColors.paper,
+                boxShadow: galleryColors.liftedShadow,
                 transform: [
                   { translateX: layer * 5 },
                   { translateY: layer * 4 },
@@ -138,7 +236,10 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
               }}
             />
           ))}
-        <View class="absolute inset-0 bg-white" style={{ boxShadow: LIFTED_SHADOW }}>
+        <View
+          class="absolute inset-0"
+          style={{ backgroundColor: galleryColors.paper, boxShadow: galleryColors.liftedShadow }}
+        >
           <If when={src()}>
             {(path) => (
               <Image src={path()} style={{ width: box?.width ?? 0, height: box?.height ?? 0 }} />
@@ -156,9 +257,10 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
               paddingHorizontal: 7,
               borderRadius: 12,
               backgroundColor: colors.accent,
+              boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
             }}
           >
-            <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '600' }}>
+            <Text style={{ color: galleryColors.onAccent, fontSize: 13, fontWeight: '600' }}>
               {String(count)}
             </Text>
           </View>
@@ -181,7 +283,9 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
       onDragOver={({ value, x, width }) => state.over(props.index(), gapAt(x, width), value)}
       onDragLeave={() => state.leave(props.index())}
       onDrop={({ value, x, width }) => state.drop(value, gapAt(x, width))}
-      style={{ width: state.layout().cell, height: cellHeight() }}
+      sharedElement={props.slot}
+      sharedTransition={{ type: 'bezier', bezier: GALLERY_BEZIER, duration: DURATION.settle }}
+      style={{ width: state.layout().cell, height: cellHeight(), ...motion.style }}
     >
       <If when={frame()}>
         {(box) => (
@@ -200,22 +304,24 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
                 opacity: selected() ? 1 : 0,
                 transform: [{ scale: selected() ? 1 : 0.96 }],
                 transitionProperty: 'opacity, transform',
-                transitionDuration: 180,
-                transitionTimingFunction: 'ease-out',
+                transitionDuration: DURATION.ring,
+                transitionTimingFunction: GALLERY_EASE,
                 pointerEvents: 'none',
               }}
             />
             <View
-              class="absolute bg-white"
+              class="absolute"
               style={{
                 left: box().x,
                 top: box().y,
                 width: box().width,
                 height: box().height,
-                boxShadow: SHADOW,
+                backgroundColor: galleryColors.paper,
+                boxShadow: galleryColors.shadow,
                 opacity: state.lifted().has(props.index()) ? 0.35 : 1,
                 transitionProperty: 'opacity',
-                transitionDuration: 160,
+                transitionDuration: DURATION.lifted,
+                transform: dip.transform,
               }}
             >
               <If when={src()}>
@@ -238,6 +344,9 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
             paddingVertical: 2,
             borderRadius: 8,
             backgroundColor: selected() ? colors.accent : 'transparent',
+            transitionProperty: 'background-color',
+            transitionDuration: DURATION.label,
+            transitionTimingFunction: 'ease',
           }}
         >
           <Text
@@ -246,51 +355,36 @@ function Tile(props: { index: () => number; row: () => GalleryRow; state: Galler
               fontWeight: '600',
               lineHeight: 22,
               textAlign: 'center',
-              color: selected() ? '#ffffff' : 'rgba(29,29,31,0.82)',
+              color: selected() ? galleryColors.onAccent : galleryColors.number,
+              transitionProperty: 'color',
+              transitionDuration: DURATION.label,
+              transitionTimingFunction: 'ease',
             }}
           >
             {String(props.index() + 1)}
           </Text>
         </View>
       </View>
-      <If when={caretBefore() || caretAfter()}>
-        <View
-          testID="gallery-caret"
-          class="absolute"
-          style={{
-            left: caretBefore() ? -2 : state.layout().cell - 2,
-            top: 0,
-            width: 4,
-            height: props.row().imageHeight,
-            borderRadius: 2,
-            backgroundColor: colors.accent,
-            boxShadow: '0 0 0 3px rgba(0,122,255,0.22)',
-            pointerEvents: 'none',
-          }}
-        />
-      </If>
     </View>
   );
 }
 
-function RowView(props: { row: () => GalleryRow; state: GalleryState }) {
-  const indices = () => span(props.row().start, props.row().end - 1);
+function RowView(props: { row: () => GalleryRow; slots: () => string[]; state: GalleryState }) {
+  const slots = () => props.slots().slice(props.row().start, props.row().end);
   return (
     <View class="flex-row" style={{ paddingHorizontal: GALLERY_PADDING }}>
-      <Each of={indices()}>
-        {(index) => <Tile index={index} row={props.row} state={props.state} />}
+      <Each of={slots()}>
+        {(slot, position) => (
+          <Tile
+            slot={untracked(slot)}
+            index={() => props.row().start + position()}
+            row={props.row}
+            state={props.state}
+          />
+        )}
       </Each>
     </View>
   );
-}
-
-/** The scroll offset at which `PageArea` shows the top of page `index`, as its `tops` do. */
-function readerOffset(doc: PdfInfo, index: number): number {
-  const scale = pageScale();
-  let top = 0;
-  for (let page = 0; page < index; page++)
-    top += doc.pages[page].height * scale + PAGE_FRAME + PAGE_GUTTER;
-  return top;
 }
 
 export function GalleryView(props: { doc: () => PdfInfo }) {
@@ -308,6 +402,42 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   let statusTimer: ReturnType<typeof setTimeout> | undefined;
   let hovering: number | null = null;
   let list: ListRef | undefined;
+  let caretView: ViewRef | undefined;
+  const opening = signal(true);
+  const appearing = new Map<string, number>();
+  const pulse = signal({ pages: new Set<number>(), tick: 0 });
+  const rootMotion = createMotion({
+    enter: { duration: DURATION.open, easing: 'easeOut', keyframes: { opacity: [0, 1] } },
+  });
+
+  /** Every tile's identity, by position: a slot follows its page through edits, undo and redo,
+   * so the tile showing it moves instead of being made again. */
+  const instance = ++galleries;
+  let slotCount = 0;
+  const freshSlot = () => `gallery-${instance}-${++slotCount}`;
+  const slots = signal(untracked(props.doc).pages.map(() => freshSlot()));
+  /** The document `slots` follows; null while an arrangement waits for its save. */
+  let slotsDoc: string | null = untracked(props.doc).id;
+  /** A slot for a page an edit inserts, which grows in after `delay`. */
+  const insertedSlot = (delay: number) => {
+    const slot = freshSlot();
+    if (!untracked(reduceMotion)) appearing.set(slot, delay);
+    return slot;
+  };
+  /** Animates the frame changes of the next update as Electron's `settle` and `vanish` do. */
+  const animateMoves = () => {
+    if (untracked(reduceMotion)) return;
+    LayoutAnimation.configureNext({
+      duration: DURATION.settle,
+      update: { type: 'bezier', bezier: GALLERY_BEZIER, duration: DURATION.settle },
+      delete: {
+        type: 'bezier',
+        bezier: GALLERY_BEZIER,
+        duration: DURATION.vanish,
+        property: 'scaleXY',
+      },
+    });
+  };
 
   const shown = computed<Shown[]>(
     () =>
@@ -321,6 +451,45 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   );
   const layout = computed(() => buildGalleryLayout(shown(), viewport().width));
   const count = () => shown().length;
+  const keys = computed(() => {
+    const list = slots();
+    const total = count();
+    if (list.length === total) return list;
+    return span(0, total - 1).map((index) => list[index] ?? `gallery-${instance}-extra-${index}`);
+  });
+
+  /** A switch of the document from outside an arrangement (undo or redo here or in the Edit
+   * menu): tiles follow their pages as `lastMove` maps them, or start afresh. */
+  effect(() => {
+    const doc = props.doc();
+    untracked(() => {
+      if (doc.id === slotsDoc) return;
+      const previous = slots();
+      if (slotsDoc === null && previous.length === doc.pages.length) {
+        slotsDoc = doc.id;
+        return;
+      }
+      const move = lastMove();
+      if (move && move.before === slotsDoc && move.after === doc.id) {
+        animateMoves();
+        slots.set(
+          doc.pages.map((_, index) => {
+            const position = move.from[index];
+            return position === null || position === undefined || !previous[position]
+              ? insertedSlot(0)
+              : previous[position];
+          }),
+        );
+      } else slots.set(doc.pages.map(() => freshSlot()));
+      slotsDoc = doc.id;
+    });
+  });
+
+  effect(() => {
+    if (viewport().width <= 0) return;
+    const timer = setTimeout(() => opening.set(false), OPENING);
+    cleanup(() => clearTimeout(timer));
+  });
   const focused = () => Math.max(0, Math.min(focus(), count() - 1));
   const busy = () => editing() || held() !== null;
 
@@ -365,8 +534,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   /** Back to reading at page `index`. */
   const choose = (index: number) => {
     if (busy()) return;
-    const doc = untracked(props.doc);
-    tab.scrollOffset = readerOffset(doc, index);
+    tab.scrollPosition = null;
     showPage(index);
     viewMode.set('pages');
   };
@@ -389,29 +557,54 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     }
   };
 
-  /** Saves the document `pages` makes, showing it at once from the current images. */
+  /** Saves the document `pages` makes, showing it at once from the current images: moved
+   * pages slide over, inserted ones grow in, left-out ones shrink away. */
   const arrange = async (pages: SourcePage[], selection: number[]) => {
     if (busy()) return;
     const doc = untracked(props.doc);
     const previous = markedPages();
-    held.set(
-      pages.map((page) => ({
-        doc: page.doc,
-        page: page.page,
-        width: page.size.width,
-        height: page.size.height,
-      })),
-    );
-    mark(selection, selection[0]);
+    const before = untracked(slots);
+    const used = new Set<number>();
+    const placed = new Set<string>();
+    const next = pages.map((page) => {
+      const source = `${page.doc}:${page.page}`;
+      const repeat = placed.has(source);
+      placed.add(source);
+      if (page.doc === doc.id && !used.has(page.page) && before[page.page]) {
+        used.add(page.page);
+        return before[page.page];
+      }
+      return insertedSlot(repeat || page.doc === doc.id ? DURATION.repeat : 0);
+    });
+    const restore = () => {
+      held.set(null);
+      slots.set(before);
+      slotsDoc = untracked(props.doc).id;
+      mark(previous, previous[0]);
+    };
+    animateMoves();
+    batch(() => {
+      held.set(
+        pages.map((page) => ({
+          doc: page.doc,
+          page: page.page,
+          width: page.size.width,
+          height: page.size.height,
+        })),
+      );
+      slotsDoc = null;
+      slots.set(next);
+      mark(selection, selection[0]);
+    });
     let outcome: EditOutcome | null = null;
     try {
       outcome = await editDocument(tab, doc, pages, previous, selection);
     } catch (error) {
-      held.set(null);
-      mark(previous, previous[0]);
+      restore();
       say(String(error instanceof Error ? error.message : error));
       return;
     }
+    if (!outcome) return restore();
     finish(outcome);
   };
 
@@ -434,6 +627,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   const copy = () => {
     const pages = markedPages();
     if (busy() || !pages.length) return;
+    pulse.set({ pages: new Set(pages), tick: untracked(pulse).tick + 1 });
     void copyPages(untracked(props.doc), pages);
   };
 
@@ -496,10 +690,23 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     reveal(next);
   };
 
+  const selectAll = () => marked.set(new Set(span(0, count() - 1)));
+
+  galleryCommands.set({
+    selectAll,
+    copy,
+    paste: () => void paste(),
+    duplicate: () => void paste({ duplicate: true }),
+    remove,
+    canPaste: () => (pageClipboard()?.pages.length ?? 0) > 0,
+    hasSelection: () => marked().size > 0,
+  });
+  cleanup(() => galleryCommands.set(null));
+
   effect(() =>
     keymap.bind(
       {
-        'mod+a': () => marked.set(new Set(span(0, count() - 1))),
+        'mod+a': selectAll,
         'mod+c': copy,
         'mod+v': () => void paste(),
         'mod+d': () => void paste({ duplicate: true }),
@@ -537,8 +744,11 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     layout,
     marked,
     focus,
-    caret,
     lifted,
+    focused,
+    opening,
+    appearing,
+    pulse,
     press(event, index) {
       if (busy()) return;
       if (event.clickCount >= 2) {
@@ -624,7 +834,17 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
         lifted.set(new Set(value.pages));
         if (!value.pages.every((page) => untracked(marked).has(page))) mark(value.pages);
       }
-      if (gap !== null) caret.set(movePages(count(), value.pages, gap) ? gap : null);
+      if (gap === null) return;
+      const next = movePages(count(), value.pages, gap) ? gap : null;
+      const current = untracked(caret);
+      if (next === current) return;
+      if (next !== null && current !== null && !untracked(reduceMotion))
+        caretView?.animateLayout({
+          type: 'bezier',
+          bezier: GALLERY_BEZIER,
+          duration: DURATION.caret,
+        });
+      caret.set(next);
     },
     leave(index) {
       if (hovering !== index) return;
@@ -643,13 +863,29 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     },
   };
 
+  /** The insertion caret, in the gallery's frame: before the page at the gap, or after the
+   * last page. */
+  const caretFrame = computed(() => {
+    const gap = caret();
+    const frames = layout().frames;
+    if (gap === null || !frames.length) return null;
+    const at = frames[Math.min(gap, frames.length - 1)];
+    const row = layout().rows[at.row];
+    const column = Math.min(gap, frames.length - 1) - row.start + (gap >= frames.length ? 1 : 0);
+    return {
+      left: GALLERY_PADDING + column * layout().cell - 2,
+      top: rowTop(at.row) - scrollTop(),
+      height: row.imageHeight,
+    };
+  });
+
   return (
     <View
       testID="gallery"
       role="listbox"
       accessibilityLabel={gt('gallery')}
       class="flex-1"
-      style={{ backgroundColor: fills.pageArea }}
+      style={{ backgroundColor: fills.pageArea, ...rootMotion.style }}
       onLayout={(event) =>
         viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height })
       }
@@ -670,8 +906,27 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
           }}
           onScroll={(event) => scrollTop.set(event.offset.y)}
         >
-          {(row) => <RowView row={row} state={state} />}
+          {(row) => <RowView row={row} slots={keys} state={state} />}
         </List>
+      </If>
+      <If when={caretFrame()}>
+        {(frame) => (
+          <View
+            testID="gallery-caret"
+            ref={(node) => (caretView = node)}
+            class="absolute"
+            style={{
+              left: frame().left,
+              top: frame().top,
+              width: 4,
+              height: frame().height,
+              borderRadius: 2,
+              backgroundColor: colors.accent,
+              boxShadow: `0 0 0 3px ${galleryColors.accentSoft}`,
+              pointerEvents: 'none',
+            }}
+          />
+        )}
       </If>
       <If when={status()}>
         {(text) => (
@@ -686,10 +941,12 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
                 paddingHorizontal: 14,
                 paddingVertical: 7,
                 borderRadius: 16,
-                backgroundColor: 'rgba(29,29,31,0.78)',
+                backgroundColor: galleryColors.statusFill,
               }}
             >
-              <Text style={{ color: '#ffffff', fontSize: 13, fontWeight: '500' }}>{text()}</Text>
+              <Text style={{ color: galleryColors.statusText, fontSize: 13, fontWeight: '500' }}>
+                {text()}
+              </Text>
             </View>
           </View>
         )}

@@ -141,7 +141,7 @@ test('a new tab opens the start page, and a document opened there stays in it', 
   expect(tabCount(app)).toBe(2);
   await app.waitFor('text:Open PDF…');
   expect(app.accessibility('id:tab-2')!.label).toBe('PDFMathReader');
-  expect(app.layout('id:library')!.y).toBe(36);
+  expect(app.layout('id:library')!.y).toBe(0);
   await pick('beta.pdf');
   await app.waitFor('text:Page 1 of 5');
   expect(tabCount(app)).toBe(2);
@@ -171,13 +171,47 @@ test('closes tabs with their button, Command-W and the middle button, and reopen
   await app.waitFor('text:Open PDF…');
   expect(app.layout('id:toolbar')!.height).toBe(64);
   await app.keyboard.press('mod+shift+t');
-  await app.waitFor('text:Page 1 of 3');
+  await app.waitFor('text:Page 1 of 5');
   expect(tabCount(app)).toBe(0);
-  await pick('beta.pdf');
+  await pick('alpha.pdf');
   expect(tabCount(app)).toBe(2);
   await app.press('id:tab-1', { button: 'middle' });
   expect(app.shows('id:tab-bar')).toBe(false);
-  await app.waitFor('text:Page 1 of 5');
+  await app.waitFor('text:Page 1 of 3');
+});
+
+test('Command-W on a start page closes its tab, and quits when no tab shows a document', async () => {
+  const { app } = await openApp();
+  await app.keyboard.press('mod+t');
+  await app.waitFor('text:Open PDF…');
+  await app.keyboard.press('mod+w');
+  expect(tabCount(app)).toBe(0);
+  await app.waitFor('text:Page 1 of 3');
+  expect(app.quit()).toBe(false);
+  await app.keyboard.press('mod+w');
+  await app.waitFor('text:Open PDF…');
+  await app.keyboard.press('mod+t');
+  expect(tabCount(app)).toBe(2);
+  await app.keyboard.press('mod+w');
+  await app.waitUntil(() => app.quit());
+});
+
+test('dragging a tab sideways moves it', async () => {
+  const { app, pick } = await openApp();
+  await pick('beta.pdf');
+  await app.keyboard.press('mod+t');
+  await app.waitFor('text:Open PDF…');
+  expect(tabCount(app)).toBe(3);
+  const width = app.layout('id:tab-1')!.width;
+  await app.drag('id:tab-1', { x: width * 1.6, y: 0 });
+  await app.waitUntil(() => app.accessibility('id:tab-1')!.label === 'beta.pdf');
+  expect(app.accessibility('id:tab-2')!.label).toBe('alpha.pdf');
+  expect(app.accessibility('id:tab-3')!.label).toBe('PDFMathReader');
+  expect(app.accessibility('id:tab-3')!.selected).toBe(true);
+  await app.drag('id:tab-3', { x: -width * 2.2, y: 0 });
+  await app.waitUntil(() => app.accessibility('id:tab-1')!.label === 'PDFMathReader');
+  expect(app.accessibility('id:tab-2')!.label).toBe('beta.pdf');
+  expect(app.layout('id:tab-1')!.x).toBe(app.layout('id:tab-track')!.x + 2);
 });
 
 test('the tab menu closes the other tabs', async () => {

@@ -18,6 +18,8 @@ export interface TextLineBox {
   start: number;
   end: number;
   box: Box;
+  /** The line starts a paragraph after another one (a copy puts a line break before it). */
+  paragraph?: boolean;
 }
 
 /** A page's text ready for hit testing, in its upright frame. */
@@ -221,8 +223,11 @@ export function rangeBoxes(prepared: PreparedText, start: number, end: number): 
   return mergeBoxes(boxes).map((box) => fromUpright(prepared, box));
 }
 
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\uff00-\uffef]/u;
+
 /** The text of `start..end` as a copy gives it: its lines trimmed and
- * joined with a space, a word hyphenated at a line end joined again. */
+ * joined with a space (none between Chinese or Japanese characters), a
+ * word hyphenated at a line end joined again, paragraphs on lines of their own. */
 export function selectedText(prepared: PreparedText, start: number, end: number): string {
   let result = '';
   for (const line of prepared.lines) {
@@ -232,10 +237,26 @@ export function selectedText(prepared: PreparedText, start: number, end: number)
     const part = prepared.text.slice(from, to).replace(/\s+/g, ' ').trim();
     if (!part) continue;
     if (!result) result = part;
+    else if (line.paragraph) result += `\n${part}`;
     else if (/\p{L}-$/u.test(result)) result = result.slice(0, -1) + part;
+    else if (CJK.test(result.at(-1) ?? '') || CJK.test(part[0])) result += part;
     else result += ` ${part}`;
   }
   return result;
+}
+
+/** `prepared` without the text under `covers` (boxes of the page as
+ * rendered): its glyphs there have no box and lines whose middle is under
+ * one are gone, so neither a caret nor a selection lands on hidden text. */
+export function maskText(prepared: PreparedText, covers: Box[]): PreparedText {
+  if (!covers.length) return prepared;
+  const upright = covers.map((cover) => toUpright(prepared, cover));
+  const under = (box: Box) => hits(upright, box.x + box.width / 2, box.y + box.height / 2);
+  return {
+    ...prepared,
+    glyphs: prepared.glyphs.map((glyph) => (glyph && under(glyph) ? null : glyph)),
+    lines: prepared.lines.filter((line) => !under(line.box)),
+  };
 }
 
 /** The boxes highlights draw, in view points: each padded by 2 and, where

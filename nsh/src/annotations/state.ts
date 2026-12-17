@@ -1,4 +1,4 @@
-import { signal } from 'nsh';
+import { signal, Storage } from 'nsh';
 import { Pdf } from 'pdf-native';
 import type { Box } from './geometry';
 
@@ -14,7 +14,8 @@ export interface AnnotationRect {
   height: number;
 }
 
-/** A highlight or a comment on source text, as saved in
+/** A highlight or a comment on source text or on a translated paragraph
+ * drawn over it (as Electron's `origin: 'translation'`), as saved in
  * `<dataDir>/annotations/<docId>.json`. Rects are page points from the top
  * left corner of the page as rendered, one per line. */
 export interface Annotation {
@@ -22,7 +23,10 @@ export interface Annotation {
   /** Zero-based. */
   page: number;
   kind: 'highlight' | 'comment';
-  origin: 'source';
+  origin: 'source' | 'translation';
+  /** For a translation: the paragraph (`/api/layout` id) and the language it is in. */
+  blockId?: number;
+  language?: string;
   text: string;
   comment: string;
   color: string;
@@ -43,12 +47,20 @@ export const annotations = signal<{ docId: string | null; items: Annotation[] }>
 /** Highlights made in this session whose creation wipe has yet to play. */
 export const freshHighlights = new Set<string>();
 
-/** A text selection on one page: caret positions in its text. */
+/** Which translated paragraph a selection or highlight is in. */
+export interface TranslationTarget {
+  blockId: number;
+  language: string;
+}
+
+/** A text selection on one page: caret positions in its text, or with
+ * `surface: 'translation'` in the translated paragraphs drawn over it. */
 export interface TextSelection {
   docId: string;
   page: number;
   anchor: number;
   focus: number;
+  surface?: 'translation';
 }
 
 export const selection = signal<TextSelection | null>(null);
@@ -61,14 +73,66 @@ export interface ToolbarTarget {
   rects: Box[];
   text: string;
   highlightId?: string;
+  /** A fresh selection in a translated paragraph. */
+  translation?: TranslationTarget;
 }
 
 export const toolbar = signal<ToolbarTarget | null>(null);
 /** The highlight whose comment is being edited, or read. */
 export const commentEditor = signal<string | null>(null);
 export const commentReader = signal<string | null>(null);
-/** Comment text typed but not saved yet, by highlight id. */
+/** Comment text typed but not saved yet, by highlight id. Kept in storage
+ * under `COMMENT_DRAFTS_KEY`, so a draft outlives the app (Electron saves a
+ * comment as it is typed; here Save keeps it and the draft waits until then). */
 export const commentDrafts = new Map<string, string>();
+export const COMMENT_DRAFTS_KEY = 'commentDrafts';
+const DRAFT_SAVE_DELAY_MS = 300;
+
+let draftsLoading: Promise<void> | null = null;
+let draftsTimer: ReturnType<typeof setTimeout> | undefined;
+let draftsSaving: Promise<void> = Promise.resolve();
+
+/** Reads the stored drafts once. Drafts typed before they arrive win. */
+export function loadCommentDrafts(): Promise<void> {
+  draftsLoading ??= Storage.getItem(COMMENT_DRAFTS_KEY)
+    .then((json) => {
+      const stored = json ? (JSON.parse(json) as unknown) : null;
+      if (!stored || typeof stored !== 'object') return;
+      for (const [id, text] of Object.entries(stored))
+        if (typeof text === 'string' && !commentDrafts.has(id)) commentDrafts.set(id, text);
+    })
+    .catch(() => undefined);
+  return draftsLoading;
+}
+
+function storeDrafts(): void {
+  clearTimeout(draftsTimer);
+  draftsTimer = setTimeout(() => {
+    const json = JSON.stringify(Object.fromEntries(commentDrafts));
+    draftsSaving = draftsSaving
+      .then(() => loadCommentDrafts())
+      .then(() =>
+        commentDrafts.size
+          ? Storage.setItem(COMMENT_DRAFTS_KEY, json)
+          : Storage.removeItem(COMMENT_DRAFTS_KEY),
+      )
+      .catch(() => undefined);
+  }, DRAFT_SAVE_DELAY_MS);
+}
+
+/** Keeps `text` as the draft of highlight `id`'s comment; `null` drops it. */
+export function setCommentDraft(id: string, text: string | null): void {
+  if (text === null) {
+    if (!commentDrafts.delete(id)) return;
+  } else commentDrafts.set(id, text);
+  storeDrafts();
+}
+
+/** Resolves once the drafts typed so far are in storage. */
+export async function commentDraftsSaved(): Promise<void> {
+  if (draftsTimer !== undefined) await new Promise((done) => setTimeout(done, DRAFT_SAVE_DELAY_MS));
+  await draftsSaving;
+}
 
 let loading: Promise<void> | null = null;
 let saving: Promise<void> = Promise.resolve();
@@ -95,8 +159,8 @@ export function loadAnnotations(docId: string): Promise<void> {
   toolbar.set(null);
   commentEditor.set(null);
   commentReader.set(null);
-  const load = Pdf.annotations(docId)
-    .then((json) => {
+  const load = Promise.all([Pdf.annotations(docId), loadCommentDrafts()])
+    .then(([json]) => {
       if (annotations().docId !== docId) return;
       const items = parse(json);
       annotations.set({ docId, items });
@@ -166,7 +230,7 @@ export function updateAnnotation(
 export function removeAnnotation(id: string) {
   const { docId, items } = annotations();
   if (!docId) return;
-  commentDrafts.delete(id);
+  setCommentDraft(id, null);
   if (toolbar()?.highlightId === id) toolbar.set(null);
   if (commentEditor() === id) commentEditor.set(null);
   if (commentReader() === id) commentReader.set(null);

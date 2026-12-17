@@ -79,6 +79,13 @@ function createFrom(target: ToolbarTarget, color: string) {
     text: target.text,
     color,
     rects: target.rects.map((rect) => ({ ...rect })),
+    ...(target.translation
+      ? {
+          origin: 'translation' as const,
+          blockId: target.translation.blockId,
+          language: target.translation.language,
+        }
+      : {}),
   });
   selection.set(null);
   return annotation;

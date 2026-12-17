@@ -1,4 +1,5 @@
 import { computed, setColorScheme, signal, Storage } from 'nsh';
+import { Keychain } from 'pdf-native';
 
 /** Translation languages by the names the backend's routes take, each with
  * its own name. The order is the Electron app's (`shared/translation/languages.mjs`). */
@@ -97,6 +98,10 @@ export type DocumentOpenMode = (typeof DOCUMENT_OPEN_MODES)[number];
 export const APPEARANCES = ['light', 'dark', 'system'] as const;
 export type Appearance = (typeof APPEARANCES)[number];
 
+/** The interface languages this app has words for; `system` follows the system's locale. */
+export const INTERFACE_LANGUAGES = ['system', 'zh', 'en'] as const;
+export type InterfaceLanguage = (typeof INTERFACE_LANGUAGES)[number];
+
 /** What the OpenAI-compatible service needs: the backend's `key`, `model`
  * and `base_url` fields. Empty fields take the backend's defaults. */
 export interface OpenAISettings {
@@ -118,6 +123,7 @@ export interface Preferences {
   interactionMode: InteractionMode;
   documentOpenMode: DocumentOpenMode;
   appearance: Appearance;
+  interfaceLanguage: InterfaceLanguage;
 }
 
 /** Electron's defaults (`preference-state.mjs`). */
@@ -134,6 +140,7 @@ export const DEFAULT_PREFERENCES: Preferences = {
   interactionMode: 'reading',
   documentOpenMode: 'translation',
   appearance: 'system',
+  interfaceLanguage: 'system',
 };
 
 export const MIN_PARALLEL = 1;
@@ -145,6 +152,8 @@ export const PREFERENCES_KEY = 'preferences';
 const LEGACY_LANGUAGE_KEY = 'targetLanguage';
 
 export const preferences = signal<Preferences>(DEFAULT_PREFERENCES);
+/** Why the Keychain did not take the API key last time, shown under the key's field. */
+export const keychainError = signal<string | null>(null);
 
 function oneOf<T extends string>(values: readonly T[], value: unknown, fallback: T): T {
   return values.includes(value as T) ? (value as T) : fallback;
@@ -201,10 +210,37 @@ export function parsePreferences(saved: unknown): Preferences {
     ),
     documentOpenMode: oneOf(DOCUMENT_OPEN_MODES, value.documentOpenMode, defaults.documentOpenMode),
     appearance: oneOf(APPEARANCES, value.appearance, defaults.appearance),
+    interfaceLanguage: oneOf(
+      INTERFACE_LANGUAGES,
+      value.interfaceLanguage,
+      defaults.interfaceLanguage,
+    ),
   };
 }
 
-/** Reads the saved preferences into `preferences`. */
+/** The Keychain account that holds the OpenAI-compatible service's API key. */
+export const OPENAI_KEY_ACCOUNT = 'openai-api-key';
+
+/** The preferences as saved in Storage: everything but the API key, which the Keychain keeps. */
+function stored(prefs: Preferences): string {
+  return JSON.stringify({ ...prefs, openai: { ...prefs.openai, key: '' } });
+}
+
+/** Moves an API key that earlier builds saved in Storage into the Keychain, then rewrites the
+ * stored preferences without it. When the Keychain refuses, the key stays where it was. */
+async function migrateKey(loaded: Preferences, storedKey: string): Promise<string> {
+  try {
+    const kept = await Keychain.get(OPENAI_KEY_ACCOUNT);
+    if (!storedKey) return kept ?? '';
+    if (!kept) await Keychain.set(OPENAI_KEY_ACCOUNT, storedKey);
+    await Storage.setItem(PREFERENCES_KEY, stored(loaded));
+    return kept || storedKey;
+  } catch {
+    return storedKey;
+  }
+}
+
+/** Reads the saved preferences into `preferences`, and the API key from the Keychain. */
 export async function loadSavedPreferences(): Promise<void> {
   const saved = await Storage.getItem(PREFERENCES_KEY);
   let parsed: unknown = {};
@@ -219,7 +255,8 @@ export async function loadSavedPreferences(): Promise<void> {
     if (legacy) parsed = { targetLanguage: legacy };
   }
   const loaded = parsePreferences(parsed);
-  preferences.set(loaded);
+  const key = await migrateKey(loaded, loaded.openai.key);
+  preferences.set({ ...loaded, openai: { ...loaded.openai, key } });
   setColorScheme(loaded.appearance);
 }
 
@@ -228,11 +265,17 @@ export function setPreference<K extends keyof Preferences>(key: K, value: Prefer
   const next = { ...preferences(), [key]: value };
   preferences.set(next);
   if (key === 'appearance') setColorScheme(next.appearance);
-  void Storage.setItem(PREFERENCES_KEY, JSON.stringify(next));
+  void Storage.setItem(PREFERENCES_KEY, stored(next));
 }
 
+/** Changes one of the OpenAI-compatible service's fields; the API key goes to the Keychain. */
 export function setOpenAI(field: keyof OpenAISettings, value: string): void {
   setPreference('openai', { ...preferences().openai, [field]: value });
+  if (field !== 'key') return;
+  Keychain.set(OPENAI_KEY_ACCOUNT, value.trim()).then(
+    () => keychainError.set(null),
+    (error: unknown) => keychainError.set(error instanceof Error ? error.message : String(error)),
+  );
 }
 
 /** The service selection `/api/translate` takes as `translationService`. */

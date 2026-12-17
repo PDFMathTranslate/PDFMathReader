@@ -7,6 +7,7 @@ import {
   commentEditor,
   commentReader,
   findAnnotation,
+  setCommentDraft,
   updateAnnotation,
   type Annotation,
 } from './state';
@@ -51,7 +52,7 @@ function PanelButton(props: {
 }
 
 /** Edits a highlight's comment: Save or ⌘Enter keeps it, Close or Escape
- * leaves it; what is typed is kept as a draft until then. */
+ * leaves it; what is typed is kept as a draft, across launches, until then. */
 export function CommentEditor(props: { annotation: () => Annotation; anchor: () => ViewRef }) {
   const id = props.annotation().id;
   const draft = signal(commentDrafts.get(id) ?? props.annotation().comment);
@@ -59,7 +60,7 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
   const save = () => {
     if (!findAnnotation(id)) return close();
     updateAnnotation(id, { comment: draft().trim() });
-    commentDrafts.delete(id);
+    setCommentDraft(id, null);
     close();
   };
   keymap.bind('mod+enter', save, { when: 'always' });
@@ -85,7 +86,7 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
           placeholder={strings().placeholder}
           onChange={(event) => {
             draft.set(event.value);
-            commentDrafts.set(id, event.value);
+            setCommentDraft(id, event.value === findAnnotation(id)?.comment ? null : event.value);
           }}
           style={{
             minHeight: 110,

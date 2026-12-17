@@ -1,9 +1,9 @@
 import { Text, View } from 'nsh';
 import { forget, library } from './library';
-import { openFromLibrary, openFromPicker } from './session';
+import { openFromLibrary, openFromPicker, toolbarHeight } from './session';
 import { t } from './shell/strings';
 import { symbols } from './shell/symbols';
-import { colors, fills, TOOLBAR_HEIGHT } from './shell/theme';
+import { chrome, colors, fills } from './shell/theme';
 import { Icon, IconButton } from './ui';
 import { documentTitle } from './shell/Toolbar';
 
@@ -14,7 +14,7 @@ export function LibraryView() {
       class="flex-1 items-center justify-center"
       style={{
         backgroundColor: fills.pageArea,
-        paddingTop: TOOLBAR_HEIGHT + 24,
+        paddingTop: toolbarHeight() + 24,
         paddingBottom: 38,
         paddingHorizontal: 24,
         gap: 18,
@@ -41,7 +41,8 @@ export function LibraryView() {
           <Each of={library()} key={(entry) => entry.id}>
             {(entry) => (
               <View
-                class="flex-row items-center rounded-[8px] hover:bg-[rgba(0,0,0,0.055)]"
+                class="flex-row items-center rounded-[8px]"
+                hoverStyle={{ backgroundColor: chrome.hover }}
                 style={{ paddingHorizontal: 10, paddingVertical: 6, gap: 10 }}
               >
                 <Icon src={symbols.docText} size={18} color={colors.tertiary} />

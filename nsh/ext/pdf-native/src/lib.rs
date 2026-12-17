@@ -7,6 +7,7 @@
 
 mod edit;
 mod glyphs;
+mod keychain;
 mod paragraphs;
 mod search;
 mod store;
@@ -17,6 +18,7 @@ mod pdfkit;
 use nsh_core::prelude::*;
 
 pub use glyphs::{PageText, TextLine};
+pub use keychain::Keychain;
 pub use paragraphs::{Geometry, Line, paragraphs};
 pub use search::{SearchMatch, SearchRect};
 
@@ -64,9 +66,33 @@ fn discard(id: &str) -> Result<(), String> {
     store::discard(id)
 }
 
+/// Imports a document the user picked, dropped or opened: an import claims
+/// the bytes, so a page edit that made the same document no longer marks it
+/// history-only.
+fn import(data: &[u8], name: &str) -> Result<PdfInfo, String> {
+    let id = store::save(data)?;
+    store::set_history_only(&id, false)?;
+    store::set_title(&id, name)?;
+    platform::info(&id)
+}
+
+/// Discards the documents page edits made that `keep` does not name, and
+/// returns their ids.
+fn sweep_history(keep: &[String]) -> Result<Vec<String>, String> {
+    let mut swept = Vec::new();
+    for id in store::history_only()? {
+        if !keep.contains(&id) {
+            discard(&id)?;
+            swept.push(id);
+        }
+    }
+    Ok(swept)
+}
+
 #[native_module("pdf-native")]
 fn native(registry: &mut Registry) {
     registry.module::<Pdf>();
+    registry.module::<Keychain>();
 }
 
 /// A document in the library.
@@ -152,13 +178,9 @@ impl Pdf {
 
     /// Imports a document from its bytes (a file picked in the open panel).
     pub async fn import_bytes(name: String, data: Vec<u8>) -> Result<PdfInfo, String> {
-        blocking(move || {
-            let id = store::save(&data)?;
-            store::set_title(&id, &name)?;
-            platform::info(&id)
-        })
-        .await
-        .map_err(|error| error.to_string())?
+        blocking(move || import(&data, &name))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Imports a document from a path the app may read (a dropped file or
@@ -167,12 +189,10 @@ impl Pdf {
         let path = sys.readable_file(&path)?;
         blocking(move || {
             let data = std::fs::read(&path).map_err(|error| error.to_string())?;
-            let id = store::save(&data)?;
             let name = path
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned());
-            store::set_title(&id, &name.unwrap_or_default())?;
-            platform::info(&id)
+            import(&data, &name.unwrap_or_default())
         })
         .await
         .map_err(|error| JsError::Error(error.to_string()))?
@@ -267,6 +287,16 @@ impl Pdf {
     /// as an edit's undo history lets go of it.
     pub async fn discard_document(id: String) -> Result<(), String> {
         blocking(move || discard(&id))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Discards the documents page edits made (kept only for an undo
+    /// history) that `keep` does not name, and resolves with their ids. Call
+    /// it at launch, before any edit, with the ids the library lists and the
+    /// tabs show. A document the user imported is never discarded here.
+    pub async fn sweep_history_documents(keep: Vec<String>) -> Result<Vec<String>, String> {
+        blocking(move || sweep_history(&keep))
             .await
             .map_err(|error| error.to_string())?
     }

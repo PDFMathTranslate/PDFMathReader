@@ -3,32 +3,35 @@ import { Input } from 'nsh/base';
 import { currentPage, goToPage, pageScale, zoomBy, zoomTo, ZOOM_STEP } from '../session';
 import { t } from '../shell/strings';
 import { symbols } from '../shell/symbols';
-import { colors, fills } from '../shell/theme';
+import { chrome, colors, fills } from '../shell/theme';
 import { IconButton } from '../ui';
 
 const HIDE_AFTER_MS = 1000;
 
-const islandStyle = {
-  minHeight: 40,
-  padding: 5,
-  gap: 5,
-  borderRadius: 12,
-  borderWidth: 1,
-  borderColor: 'rgba(0,0,0,0.13)',
-  backgroundColor: fills.island,
-  backdropFilter: 'blur(20px)',
-  boxShadow: '0 3px 14px rgba(0,0,0,0.13)',
-} as const;
+/** Read inside JSX, so the theme's colours follow the appearance. */
+const islandStyle = () =>
+  ({
+    minHeight: 40,
+    padding: 5,
+    gap: 5,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: chrome.border,
+    backgroundColor: fills.island,
+    backdropFilter: 'blur(20px)',
+    boxShadow: '0 3px 14px rgba(0,0,0,0.13)',
+  }) as const;
 
-const fieldStyle = {
-  height: 28,
-  borderRadius: 5,
-  backgroundColor: 'rgba(255,255,255,0.86)',
-  fontSize: 12,
-  textAlign: 'center',
-  color: colors.text,
-  paddingHorizontal: 4,
-} as const;
+const fieldStyle = () =>
+  ({
+    height: 28,
+    borderRadius: 5,
+    backgroundColor: chrome.raised,
+    fontSize: 12,
+    textAlign: 'center',
+    color: colors.text,
+    paddingHorizontal: 4,
+  }) as const;
 
 /** Shows the floating tools while the pages scroll and hides them a second after. */
 export function createToolsVisibility() {
@@ -84,7 +87,7 @@ export function FloatingTools(props: {
         role="group"
         accessibilityLabel={t('zoom')}
         class="flex-row items-center"
-        style={islandStyle}
+        style={islandStyle()}
       >
         <IconButton
           testID="zoom-out"
@@ -103,7 +106,7 @@ export function FloatingTools(props: {
             const percent = parseNumber(text);
             if (percent !== null) zoomTo(percent / 100);
           }}
-          style={{ ...fieldStyle, width: 52 }}
+          style={{ ...fieldStyle(), width: 52 }}
         />
         <IconButton
           testID="zoom-in"
@@ -118,7 +121,7 @@ export function FloatingTools(props: {
         role="group"
         accessibilityLabel={t('pageNavigator')}
         class="flex-row items-center"
-        style={islandStyle}
+        style={islandStyle()}
       >
         <IconButton
           testID="previous-page"
@@ -138,7 +141,7 @@ export function FloatingTools(props: {
               const page = parseNumber(text);
               if (page !== null) goToPage(Math.round(page) - 1);
             }}
-            style={{ ...fieldStyle, width: 42 }}
+            style={{ ...fieldStyle(), width: 42 }}
           />
           <Text style={{ fontSize: 12, color: colors.secondary }}>{`/ ${props.pageCount()}`}</Text>
         </View>

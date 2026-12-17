@@ -2,6 +2,7 @@ import {
   colorScheme,
   effect,
   Image,
+  PanResponder,
   Scroll,
   type ScrollRef,
   signal,
@@ -14,6 +15,7 @@ import {
   activeTab,
   closeOtherTabs,
   closeTab,
+  moveTab,
   newTab,
   selectTab,
   type Tab,
@@ -31,6 +33,8 @@ const TRACK_HEIGHT = 28;
 const TRACK_PADDING = 2;
 const TAB_HEIGHT = 24;
 const TAB_MIN_WIDTH = 100;
+/** How far the pointer moves before a press on a tab becomes a drag, as in Electron. */
+const DRAG_THRESHOLD = 4;
 const light = {
   track: 'rgba(0,0,0,0.055)',
   hover: 'rgba(0,0,0,0.045)',
@@ -71,11 +75,64 @@ function showTabMenu(tab: Tab) {
   ]);
 }
 
+/** A tab being dragged: where it was, where it would land and how far it has moved. */
+interface TabDrag {
+  id: number;
+  from: number;
+  to: number;
+  offset: number;
+}
+
+const tabDrag = signal<TabDrag | null>(null);
+
+/** How far the tab at `index` is drawn from its place while a tab is dragged: the dragged tab
+ * follows the pointer, the ones between its place and where it would land slide aside. */
+function dragShift(index: number, width: number): number {
+  const drag = tabDrag();
+  if (!drag) return 0;
+  if (index === drag.from) return drag.offset;
+  if (drag.from < index && index <= drag.to) return -width;
+  if (drag.to <= index && index < drag.from) return width;
+  return 0;
+}
+
+/** Pointer-driven reordering, as in Electron's tab bar (and Finder's): a horizontal drag past
+ * 4 points picks the tab up, releasing drops it where its middle is. */
+function dragHandlers(tab: () => Tab, index: () => number, width: () => number) {
+  return PanResponder.create({
+    onMoveShouldSetPanResponder: (_, gesture) =>
+      Math.abs(gesture.dx) > DRAG_THRESHOLD && Math.abs(gesture.dx) >= Math.abs(gesture.dy),
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => {
+      const from = untracked(index);
+      tabDrag.set({ id: untracked(tab).id, from, to: from, offset: 0 });
+    },
+    onPanResponderMove: (_, gesture) => {
+      const drag = untracked(tabDrag);
+      if (!drag) return;
+      const last = untracked(tabs).length - 1;
+      const center = drag.from + gesture.dx / untracked(width);
+      let to = drag.from;
+      while (to < last && center > to + 1) to += 1;
+      while (to > 0 && center < to - 1) to -= 1;
+      tabDrag.set({ ...drag, to, offset: gesture.dx });
+    },
+    onPanResponderRelease: () => {
+      const drag = untracked(tabDrag);
+      tabDrag.set(null);
+      if (drag && drag.to !== drag.from) moveTab(untracked(tab), drag.to);
+    },
+    onPanResponderTerminate: () => tabDrag.set(null),
+  }).panHandlers;
+}
+
 function TabItem(props: { tab: () => Tab; index: () => number; width: () => number }) {
   const hovered = signal(false);
   const active = () => activeTab() === props.tab();
+  const dragging = () => tabDrag()?.id === props.tab().id;
   return (
     <View
+      {...dragHandlers(props.tab, props.index, props.width)}
       testID={`tab-${props.index() + 1}`}
       role="tab"
       accessibilityLabel={tabTitle(props.tab())}
@@ -96,6 +153,11 @@ function TabItem(props: { tab: () => Tab; index: () => number; width: () => numb
         boxShadow: active()
           ? '0 0 0 0.5px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.1)'
           : undefined,
+        zIndex: dragging() ? 1 : 0,
+        transform: [{ translateX: dragShift(props.index(), props.width()) }],
+        transitionProperty: tabDrag() && !dragging() ? 'transform' : 'none',
+        transitionDuration: 180,
+        transitionTimingFunction: 'ease-out',
       }}
     >
       <If when={hovered()}>

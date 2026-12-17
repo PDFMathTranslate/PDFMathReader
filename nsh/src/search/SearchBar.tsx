@@ -1,10 +1,10 @@
-import { effect, type InputRef, keymap, Text, View } from 'nsh';
+import { effect, type InputRef, keymap, signal, Text, untracked, View } from 'nsh';
 import { Input } from 'nsh/base';
 import type { PdfInfo } from 'pdf-native';
 import { targetLanguage } from '../languages';
 import { searchOpen, toolbarHeight } from '../session';
 import { symbols } from '../shell/symbols';
-import { colors } from '../shell/theme';
+import { cards, chrome, colors } from '../shell/theme';
 import { showTranslations } from '../translation/state';
 import { Icon } from '../ui';
 import {
@@ -17,20 +17,26 @@ import {
 } from './state';
 import { s } from './strings';
 
-const CHROME_HOVER = 'rgba(29,29,31,0.06)';
+const focusRequests = signal(0);
 
-const cardStyle = {
+/** Find (⌘F) while the bar is already open: puts the focus back in its field, the query selected. */
+export function focusSearchField(): void {
+  focusRequests.update((count) => count + 1);
+}
+
+/** The card's style, read in JSX so it follows the appearance. */
+const cardStyle = () => ({
   right: 14,
   width: 360,
   padding: 14,
   gap: 12,
   borderRadius: 16,
-  backgroundColor: 'rgba(252,252,252,0.94)',
+  backgroundColor: cards.card,
   backdropFilter: 'blur(20px)',
   borderWidth: 1,
-  borderColor: 'rgba(0,0,0,0.08)',
-  boxShadow: '0 8px 28px rgba(0,0,0,0.16)',
-} as const;
+  borderColor: cards.cardBorder,
+  boxShadow: cards.cardShadow,
+});
 
 function ModeControl(props: { search: () => DocumentSearch }) {
   return (
@@ -44,7 +50,7 @@ function ModeControl(props: { search: () => DocumentSearch }) {
         padding: 3,
         minHeight: 32,
         borderRadius: 999,
-        backgroundColor: 'rgba(29,29,31,0.07)',
+        backgroundColor: cards.segmentTrack,
       }}
     >
       <Each of={[...SEARCH_MODES]} key={(mode) => mode}>
@@ -62,7 +68,7 @@ function ModeControl(props: { search: () => DocumentSearch }) {
                 minHeight: 26,
                 paddingHorizontal: 10,
                 borderRadius: 999,
-                backgroundColor: selected() ? '#ffffff' : 'transparent',
+                backgroundColor: selected() ? cards.segment : 'transparent',
                 boxShadow: selected() ? '0 1px 3px rgba(0,0,0,0.14)' : undefined,
               }}
             >
@@ -97,7 +103,8 @@ function NavButton(props: {
       accessibilityLabel={props.label}
       accessibilityState={{ disabled: props.disabled }}
       onPress={() => !props.disabled && props.onPress()}
-      class="items-center justify-center hover:bg-[rgba(29,29,31,0.11)]"
+      class="items-center justify-center"
+      hoverStyle={{ backgroundColor: chrome.pressed }}
       style={{ width: 32, height: 30, opacity: props.disabled ? 0.4 : 1 }}
     >
       <Icon src={props.icon} size={14} color={colors.text} />
@@ -126,6 +133,14 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
     targetLanguage();
     if (!searchOpen()) clearSearch(doc.id);
     else if (!composing) scheduleSearch(doc);
+  });
+
+  effect(() => {
+    if (!focusRequests() || !searchOpen()) return;
+    untracked(() => {
+      field?.focus();
+      field?.setSelection(0, search().query().length);
+    });
   });
 
   effect(() => {
@@ -161,7 +176,7 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
         testID="search-bar"
         role="search"
         class="absolute"
-        style={{ ...cardStyle, top: toolbarHeight() + 10 }}
+        style={{ ...cardStyle(), top: toolbarHeight() + 10 }}
       >
         <View
           class="flex-row items-center"
@@ -171,12 +186,12 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
             paddingLeft: 14,
             paddingRight: 8,
             borderRadius: 999,
-            backgroundColor: '#ffffff',
+            backgroundColor: cards.field,
             borderWidth: 1,
-            borderColor: 'rgba(128,128,128,0.3)',
+            borderColor: cards.fieldBorder,
           }}
         >
-          <Icon src={symbols.magnifyingglass} size={16} />
+          <Icon src={symbols.magnifyingglass} size={16} color={colors.secondary} />
           <Input
             testID="search-field"
             ref={(node) => (field = node)}
@@ -207,7 +222,7 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
                 field?.focus();
               }}
               class="items-center justify-center rounded-full"
-              style={{ width: 20, height: 20, backgroundColor: 'rgba(0,0,0,0.22)' }}
+              style={{ width: 20, height: 20, backgroundColor: cards.clearButton }}
             >
               <Icon src={symbols.xmark} size={9} color="#ffffff" />
             </View>
@@ -226,7 +241,7 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
             role="group"
             accessibilityLabel={s('documentText')}
             class="flex-row items-center"
-            style={{ borderRadius: 8, backgroundColor: CHROME_HOVER, overflow: 'hidden' }}
+            style={{ borderRadius: 8, backgroundColor: chrome.hover, overflow: 'hidden' }}
           >
             <NavButton
               testID="search-previous"
@@ -235,7 +250,7 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
               disabled={!search().hits().length}
               onPress={() => step(-1)}
             />
-            <View style={{ width: 1, height: 18, backgroundColor: 'rgba(104,104,109,0.4)' }} />
+            <View style={{ width: 1, height: 18, backgroundColor: cards.divider }} />
             <NavButton
               testID="search-next"
               label={s('nextMatch')}
@@ -249,12 +264,13 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
             testID="search-done"
             accessibilityLabel={s('close')}
             onPress={close}
-            class="items-center justify-center hover:bg-[rgba(29,29,31,0.11)]"
+            class="items-center justify-center"
+            hoverStyle={{ backgroundColor: chrome.pressed }}
             style={{
               height: 30,
               paddingHorizontal: 14,
               borderRadius: 8,
-              backgroundColor: CHROME_HOVER,
+              backgroundColor: chrome.hover,
             }}
           >
             <Text style={{ fontSize: 13, fontWeight: 600, color: colors.text }}>{s('done')}</Text>

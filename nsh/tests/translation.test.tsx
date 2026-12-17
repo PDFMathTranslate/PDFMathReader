@@ -1,4 +1,5 @@
-import { expect, open, test } from 'nsh/test';
+import { describe, expect, open, test } from 'nsh/test';
+import { replacePageHits, type SearchHit } from '../src/search/state';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const TOKEN = 't'.repeat(48);
@@ -142,4 +143,36 @@ test('the toggle removes every overlay and brings them back from memory', async 
   await app.waitUntil(() => app.texts().includes('[译] Body of page 1'));
   expect(recorded.translations.length).toBeGreaterThanOrEqual(requests);
   expect(recorded.layouts.filter((layout) => layout.page === 1)).toHaveLength(1);
+});
+
+describe('search matches when a page is translated after the search', () => {
+  const hit = (page: number, y: number, translated = false): SearchHit => ({
+    page,
+    rects: [{ x: 0, y, w: 10, h: 10 }],
+    translated,
+  });
+  const all = [hit(0, 10), hit(1, 10), hit(1, 50), hit(3, 10)];
+
+  test('the page is replaced in place and a match on another page stays current', () => {
+    const merged = [hit(1, 5, true), hit(1, 50)];
+    const next = replacePageHits(all, 3, 1, merged);
+    expect(next.hits.map((item) => [item.page, item.rects[0].y])).toEqual([
+      [0, 10],
+      [1, 5],
+      [1, 50],
+      [3, 10],
+    ]);
+    expect(next.index).toBe(3);
+    expect(replacePageHits(all, 0, 1, []).index).toBe(0);
+  });
+
+  test('a current match on the page keeps its place there, clamped', () => {
+    expect(replacePageHits(all, 2, 1, [hit(1, 5, true), hit(1, 9, true), hit(1, 50)]).index).toBe(
+      2,
+    );
+    expect(replacePageHits(all, 2, 1, [hit(1, 5, true)]).index).toBe(1);
+    expect(replacePageHits(all, 2, 1, []).index).toBe(1);
+    expect(replacePageHits([hit(1, 10)], 0, 1, []).index).toBe(-1);
+    expect(replacePageHits([], -1, 2, [hit(2, 10, true)]).index).toBe(0);
+  });
 });

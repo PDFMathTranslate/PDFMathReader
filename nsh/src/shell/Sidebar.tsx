@@ -1,8 +1,19 @@
-import { computed, Image, List, pixelRatio, resource, signal, Text, View } from 'nsh';
+import {
+  computed,
+  effect,
+  Image,
+  List,
+  type ListRef,
+  pixelRatio,
+  resource,
+  signal,
+  Text,
+  View,
+} from 'nsh';
 import { Pdf, type OutlineItem, type PdfInfo } from 'pdf-native';
-import { currentPage, goToPage } from '../session';
+import { currentPage, goToPage, toolbarHeight } from '../session';
 import { t } from './strings';
-import { colors, fills, SEPARATOR, TOOLBAR_HEIGHT } from './theme';
+import { chrome, colors, fills } from './theme';
 
 const THUMB_BOX = { width: 128, height: 160 };
 const RENDER_STEP = 128;
@@ -61,7 +72,23 @@ function Thumbnail(props: { row: () => ThumbRow }) {
   );
 }
 
+/** Keeps the current page's thumbnail in view as the reader moves, scrolling as little as it
+ * takes, as Electron's `scrollThumbnailTo` does. */
 function Thumbnails(props: { doc: () => PdfInfo }) {
+  let list: ListRef | undefined;
+  const whole = new Set<number>();
+  effect(() => {
+    const page = currentPage();
+    if (whole.has(page)) return;
+    const above = whole.size > 0 && page < Math.min(...whole);
+    queueMicrotask(() =>
+      list?.scrollToIndex({
+        index: page,
+        viewPosition: above || !whole.size ? 0 : 1,
+        animated: false,
+      }),
+    );
+  });
   const rows = computed<ThumbRow[]>(() =>
     props.doc().pages.map((size, index) => {
       const scale = Math.min(THUMB_BOX.width / size.width, THUMB_BOX.height / size.height);
@@ -77,7 +104,14 @@ function Thumbnails(props: { doc: () => PdfInfo }) {
   return (
     <List
       testID="thumbnails"
+      ref={(node) => (list = node)}
       class="flex-1"
+      viewabilityConfig={{ itemVisibleThreshold: 1 }}
+      onViewableItemsChange={({ changed }) => {
+        for (const token of changed)
+          if (token.isViewable) whole.add(token.index);
+          else whole.delete(token.index);
+      }}
       each={rows()}
       keyExtractor={(row) => row.key}
       estimatedItemSize={THUMB_BOX.height + 50}
@@ -101,7 +135,8 @@ function OutlineRow(props: { item: () => OutlineItem; nested: boolean }) {
       role="button"
       accessibilityLabel={props.item().label}
       onPress={() => goToPage(props.item().page)}
-      class="flex-row items-center rounded-[14px] hover:bg-[rgba(0,0,0,0.09)]"
+      class="flex-row items-center rounded-[14px]"
+      hoverStyle={{ backgroundColor: chrome.pressed }}
       style={{
         minHeight: 36,
         paddingVertical: 6,
@@ -181,13 +216,14 @@ function SegmentedSwitch(props: { tab: () => SidebarTab; onChange: (tab: Sidebar
         marginBottom: 10,
         padding: 2,
         borderRadius: 14,
-        backgroundColor: 'rgba(29,29,31,0.08)',
-        boxShadow: 'inset 0 0 0 1px rgba(0,0,0,0.06)',
+        backgroundColor: chrome.switchTrack,
+        boxShadow: `inset 0 0 0 1px ${chrome.switchEdge}`,
       }}
     >
       <View
-        class="absolute bg-white"
+        class="absolute"
         style={{
+          backgroundColor: chrome.switchThumb,
           top: 2,
           bottom: 2,
           left: 2,
@@ -219,9 +255,9 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
       testID="sidebar"
       style={{
         width: props.width(),
-        paddingTop: TOOLBAR_HEIGHT,
+        paddingTop: toolbarHeight(),
         borderRightWidth: 1,
-        borderRightColor: SEPARATOR,
+        borderRightColor: chrome.divider,
         backgroundColor: fills.sidebar,
       }}
     >

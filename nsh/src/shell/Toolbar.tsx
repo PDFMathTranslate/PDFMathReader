@@ -18,7 +18,7 @@ import { showTranslations, translatingPages } from '../translation/state';
 import { IconButton } from '../ui';
 import { t } from './strings';
 import { symbols } from './symbols';
-import { colors, fills, SEPARATOR } from './theme';
+import { chrome, colors, fills } from './theme';
 
 export function documentTitle(title: string): string {
   return title.toLowerCase().endsWith('.pdf') ? title : `${title}.pdf`;
@@ -33,7 +33,7 @@ function ProgressRing() {
         width: 18,
         height: 18,
         borderWidth: 2,
-        borderColor: 'rgba(0,122,255,0.22)',
+        borderColor: chrome.border,
         borderTopColor: colors.accent,
       }}
     />
@@ -72,7 +72,7 @@ export function Toolbar() {
         paddingBottom: tabBarVisible() ? TAB_BAR_HEIGHT : 0,
         gap: 18,
         borderBottomWidth: 1,
-        borderBottomColor: SEPARATOR,
+        borderBottomColor: chrome.divider,
         backgroundColor: currentDocument() ? fills.toolbar : fills.pageArea,
         backdropFilter: currentDocument() ? 'blur(20px)' : 'none',
       }}

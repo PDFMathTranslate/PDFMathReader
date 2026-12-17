@@ -1,4 +1,5 @@
 import { computed, locale } from 'nsh';
+import { preferences } from '../settings/preferences';
 
 const zh = {
   appName: 'PDFMathReader',
@@ -41,6 +42,14 @@ const zh = {
   preferences: '设置…',
   actualSize: '适合宽度',
   showTranslation: '显示译文',
+  edit: '编辑',
+  undo: '撤销',
+  redo: '重做',
+  copy: '拷贝',
+  paste: '粘贴',
+  duplicate: '复制页面',
+  delete: '删除',
+  selectAll: '全选',
 } as const;
 
 export type StringKey = keyof typeof zh;
@@ -86,12 +95,23 @@ const en: Record<StringKey, string> = {
   preferences: 'Settings…',
   actualSize: 'Fit Width',
   showTranslation: 'Show Translation',
+  edit: 'Edit',
+  undo: 'Undo',
+  redo: 'Redo',
+  copy: 'Copy',
+  paste: 'Paste',
+  duplicate: 'Duplicate',
+  delete: 'Delete',
+  selectAll: 'Select All',
 };
 
-/** The interface language: Chinese when the system locale is Chinese, else English. */
-export const uiLanguage = computed<'zh' | 'en'>(() =>
-  locale().toLowerCase().startsWith('zh') ? 'zh' : 'en',
-);
+/** The interface language: the one chosen in Settings › Appearance, or with "System language"
+ * Chinese when the system locale is Chinese, else English. */
+export const uiLanguage = computed<'zh' | 'en'>(() => {
+  const chosen = preferences().interfaceLanguage;
+  if (chosen !== 'system') return chosen;
+  return locale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
+});
 
 export function t(key: StringKey, values: Record<string, string | number> = {}): string {
   const text = uiLanguage() === 'zh' ? zh[key] : en[key];

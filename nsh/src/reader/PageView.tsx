@@ -1,5 +1,6 @@
 import { Image, pixelRatio, resource, Text, View } from 'nsh';
 import { Pdf } from 'pdf-native';
+import { chrome } from '../shell/theme';
 import { pageLayers } from './layers';
 import type { PageGeometry } from './types';
 
@@ -22,7 +23,7 @@ export function PageView(props: { page: () => PageGeometry }) {
         width: width() + 2,
         height: height() + 2,
         borderWidth: 1,
-        borderColor: 'rgba(0,0,0,0.1)',
+        borderColor: chrome.pageEdge,
         borderRadius: 1,
         backgroundColor: '#ffffff',
         boxShadow: '0 2px 8px rgba(0,0,0,0.08), 0 14px 34px rgba(0,0,0,0.11)',

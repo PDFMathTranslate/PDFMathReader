@@ -65,10 +65,22 @@ export interface PageJob {
 
 const jobs = new Map<string, PageJob>();
 const documents = new Map<string, Promise<string>>();
+const listeners = new Set<(job: PageJob) => void>();
 let current = 0;
 let currentKnown = false;
 let direction = 1;
 let running = 0;
+
+/** Calls `listener` each time a page's paragraphs or translations change
+ * (the search merges translated matches again). Returns its removal. */
+export function onPageTranslation(listener: (job: PageJob) => void): () => void {
+  listeners.add(listener);
+  return () => listeners.delete(listener);
+}
+
+function changed(job: PageJob): void {
+  for (const listener of listeners) listener(job);
+}
 
 /** Tells the scheduler which page (zero-based) the reader shows now. Pages
  * near it, in the direction of scrolling, are translated first; pages that
@@ -220,6 +232,7 @@ async function translateParagraphs(job: PageJob, documentId: string, signal: Abo
           ...state,
           translations: { ...state.translations, [id]: translation },
         }));
+        changed(job);
       } catch (error) {
         if (signal.aborted || (error instanceof BackendError && error.status === 404)) throw error;
         job.failed.add(paragraph.id);
@@ -250,6 +263,7 @@ async function run(job: PageJob): Promise<void> {
       }
       job.laidOut = true;
       job.state.update((state) => ({ ...state, paragraphs }));
+      changed(job);
     }
     await translateParagraphs(job, documentId, controller.signal);
     job.finished = true;

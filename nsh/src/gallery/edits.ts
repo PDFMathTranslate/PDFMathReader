@@ -19,7 +19,12 @@ import type { GalleryString } from './strings';
  * Undo and redo switch between the ids, which stay in the library while the history holds
  * them; an id the history lets go of is discarded unless a tab, the library list or the page
  * clipboard still names it. As in Electron, an edit cannot be undone (or redone) once the
- * annotations of the document it would leave changed since, as they would be lost. */
+ * annotations of the document it would leave changed since, as they would be lost.
+ *
+ * The history lives in memory, so the documents it kept are left in the library when the app
+ * quits. The native store marks every document an edit makes (an import of the same bytes
+ * clears the mark), and `sweepHistoryDocuments` discards, at launch, the marked ones that the
+ * library list and the tabs do not name. */
 
 /** One page of an edited document: page `page` of library document `doc`, turned clockwise by
  * `turns` quarter turns. `size` is its size before turning, rotation applied. */
@@ -53,6 +58,8 @@ interface HistoryEntry {
   afterAnnotations: string;
   selectionBefore: number[];
   selectionAfter: number[];
+  /** For each page of `after`, the page of `before` it is (its first use), or null for a copy. */
+  order: (number | null)[];
 }
 
 const HISTORY_DEPTH = 30;
@@ -61,6 +68,17 @@ const redoStack: HistoryEntry[] = [];
 
 export type EditOutcome =
   { selection: number[]; message: GalleryString } | { message: GalleryString };
+
+/** The latest switch of a tab's document by an edit, an undo or a redo. `from` gives, for each
+ * page of `after`, the page of `before` it is, or null for a page `before` did not have: the
+ * gallery moves each tile from where its page was, whichever command made the switch. */
+export interface PageMove {
+  before: string;
+  after: string;
+  from: (number | null)[];
+}
+
+export const lastMove = signal<PageMove | null>(null);
 
 function newAnnotationId(): string {
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
@@ -156,11 +174,31 @@ function changed(): void {
   historyVersion.update((version) => version + 1);
 }
 
+/** Discards the documents an earlier run's undo history left in the library. Call once at
+ * launch, after `loadLibrary`, before any edit. */
+export async function sweepHistoryDocuments(): Promise<void> {
+  const keep = new Set(untracked(library).map((entry) => entry.id));
+  for (const tab of untracked(tabs)) {
+    const id = untracked(tab.document)?.id;
+    if (id) keep.add(id);
+  }
+  const clipboard = untracked(pageClipboard)?.doc;
+  if (clipboard) keep.add(clipboard);
+  for (const entry of [...undoStack, ...redoStack]) keep.add(entry.before.id).add(entry.after.id);
+  await Pdf.sweepHistoryDocuments([...keep]).catch(() => []);
+}
+
 /** Shows `info` in `tab` in place of `current`, and in the library list. */
-async function install(tab: Tab, current: PdfInfo, info: PdfInfo): Promise<void> {
+async function install(
+  tab: Tab,
+  current: PdfInfo,
+  info: PdfInfo,
+  from: (number | null)[],
+): Promise<void> {
   await forget(current.id);
   await remember(info);
   if (untracked(tab.document)?.id !== current.id) return;
+  lastMove.set({ before: current.id, after: info.id, from });
   if (untracked(activeTab) === tab) replaceDocument(info);
   else
     batch(() => {
@@ -204,16 +242,23 @@ export function editDocument(
     await Pdf.saveAnnotations(info.id, afterAnnotations);
     const dropped = redoStack.filter((entry) => entry.before.id === base.id);
     for (const entry of dropped) redoStack.splice(redoStack.indexOf(entry), 1);
+    const used = new Set<number>();
+    const order = pages.map((page) => {
+      if (page.doc !== base.id || used.has(page.page)) return null;
+      used.add(page.page);
+      return page.page;
+    });
     undoStack.push({
       before: base,
       after: info,
+      order,
       beforeAnnotations,
       afterAnnotations,
       selectionBefore: previous,
       selectionAfter: selection,
     });
     const trimmed = undoStack.length > HISTORY_DEPTH ? undoStack.splice(0, 1) : [];
-    await install(tab, base, info);
+    await install(tab, base, info, order);
     discardUnreferenced(
       [
         ...dropped.map((entry) => entry.after.id),
@@ -263,7 +308,11 @@ export function undoEdit(tab: Tab, current: PdfInfo): Promise<EditOutcome | null
     }
     undoStack.splice(index, 1);
     redoStack.push({ ...entry, beforeAnnotations: await Pdf.annotations(entry.before.id) });
-    await install(tab, current, entry.before);
+    const from = entry.before.pages.map((_, page) => {
+      const position = entry.order.indexOf(page);
+      return position < 0 ? null : position;
+    });
+    await install(tab, current, entry.before, from);
     changed();
     return { selection: entry.selectionBefore, message: 'undone' as const };
   });
@@ -282,7 +331,7 @@ export function redoEdit(tab: Tab, current: PdfInfo): Promise<EditOutcome | null
       return { message: 'staleRedo' as const };
     }
     undoStack.push(entry);
-    await install(tab, current, entry.after);
+    await install(tab, current, entry.after, entry.order);
     changed();
     return { selection: entry.selectionAfter, message: 'redone' as const };
   });

@@ -3,6 +3,9 @@
 //! document under the hash of its bytes, so the render and page text caches
 //! of the edited document never show for it; the document it came from stays
 //! in the library until the app discards it (its undo history holds it).
+//! A document an edit brings into the library is marked history-only
+//! (`store::set_history_only`), so a launch can discard the ones an undo
+//! history left behind; one the user imported is never marked.
 
 use crate::{PageRef, PdfInfo};
 
@@ -103,7 +106,11 @@ pub fn edit(base: &str, pages: &[PageRef]) -> Result<PdfInfo, String> {
     let data = unsafe { document.dataRepresentation() }
         .ok_or("PDFKit could not write the edited document.")?
         .to_vec();
+    let fresh = !store::document_path(&store::document_id(&data))?.exists();
     let id = store::save(&data)?;
+    if fresh {
+        store::set_history_only(&id, true)?;
+    }
     store::set_title(&id, &store::title(base))?;
     crate::platform::info(&id)
 }
@@ -204,14 +211,22 @@ mod tests {
                 .collect()
         }
 
-        fn configure() {
+        static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+        /// Configures the store for this test process and holds the other
+        /// tests off, as a sweep discards what they make.
+        fn configure() -> std::sync::MutexGuard<'static, ()> {
+            let guard = SERIAL
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             let dir = std::env::temp_dir().join(format!("pdf-native-test-{}", std::process::id()));
             store::configure(dir.join("data"), dir.join("cache")).unwrap();
+            guard
         }
 
         #[test]
         fn pages_move_repeat_drop_and_turn() {
-            configure();
+            let _serial = configure();
             let base = store::save(&labelled_pdf(&["1", "2", "3"])).unwrap();
             store::set_title(&base, "paper.pdf").unwrap();
             let mut turned = page(&base, 0);
@@ -227,7 +242,7 @@ mod tests {
 
         #[test]
         fn pages_of_another_document_are_inserted() {
-            configure();
+            let _serial = configure();
             let base = store::save(&labelled_pdf(&["A", "B"])).unwrap();
             let other = store::save(&labelled_pdf(&["X", "Y", "Z"])).unwrap();
             let info = edit(&base, &[page(&base, 0), page(&other, 2), page(&base, 1)]).unwrap();
@@ -236,7 +251,7 @@ mod tests {
 
         #[test]
         fn missing_pages_are_refused() {
-            configure();
+            let _serial = configure();
             let base = store::save(&labelled_pdf(&["only"])).unwrap();
             assert!(edit(&base, &[page(&base, 1)]).is_err());
             assert!(edit(&base, &[page("0123456789abcdef", 0)]).is_err());
@@ -244,13 +259,48 @@ mod tests {
 
         #[test]
         fn discarded_documents_leave_the_library() {
-            configure();
+            let _serial = configure();
             let id = store::save(&labelled_pdf(&["gone"])).unwrap();
             crate::platform::render(&id, 0, 64).unwrap();
             store::save_annotations(&id, "[]").unwrap();
             crate::discard(&id).unwrap();
             assert!(!store::document_path(&id).unwrap().exists());
             assert!(crate::platform::info(&id).is_err());
+        }
+
+        #[test]
+        fn a_sweep_discards_only_unkept_edits() {
+            let _serial = configure();
+            let imported = store::save(&labelled_pdf(&["sweep 1", "sweep 2"])).unwrap();
+            let kept = edit(&imported, &[page(&imported, 1), page(&imported, 0)]).unwrap();
+            let left = edit(&imported, &[page(&imported, 1)]).unwrap();
+            let marks = store::history_only().unwrap();
+            assert!(marks.contains(&kept.id) && marks.contains(&left.id));
+            assert!(!marks.contains(&imported));
+            let swept = crate::sweep_history(&[kept.id.clone()]).unwrap();
+            assert!(swept.contains(&left.id));
+            assert!(!swept.contains(&kept.id) && !swept.contains(&imported));
+            assert!(!store::document_path(&left.id).unwrap().exists());
+            assert!(store::document_path(&kept.id).unwrap().exists());
+            assert!(store::document_path(&imported).unwrap().exists());
+            assert!(!store::history_only().unwrap().contains(&left.id));
+        }
+
+        #[test]
+        fn an_import_claims_an_edited_document() {
+            let _serial = configure();
+            let base = store::save(&labelled_pdf(&["claim 1", "claim 2"])).unwrap();
+            let edited = edit(&base, &[page(&base, 1), page(&base, 0)]).unwrap();
+            let bytes = std::fs::read(store::document_path(&edited.id).unwrap()).unwrap();
+            assert_eq!(crate::import(&bytes, "edited.pdf").unwrap().id, edited.id);
+            assert!(!store::history_only().unwrap().contains(&edited.id));
+            assert!(
+                crate::sweep_history(&[])
+                    .unwrap()
+                    .iter()
+                    .all(|id| id != &edited.id)
+            );
+            assert!(store::document_path(&edited.id).unwrap().exists());
         }
     }
 }

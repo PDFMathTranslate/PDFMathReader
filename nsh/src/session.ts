@@ -3,7 +3,7 @@ import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
 import { remember } from './library';
 import type { ViewMode } from './reader/mode';
-import { TOOLBAR_HEIGHT } from './shell/theme';
+import { PAGE_GUTTER, TOOLBAR_HEIGHT } from './shell/theme';
 import { setCurrentPage } from './translation/scheduler';
 
 export const MIN_SCALE = 0.1;
@@ -22,8 +22,16 @@ export interface Tab {
   zoom: Signal<number | null>;
   searchOpen: Signal<boolean>;
   viewMode: Signal<ViewMode>;
-  /** The page list's scroll offset when the tab was last shown, restored when it is shown again. */
-  scrollOffset: number;
+  /** Where the page list was when the tab was last shown, restored when it is shown again: the
+   * page at the top of the list and how far into it, as `ListRef.measureScrollPosition` says.
+   * `null` opens the reader at the top of the tab's current page. */
+  scrollPosition: ScrollPosition | null;
+}
+
+/** A place in the page list that holds while rows are measured: page `index`, `offset` points in. */
+export interface ScrollPosition {
+  index: number;
+  offset: number;
 }
 
 interface ClosedTab {
@@ -43,7 +51,7 @@ function createTab(document: PdfInfo | null = null): Tab {
     zoom: signal<number | null>(null),
     searchOpen: signal(false),
     viewMode: signal<ViewMode>('pages'),
-    scrollOffset: 0,
+    scrollPosition: null,
   };
 }
 
@@ -78,8 +86,8 @@ export const notice = signal<string | null>(null);
 export const zoom = activeTabSignal((tab) => tab.zoom);
 /** The page area's width, kept by the reader. */
 export const pageAreaWidth = signal(0);
-const PAGE_GUTTER = 24;
-const PAGE_FRAME = 2;
+/** The 1-point frame around each page, both sides together. */
+export const PAGE_FRAME = 2;
 /** The scale that fits the widest page in the page area, inside its gutters and frame. */
 export const fitScale = computed(() => {
   const doc = currentDocument();
@@ -93,10 +101,25 @@ export const sidebarVisible = signal(true);
 export const searchOpen = activeTabSignal((tab) => tab.searchOpen);
 export const settingsOpen = signal(false);
 
-let pageNavigator: ((index: number) => void) | null = null;
+/** How the reader scrolls to page `index`; with `offsetPt` (and `leftPt`), to that point of it,
+ * in page points from the page's top (and left) edge. */
+export type PageNavigator = (index: number, offsetPt?: number, leftPt?: number) => void;
+
+let pageNavigator: PageNavigator | null = null;
+
+/** How the reader scrolls while text is drag-selected near its top or bottom edge. */
+export type EdgeScroller = (pageY: number | null, onScroll?: (deltaY: number) => void) => void;
+
+let edgeScroller: EdgeScroller | null = null;
 
 export function pageScale(): number {
   return zoom() ?? fitScale();
+}
+
+/** How far the reader's page list advances per page of `doc` at `scale`: the page, its frame and
+ * the gutter under it. */
+export function pageStep(doc: PdfInfo, index: number, scale = pageScale()): number {
+  return (doc.pages[index]?.height ?? 0) * scale + PAGE_FRAME + PAGE_GUTTER;
 }
 
 export function clampScale(value: number): number {
@@ -116,8 +139,20 @@ export function fitWidth(): void {
 }
 
 /** The reader registers how it scrolls to a page; the sidebar and pager call `goToPage`. */
-export function setPageNavigator(navigate: ((index: number) => void) | null): void {
+export function setPageNavigator(navigate: PageNavigator | null): void {
   pageNavigator = navigate;
+}
+
+/** The reader registers how it scrolls while a text selection is dragged near its edges. */
+export function setEdgeScroller(scroll: EdgeScroller | null): void {
+  edgeScroller = scroll;
+}
+
+/** Tells the reader where the pointer is while text is drag-selected, as touches' `pageY`, or
+ * `null` when the drag ends. Near the top or bottom edge of the page area the reader scrolls on
+ * every frame, as the Electron app does, and calls `onScroll` with how far the pages moved. */
+export function dragNearEdge(pageY: number | null, onScroll?: (deltaY: number) => void): void {
+  edgeScroller?.(pageY, onScroll);
 }
 
 /** Records the page the reader shows and tells the translation scheduler. */
@@ -127,12 +162,14 @@ export function showPage(index: number): void {
   setCurrentPage(index);
 }
 
-export function goToPage(index: number): void {
+/** Shows page `index`: its top, or with `offsetPt` (page points from its top) that line 35% down
+ * the page area and with `leftPt` that column a quarter across, as Electron reveals a match. */
+export function goToPage(index: number, offsetPt?: number, leftPt?: number): void {
   const doc = untracked(currentDocument);
   if (!doc) return;
   const target = Math.min(doc.pages.length - 1, Math.max(0, index));
   showPage(target);
-  pageNavigator?.(target);
+  pageNavigator?.(target, offsetPt, leftPt);
 }
 
 /** Replaces the active tab's document (after its pages were edited), keeping the current page in range. */
@@ -177,21 +214,33 @@ export function newTab(document: PdfInfo | null = null): Tab {
   return tab;
 }
 
+/** Moves `tab` to position `to` of the tab bar, counted from 0 after it is taken out. */
+export function moveTab(tab: Tab, to: number): void {
+  const rest = untracked(tabs).filter((other) => other !== tab);
+  if (rest.length === untracked(tabs).length) return;
+  const at = Math.min(rest.length, Math.max(0, to));
+  tabs.set([...rest.slice(0, at), tab, ...rest.slice(at)]);
+}
+
+function rememberClosed(tab: Tab): void {
+  const document = untracked(tab.document);
+  if (!document) return;
+  const index = untracked(tabs).indexOf(tab);
+  closedTabs.push({ document, page: untracked(tab.page), zoom: untracked(tab.zoom), index });
+  if (closedTabs.length > CLOSED_TABS_KEPT) closedTabs.shift();
+}
+
 /** Closes `tab`, remembering its document for Reopen Closed Tab. The neighbour on its right, else
  * on its left, takes its place; the last tab goes back to the start page instead. */
 export function closeTab(tab: Tab): void {
   const all = untracked(tabs);
   const index = all.indexOf(tab);
   if (index < 0) return;
-  const document = untracked(tab.document);
-  if (document) {
-    closedTabs.push({ document, page: untracked(tab.page), zoom: untracked(tab.zoom), index });
-    if (closedTabs.length > CLOSED_TABS_KEPT) closedTabs.shift();
-  }
   if (all.length === 1) {
     closeDocument();
     return;
   }
+  rememberClosed(tab);
   batch(() => {
     if (untracked(activeTab) === tab) selectTab(all[index + 1] ?? all[index - 1]);
     tabs.set(all.filter((other) => other !== tab));
@@ -247,7 +296,7 @@ function deliver(info: PdfInfo): void {
       blank.page.set(0);
       blank.zoom.set(null);
       blank.viewMode.set('pages');
-      blank.scrollOffset = 0;
+      blank.scrollPosition = null;
       blank.document.set(info);
       selectTab(blank);
     } else {
@@ -300,16 +349,18 @@ export async function openPaths(uris: readonly string[]): Promise<void> {
   await show(() => Pdf.importPath(path));
 }
 
-/** Closes the active tab's document and shows its start page. */
+/** Closes the active tab's document and shows its start page, remembering the document for
+ * Reopen Closed Tab as Electron does whenever a document goes back to the start page. */
 export function closeDocument(): void {
   const tab = untracked(activeTab);
+  rememberClosed(tab);
   batch(() => {
     tab.document.set(null);
     tab.page.set(0);
     tab.zoom.set(null);
     tab.searchOpen.set(false);
     tab.viewMode.set('pages');
-    tab.scrollOffset = 0;
+    tab.scrollPosition = null;
   });
 }
 
