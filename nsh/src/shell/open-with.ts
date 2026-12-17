@@ -1,9 +1,11 @@
 import process from 'process';
-import { signal } from 'nsh';
+import { signal, untracked } from 'nsh';
 import { openPath, revealPath } from 'nsh/desktop';
-import { Pdf } from 'pdf-native';
+import { type OverlayParagraph, Pdf, type PdfInfo, type TranslatedPage } from 'pdf-native';
 import { sourcePathOf } from '../library';
-import { notice } from '../session';
+import { currentDocument, notice } from '../session';
+import { showTranslations } from '../translation/state';
+import { pageTranslation } from '../translation/scheduler';
 import { menuText } from './menu-strings';
 
 /** An app that opens PDFs: its bundle's path and the name Finder shows. */
@@ -81,11 +83,19 @@ async function runOpen(args: string[]): Promise<void> {
 }
 
 /** Opens document `id`'s PDF in `app`, or in the system's default app for PDFs: the file it was
- * opened from while that is still there, else the library's copy. */
+ * opened from while that is still there, else the library's copy; while the reader shows
+ * translations of the document, its translated PDF, as Electron's `previewCurrentFileKind`. */
 export function continueReadingIn(id: string, app: PdfApplication | null): void {
   const copy = Pdf.documentPath(id);
   const source = sourcePathOf(id);
   const inApp = (path: string) => runOpen(app ? ['-a', app.path, path] : [path]);
+  const doc = untracked(currentDocument);
+  if (doc?.id === id && untracked(showTranslations) && untracked(() => translatedFileReady(doc))) {
+    void translatedFile(doc)
+      .then((path) => (app ? inApp(path) : openPath(path)))
+      .catch(failed);
+    return;
+  }
   const opening = source
     ? inApp(source).catch(() => (app ? inApp(copy) : openPath(copy)))
     : app
@@ -103,4 +113,124 @@ export function revealDocument(id: string): void {
     ? runOpen(['-R', source]).catch(() => revealPath(copy))
     : revealPath(copy);
   void revealing.catch(failed);
+}
+
+/** Electron's `document-file-actions.mjs` AirDrop: the system's AirDrop recipient picker for the
+ * file, kept open by JavaScript for Automation until it finishes. */
+const AIRDROP_SCRIPT = String.raw`
+ObjC.import('AppKit');
+ObjC.import('Foundation');
+var finished = false;
+ObjC.registerSubclass({
+  name: 'PDFMathReaderSharingDelegate',
+  protocols: ['NSSharingServiceDelegate'],
+  methods: {
+    'sharingService:didShareItems:': {
+      types: ['void', ['id', 'id']], implementation: function() { finished = true; }
+    },
+    'sharingService:didFailToShareItems:error:': {
+      types: ['void', ['id', 'id', 'id']], implementation: function() { finished = true; }
+    }
+  }
+});
+function run(args) {
+  var application = $.NSApplication.sharedApplication;
+  application.setActivationPolicy($.NSApplicationActivationPolicyAccessory);
+  var items = $.NSArray.arrayWithObject($.NSURL.fileURLWithPath($(args[0])));
+  var service = $.NSSharingService.sharingServiceNamed($.NSSharingServiceNameSendViaAirDrop);
+  if (!service || !service.canPerformWithItems(items)) throw Error('AirDrop is unavailable.');
+  var delegate = $.PDFMathReaderSharingDelegate.alloc.init;
+  service.delegate = delegate;
+  application.activateIgnoringOtherApps(true);
+  service.performWithItems(items);
+  while (!finished) {
+    $.NSRunLoop.currentRunLoop.runUntilDate($.NSDate.dateWithTimeIntervalSinceNow(0.1));
+  }
+}
+`;
+
+/** What the translated PDF draws for each of `doc`'s pages: the Fast or Precise kernel's page,
+ * or the Ultra-fast paragraph translations over the original page (none: the original page).
+ * Reactive. */
+function translatedPages(doc: PdfInfo): TranslatedPage[] {
+  return doc.pages.map((_, index) => {
+    const state = pageTranslation({ docId: doc.id, index });
+    const kernel = state?.math?.docId;
+    if (kernel) return { kernel, paragraphs: [] };
+    const paragraphs: OverlayParagraph[] = (state?.paragraphs ?? []).flatMap((paragraph) => {
+      const text = state?.translations[paragraph.id];
+      return text?.trim()
+        ? [
+            {
+              x: paragraph.x,
+              y: paragraph.y,
+              width: paragraph.width,
+              height: paragraph.height,
+              size: paragraph.fontSize || 12,
+              bold: paragraph.bold,
+              align: paragraph.textAlign ?? 'left',
+              text,
+            },
+          ]
+        : [];
+    });
+    return { paragraphs };
+  });
+}
+
+/** Whether `doc` has a translated file to show or share (Electron's `translatedFileReady`): a
+ * page the kernel translated or a translated paragraph. Reactive. */
+export function translatedFileReady(doc: PdfInfo): boolean {
+  return translatedPages(doc).some((page) => page.kernel || page.paragraphs.length > 0);
+}
+
+/** The file a document's PDF is read from: the one it was opened from while that is there, else
+ * the library's copy. */
+async function originalFile(id: string): Promise<string> {
+  const source = sourcePathOf(id);
+  if (source) {
+    const output = await process.run('/bin/test', ['-f', source]).catch(() => null);
+    if (output && output.code === 0) return source;
+  }
+  return Pdf.documentPath(id);
+}
+
+/** Electron's translated PDF (`document-file-actions.mjs`): the kernel's translated pages, and
+ * the original pages with their paragraph translations drawn over them, saved as
+ * `<name>-translated.pdf` in the app's data folder. */
+async function translatedFile(doc: PdfInfo): Promise<string> {
+  const pages = untracked(() => translatedPages(doc));
+  if (!pages.some((page) => page.kernel || page.paragraphs.length > 0))
+    throw new Error('Translate at least one page before viewing or sharing the translated PDF.');
+  const source = sourcePathOf(doc.id);
+  const name = source ? (source.split('/').pop() ?? doc.title) : doc.title;
+  return Pdf.writeTranslatedPdf(doc.id, name, pages);
+}
+
+/** File › View Original / Translated File in Finder and AirDrop Original / Translated File, as
+ * Electron's `fileActions.perform`. */
+export function documentFileAction(
+  doc: PdfInfo,
+  kind: 'original' | 'translated',
+  action: 'reveal' | 'airdrop',
+): void {
+  void (async () => {
+    if (kind === 'original' && action === 'reveal') {
+      revealDocument(doc.id);
+      return;
+    }
+    const path = kind === 'original' ? await originalFile(doc.id) : await translatedFile(doc);
+    if (action === 'reveal') {
+      await runOpen(['-R', path]);
+      return;
+    }
+    const output = await process.run(
+      '/usr/bin/osascript',
+      ['-l', 'JavaScript', '-e', AIRDROP_SCRIPT, path],
+      {
+        timeoutMs: 10 * 60 * 1000,
+      },
+    );
+    if (output.code) throw new Error(output.stderr.trim() || 'AirDrop is unavailable.');
+  })().catch(failed);
 }

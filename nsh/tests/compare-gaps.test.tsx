@@ -85,6 +85,25 @@ function highlights(app: Awaited<ReturnType<typeof open>>) {
   return marks.sort((a, b) => a.y - b.y);
 }
 
+/** Waits until `pages` (from 1) are cut and stay where they are: pages are scanned one by one, and
+ * each scan moves the pages below it. */
+async function settled(app: Awaited<ReturnType<typeof open>>, pages: number[], whole: number) {
+  let last = '';
+  let since = Date.now();
+  await app.waitUntil(
+    () => {
+      const frames = pages.map((page) => app.layout(`id:page-${page}`));
+      const now = JSON.stringify(frames);
+      if (now !== last || frames.some((frame) => !frame || frame.height > whole * 0.5)) {
+        last = now;
+        since = Date.now();
+      }
+      return Date.now() - since > 400;
+    },
+    { timeout: 20000 },
+  );
+}
+
 test('turning gaps off keeps the text at the top of the view where it was', async () => {
   const app = await open('./gaps-harness.tsx', {
     width: 1000,
@@ -96,9 +115,7 @@ test('turning gaps off keeps the text at the top of the view where it was', asyn
   await app.waitFor('id:page-1', { timeout: 20000 });
   const whole = app.layout('id:page-1')!;
   await app.press('toggle-gaps');
-  await app.waitUntil(() => app.layout('id:page-1')!.height < whole.height * 0.5, {
-    timeout: 20000,
-  });
+  await settled(app, [1, 2, 3], whole.height);
   const first = app.layout('id:page-1')!;
   const third = app.layout('id:page-3')!;
   await app.wheel('id:pages', { y: third.y - first.y + 40 });
@@ -117,4 +134,28 @@ test('turning gaps off keeps the text at the top of the view where it was', asyn
   await app.wait(300);
   const after = highlights(app)[0]?.y ?? Number.NaN;
   expect(Math.abs(after - before)).toBeLessThan(6);
+});
+
+test('turning gaps on keeps the text under the toolbar as pages are cut one by one', async () => {
+  const app = await open('./gaps-harness.tsx', {
+    width: 1000,
+    height: 860,
+    platform: 'macos',
+    storage: { pages: '12' },
+  });
+  await app.waitUntil(() => app.texts().some((text) => text.endsWith('open')), { timeout: 20000 });
+  await app.waitFor('id:page-2', { timeout: 20000 });
+  const whole = app.layout('id:page-1')!;
+  const step = app.layout('id:page-2')!.y - whole.y;
+  /** The middle of the five lines, 97 of the page's 792 points down, goes to `line`. */
+  const line = whole.y;
+  const middle = (97 / 792) * whole.height;
+  await app.wheel('id:pages', { y: 4 * step + middle });
+  await app.waitUntil(() => Math.abs((app.layout('id:page-5')?.y ?? 0) + middle - line) < 1, {
+    timeout: 20000,
+  });
+  await app.press('toggle-gaps');
+  await settled(app, [5, 6], whole.height);
+  const fifth = app.layout('id:page-5')!;
+  expect(Math.abs(fifth.y + fifth.height / 2 - line)).toBeLessThan(8);
 });

@@ -56,13 +56,15 @@ test('search puts the current match 35% down the pages, on its page or the same 
   const app = await openPaper();
   await app.keyboard.press('mod+f');
   await app.type('id:search-field', 'needle');
-  await app.waitUntil(() => app.texts().includes('1 of 2 · on 1 pages'), { timeout: 15000 });
+  await app.waitUntil(() => app.texts().includes('Found on 1 pages'), { timeout: 15000 });
   await app.waitUntil(() => inView(app, 'id:search-current'), { timeout: 5000 });
   expect(Math.abs(app.layout('id:search-current')!.y - revealLine)).toBeLessThan(4);
   expect(app.texts()).toContain('Page 3 of 12');
 
+  const pageTop = () => app.layout('id:page-3')?.y ?? 0;
+  const first = pageTop();
   await app.press('id:search-next');
-  await app.waitUntil(() => app.texts().includes('2 of 2 · on 1 pages'));
+  await app.waitUntil(() => Math.abs(pageTop() - first) > 4, { timeout: 5000 });
   await app.waitUntil(() => inView(app, 'id:search-current'), { timeout: 5000 });
   expect(Math.abs(app.layout('id:search-current')!.y - revealLine)).toBeLessThan(4);
 });

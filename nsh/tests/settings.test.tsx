@@ -85,7 +85,7 @@ describe('preferences', () => {
     expect(parsePreferences({ engine: 'pdf_math_precise' }).engine).toBe('pdf_math_precise');
     const parsed = parsePreferences({
       engine: 'pdf_math_unknown',
-      service: 'chatgpt-subscription',
+      service: 'unknown-service',
       targetLanguage: 'Klingon',
       sourceLanguage: 'German',
       translationMode: 'everything',
@@ -107,14 +107,15 @@ describe('preferences', () => {
 });
 
 describe('panel', () => {
-  test('the gear, the close button, Escape and ⌘, open and close it', async () => {
+  test('the gear, the window’s close button, Escape and ⌘, open and close its window', async () => {
     const app = await openHarness([]);
     expect(app.shows('id:settings-panel')).toBe(false);
     await app.press('id:gear');
     await app.waitFor('id:settings-panel');
     expect(app.texts()).toContain('General');
     expect(app.texts()).toContain('Providers');
-    await app.press('id:settings-close');
+    expect(app.window('settings').state()?.contentBounds.size).toEqual({ width: 920, height: 780 });
+    await app.window('settings').pressClose();
     await app.waitFor('id:settings-panel', { state: 'gone' });
     await app.keyboard.press('mod+,');
     await app.waitFor('id:settings-panel');
@@ -126,37 +127,39 @@ describe('panel', () => {
     await app.waitFor('id:settings-panel', { state: 'gone' });
   });
 
-  test('categories switch the page; unsupported kernels and services cannot be chosen', async () => {
+  test('categories switch the page; a service that is not set up cannot be used', async () => {
     const app = await openHarness([]);
     await app.press('id:gear');
     await app.waitFor('id:settings-panel');
     expect(app.accessibility('id:setting-engine-pdf_inspector')?.checked).toBe('true');
-    expect(app.enabled('id:setting-engine-pdf_math_precise')).toBe(false);
-    expect(app.enabled('id:setting-engine-pdf_math_fast')).toBe(false);
     await app.press('id:settings-category-providers');
-    expect(app.texts()).toContain('Translation service');
-    expect(app.enabled('id:setting-service-chatgpt-subscription')).toBe(false);
-    expect(app.accessibility('id:setting-service-auto')?.checked).toBe('true');
+    expect(app.accessibility('id:provider-auto')?.checked).toBe('true');
+    await app.press('id:provider-chatgpt-subscription');
+    expect(app.enabled('id:provider-use')).toBe(false);
     await app.press('id:settings-category-appearance');
     await app.press('id:setting-appearance-dark');
     expect(saved(app).appearance).toBe('dark');
   });
-  test('Liquid Glass and Reduce transparency are saved, under Performance as in Electron', async () => {
+  test('Liquid Glass sits under Appearance › Interface, Reduce motion and transparency under Performance', async () => {
     const app = await openHarness([]);
     await app.press('id:gear');
-    await app.press('id:settings-category-performance');
+    await app.press('id:settings-category-appearance');
+    expect(app.texts()).toContain('Style');
     expect(app.accessibility('id:setting-liquid-glass')?.checked).toBe('true');
+    await app.press('id:setting-liquid-glass');
+    expect(saved(app).interfaceStyle).toBe('default');
+    await app.press('id:settings-category-performance');
+    expect(app.shows('id:setting-liquid-glass')).toBe(false);
     expect(app.accessibility('id:setting-reduce-transparency')?.checked).toBe('false');
     await app.press('id:setting-reduce-transparency');
     expect(saved(app).reduceTransparency).toBe(true);
-    await app.press('id:setting-liquid-glass');
-    expect(saved(app).interfaceStyle).toBe('default');
-    expect(app.accessibility('id:setting-liquid-glass')?.checked).toBe('false');
+    await app.press('id:setting-reduce-motion');
+    expect(saved(app).reduceMotion).toBe(true);
   });
 });
 
 describe('kernels', () => {
-  test('a kernel tile is chosen once installed; Install installs it', async () => {
+  test('any kernel can be chosen; one that is not installed shows the install guide', async () => {
     const fast = { id: 'pdf_math_fast', label: 'Fast', installed: false, available: false };
     const precise = {
       id: 'pdf_math_precise',
@@ -168,7 +171,10 @@ describe('kernels', () => {
     const installs: string[] = [];
     const app = await openHarness([], {}, new Map(), {
       [`GET ${ORIGIN}/api/engines`]: () => ({
-        body: { uv: { available: true }, engines: [fast, precise] },
+        body: {
+          uv: { available: true, version: 'uv 0.9.1 (abcdef 2026-01-01)' },
+          engines: [fast, precise],
+        },
       }),
       [`POST ${ORIGIN}/api/engines/pdf_math_fast/install`]: () => {
         installs.push('pdf_math_fast');
@@ -178,20 +184,42 @@ describe('kernels', () => {
     });
     await app.press('id:gear');
     await app.waitFor('id:settings-panel');
-    await app.waitUntil(() => app.enabled('id:setting-engine-pdf_math_precise'));
-    expect(app.texts()).toContain('Installed 2.1.0');
-    expect(app.shows('id:engine-install-pdf_math_precise')).toBe(false);
-    expect(app.enabled('id:setting-engine-pdf_math_fast')).toBe(false);
-    expect(app.texts()).toContain('Not installed');
+    expect(app.shows('id:kernel-install-guide')).toBe(false);
+    expect(app.texts()).toContain('uv 0.9.1 (cdef)');
 
     await app.press('id:setting-engine-pdf_math_precise');
     expect(saved(app).engine).toBe('pdf_math_precise');
+    await app.waitUntil(() => app.texts().includes('2.1.0'));
+    expect(app.shows('id:kernel-install-guide')).toBe(false);
 
-    await app.press('id:engine-install-pdf_math_fast');
-    await app.waitUntil(() => app.enabled('id:setting-engine-pdf_math_fast'));
+    await app.press('id:setting-engine-pdf_math_fast');
+    expect(saved(app).engine).toBe('pdf_math_fast');
+    expect(app.texts()).toContain('—');
+    expect(app.shows('id:kernel-install-guide')).toBe(true);
+    await app.press('id:kernel-install-start');
+    await app.waitUntil(() => app.texts().includes('1.0.0'));
     expect(installs).toEqual(['pdf_math_fast']);
-    expect(app.texts()).toContain('Installed 1.0.0');
-    expect(app.shows('id:engine-install-pdf_math_fast')).toBe(false);
+    expect(app.shows('id:kernel-install-guide')).toBe(false);
+  });
+
+  test('a failed install shows why, and can be retried', async () => {
+    const fast = { id: 'pdf_math_fast', label: 'Fast', installed: false, available: false };
+    let attempts = 0;
+    const app = await openHarness([], {}, new Map(), {
+      [`GET ${ORIGIN}/api/engines`]: () => ({ body: { uv: { available: true }, engines: [fast] } }),
+      [`POST ${ORIGIN}/api/engines/pdf_math_fast/install`]: () => {
+        attempts += 1;
+        return { status: 500, body: { error: 'No space left' } };
+      },
+    });
+    await app.press('id:gear');
+    await app.press('id:setting-engine-pdf_math_fast');
+    await app.press('id:kernel-install-start');
+    await app.waitFor('id:kernel-install-error');
+    expect(app.texts()).toContain('No space left');
+    expect(app.texts()).toContain('Retry this step');
+    await app.press('id:kernel-install-start');
+    await app.waitUntil(() => attempts === 2);
   });
 });
 
@@ -228,8 +256,8 @@ describe('translation settings', () => {
     expect((saved(app).openai as { model: string }).model).toBe('gpt-test');
     await app.press('id:gear');
     await app.press('id:settings-category-translation');
-    expect(app.texts()).toContain('日本語');
-    expect(app.texts()).toContain('Deutsch');
+    expect(app.texts()).toContain('Japanese');
+    expect(app.texts()).toContain('German');
   });
 
   test('an earlier build’s saved target language still applies', async () => {
@@ -246,15 +274,17 @@ describe('translation settings', () => {
     await app.press('id:gear');
     await app.press('id:settings-category-translation');
     await app.press('id:setting-target-language');
-    await app.press('text:Français');
+    await app.press('text:French');
     await app.waitUntil(() => app.texts().includes('[French/auto] Body text'));
     expect(app.texts()).not.toContain('[Simplified Chinese/auto] Body text');
     expect(saved(app).targetLanguage).toBe('French');
     await app.press('id:settings-category-providers');
-    await app.press('id:setting-service-siliconflow-free');
+    await app.press('id:provider-siliconflow-free');
+    await app.press('id:provider-use');
     await app.waitUntil(() => app.texts().includes('[French/siliconflow-free] Body text'));
     expect(saved(app).service).toBe('siliconflow-free');
-    await app.press('id:setting-service-openai');
+    await app.press('id:provider-openai');
+    await app.press('id:provider-use');
     await app.type('id:setting-openai-key', 'sk-new');
     await app.submit('id:setting-openai-key');
     await app.waitUntil(() => keychain.get('openai-api-key') === 'sk-new');
@@ -307,15 +337,16 @@ describe('keychain', () => {
 });
 
 describe('interface', () => {
-  test('the interface language follows the system, or the one chosen', async () => {
+  test('the interface language starts in English, as Electron, or is the one chosen', async () => {
     const app = await openHarness([]);
     await app.press('id:gear');
     await app.press('id:settings-category-appearance');
-    expect(app.texts()).toContain('System language');
+    expect(app.texts()).toContain('English');
+    expect(app.texts()).not.toContain('System language');
     await app.press('id:setting-interface-language');
     await app.press('text:简体中文');
     await app.waitFor('text:外观');
-    expect(saved(app).interfaceLanguage).toBe('zh');
+    expect(saved(app).interfaceLanguage).toBe('zh-CN');
     expect(app.texts()).toContain('界面');
     await app.press('id:setting-interface-language');
     await app.press('text:English');
@@ -368,9 +399,9 @@ describe('Electron’s categories', () => {
     const app = await openHarness([]);
     await app.press('id:gear');
     await app.type('id:settings-search', 'glass');
-    await app.waitFor('id:settings-result-performance-Liquid Glass');
+    await app.waitFor('id:settings-result-appearance-Liquid Glass');
     expect(app.shows('id:settings-category-about')).toBe(false);
-    await app.press('id:settings-result-performance-Liquid Glass');
+    await app.press('id:settings-result-appearance-Liquid Glass');
     await app.waitFor('id:setting-liquid-glass');
     expect(app.value('id:settings-search') ?? '').toBe('');
     await app.type('id:settings-search', 'zzzz');
@@ -388,6 +419,27 @@ describe('Electron’s categories', () => {
     await app.waitFor('id:smooth-scrolling-mouse-only');
     await app.press('id:default-page-crop');
     await app.waitUntil(() => saved(app).defaultPageCropEnabled === true);
+  });
+
+  test('rows sit on the pages Electron shows them on', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.waitFor('id:restore-documents');
+    for (const id of ['auto-hide-header', 'setting-skip-references', 'epub-support'])
+      expect(app.shows(`id:${id}`)).toBe(true);
+    expect(app.shows('id:setting-paragraph-boundaries')).toBe(false);
+    expect(app.shows('id:aids-ultra-fast-serif')).toBe(false);
+    expect(app.accessibility('id:default-page-crop-x')?.disabled).toBeTruthy();
+    await app.press('id:settings-category-translation');
+    expect(app.shows('id:setting-skip-references')).toBe(false);
+    expect(app.shows('id:setting-document-language')).toBe(false);
+    await app.press('id:settings-category-experimental');
+    await app.waitFor('id:setting-document-language');
+    expect(app.shows('id:setting-typesafe-token')).toBe(true);
+    expect(app.shows('id:setting-paragraph-continuation')).toBe(true);
+    expect(app.shows('id:epub-support')).toBe(false);
+    await app.press('id:settings-category-kernel');
+    await app.waitFor('id:aids-ultra-fast-serif');
   });
 
   test('Performance shows the backend’s cache, and clears it', async () => {
@@ -415,12 +467,13 @@ describe('Electron’s categories', () => {
     expect(app.texts()).toContain('No document caches');
   });
 
-  test('Advanced lists the kernels with Install, About the versions and dependencies', async () => {
+  test('Advanced has the mode settings and the kernel maintenance, About the versions and dependencies', async () => {
     const app = await openHarness([]);
     await app.press('id:gear');
     await app.press('id:settings-category-kernel');
-    await app.waitFor('id:engine-install-pdf_math_fast');
-    expect(app.texts()).toContain('Translation kernels');
+    await app.waitFor('id:kernel-bundled');
+    expect(app.texts()).toContain('Mode settings');
+    expect(app.texts()).toContain('Developer options');
     await app.press('id:settings-category-about');
     await app.waitFor('id:about-app-version');
     expect(app.texts()).toContain('0.1.0');
@@ -461,5 +514,302 @@ describe('Electron’s categories', () => {
     expect(shortcutConflict('newTab', 'mod+o')?.label).toBe('Open…');
     expect(shortcutConflict('newTab', 'shift+mod+l')?.label).toBe('Library');
     expect(shortcutConflict('newTab', 'shift+mod+y')).toBeNull();
+  });
+});
+
+describe('ChatGPT Subscription account', () => {
+  test('signs in through the browser, shows the account and signs out', async () => {
+    const account = { clientId: 'oaiapp_0123456789', email: 'reader@example.test', subject: 's' };
+    const AUTH = 'https://auth.openai.com/api/accounts/authorize?state=stub';
+    let phase: 'out' | 'pending' | 'in' = 'out';
+    let polls = 0;
+    const status = () => ({
+      available: true,
+      signedIn: phase === 'in',
+      accounts: phase === 'in' ? [{ ...account, signedIn: true }] : [],
+      activeClientId: phase === 'in' ? account.clientId : null,
+      pending: phase === 'pending',
+      storageAvailable: true,
+      error: '',
+      authUrl: phase === 'pending' ? AUTH : null,
+      lastError: '',
+    });
+    const signOuts: string[] = [];
+    const app = await openHarness([], {}, new Map(), {
+      [`GET ${ORIGIN}/api/chatgpt-subscription/status`]: () => {
+        if (phase === 'pending' && ++polls >= 2) phase = 'in';
+        return { body: status() };
+      },
+      [`GET ${ORIGIN}/api/chatgpt-subscription/models`]: {
+        body: [{ slug: 'gpt-test', display_name: 'GPT Test' }, { slug: 'gpt-test' }],
+      },
+      [`POST ${ORIGIN}/api/chatgpt-subscription/sign-in`]: () => {
+        phase = 'pending';
+        return { body: { ...status(), url: AUTH } };
+      },
+      [`POST ${ORIGIN}/api/chatgpt-subscription/sign-out`]: (request: { body?: string | null }) => {
+        signOuts.push(JSON.parse(request.body ?? '{}').clientId);
+        phase = 'out';
+        return { body: status() };
+      },
+    });
+    await app.press('id:gear');
+    await app.press('id:settings-category-experimental');
+    await app.waitFor('id:chatgpt-subscription-sign-in');
+    expect(app.texts()).toContain('Not signed in');
+    await app.press('id:chatgpt-subscription-sign-in');
+    await app.waitUntil(() => app.openedUrls().includes(AUTH));
+    await app.waitUntil(() => app.texts().includes('Signed in'), { timeout: 6000 });
+    expect(app.texts()).toContain('reader@example.test · …23456789');
+    await app.press('id:settings-category-providers');
+    await app.press('id:provider-chatgpt-subscription');
+    expect(app.enabled('id:provider-use')).toBe(false);
+    await app.press('id:setting-chatgpt-model');
+    await app.press('text:GPT Test');
+    await app.waitUntil(() => app.enabled('id:provider-use'));
+    await app.press('id:provider-use');
+    await app.waitUntil(() => saved(app).service === 'chatgpt-subscription');
+    expect(saved(app).chatGPTModel).toBe('gpt-test');
+    await app.press('id:settings-category-experimental');
+    await app.press('id:chatgpt-subscription-sign-out');
+    await app.waitFor('id:chatgpt-subscription-sign-in');
+    expect(signOuts).toEqual([account.clientId]);
+  });
+});
+
+test('ChatGPT Subscription sends its model with each translation', async () => {
+  const { preferences, translationProfile } = await import('../src/settings/preferences');
+  preferences.set({
+    ...DEFAULT_PREFERENCES,
+    service: 'chatgpt-subscription',
+    chatGPTModel: 'gpt-test',
+  });
+  expect(translationProfile().translationService).toEqual({
+    id: 'chatgpt-subscription',
+    values: { model: 'gpt-test' },
+  });
+  expect(translationProfile().key).toContain('chatgpt-subscription(gpt-test)');
+  preferences.set(DEFAULT_PREFERENCES);
+});
+
+describe('a service per kernel', () => {
+  const custom = { id: 'custom-0123456789', name: 'Mine', baseUrl: '', model: 'm' };
+
+  test('a single saved service becomes every kernel’s', () => {
+    const parsed = parsePreferences({
+      engine: 'pdf_math_fast',
+      service: 'openai',
+      customService: custom.id,
+      customServices: [custom],
+    });
+    expect(parsed.kernelServices).toEqual({
+      pdf_inspector: custom.id,
+      pdf_math_fast: custom.id,
+      pdf_math_precise: custom.id,
+    });
+    expect([parsed.service, parsed.customService]).toEqual(['openai', custom.id]);
+    expect(parsePreferences(JSON.parse(JSON.stringify(parsed)))).toEqual(parsed);
+  });
+
+  test('a saved service that is gone falls back to Automatic for its kernel only', () => {
+    const parsed = parsePreferences({
+      engine: 'pdf_math_fast',
+      service: 'openai',
+      kernelServices: { pdf_inspector: 'apple-local', pdf_math_fast: 'custom-99999999' },
+    });
+    expect(parsed.service).toBe('auto');
+    expect(parsed.kernelServices).toEqual({
+      pdf_inspector: 'apple-local',
+      pdf_math_fast: 'auto',
+      pdf_math_precise: 'auto',
+    });
+  });
+
+  test('switching kernels switches the service; deleting a custom one frees every kernel', async () => {
+    const { preferences, selectedServiceId, setPreference, useCustomService } =
+      await import('../src/settings/preferences');
+    const now = () => selectedServiceId(preferences());
+    preferences.set({ ...DEFAULT_PREFERENCES, customServices: [custom] });
+    useCustomService(custom.id);
+    setPreference('engine', 'pdf_math_fast');
+    expect(now()).toBe('auto');
+    setPreference('service', 'siliconflow-free');
+    setPreference('engine', 'pdf_inspector');
+    expect(now()).toBe(custom.id);
+    setPreference('engine', 'pdf_math_fast');
+    expect(now()).toBe('siliconflow-free');
+    setPreference('customServices', []);
+    expect(now()).toBe('siliconflow-free');
+    setPreference('engine', 'pdf_inspector');
+    expect(now()).toBe('auto');
+    preferences.set(DEFAULT_PREFERENCES);
+  });
+
+  test('the menu and Compare offer ChatGPT Subscription only while it can be used', async () => {
+    const { preferences } = await import('../src/settings/preferences');
+    const { chatGPTAccount } = await import('../src/settings/chatgpt');
+    const { menuTemplate } = await import('../src/shell/menu');
+    const { compareDefaultService, compareServiceOptions } =
+      await import('../src/translation/compare');
+    type Item = { label?: string; submenu?: Item[] };
+    const services = () => {
+      const under = (items: Item[], label: string) =>
+        items.find((item) => item?.label === label)?.submenu ?? [];
+      const bar = menuTemplate() as unknown as Item[];
+      return under(under(bar, 'Translation'), 'Service Provider').map((item) => item.label);
+    };
+    const compared = () => compareServiceOptions('pdf_inspector')!.map((option) => option.value);
+    preferences.set({
+      ...DEFAULT_PREFERENCES,
+      engine: 'pdf_math_fast',
+      chatGPTModel: 'gpt-test',
+      kernelServices: { ...DEFAULT_PREFERENCES.kernelServices, pdf_inspector: 'apple-local' },
+    });
+    chatGPTAccount.set(null);
+    expect(services()).not.toContain('ChatGPT Subscription');
+    expect(compared()).not.toContain('chatgpt-subscription');
+    chatGPTAccount.set({ clientId: 'oaiapp_1' });
+    expect(services()).toContain('ChatGPT Subscription');
+    expect(compared()).toContain('chatgpt-subscription');
+    expect(compareDefaultService('pdf_inspector')).toBe('apple-local');
+    chatGPTAccount.set(null);
+    preferences.set(DEFAULT_PREFERENCES);
+  });
+});
+
+describe('OpenAI-compatible settings per kernel', () => {
+  const FAST = 'openai-api-key:pdf_math_fast';
+  const PRECISE = 'openai-api-key:pdf_math_precise';
+
+  test('the shared set becomes every kernel’s, its key copied in the Keychain once', async () => {
+    const keychain: Keychain = new Map([['openai-api-key', 'sk-shared']]);
+    const shared = { key: '', model: 'gpt-shared', baseUrl: 'https://llm.example.test/v1' };
+    const first = await openHarness(
+      [],
+      { preferences: JSON.stringify({ service: 'openai', openai: shared }) },
+      keychain,
+    );
+    await first.waitUntil(() => saved(first).openAIKeysPerKernel === true);
+    expect([keychain.get('openai-api-key'), keychain.get(FAST), keychain.get(PRECISE)]).toEqual([
+      'sk-shared',
+      'sk-shared',
+      'sk-shared',
+    ]);
+    expect(saved(first).kernelOpenAI).toEqual({
+      pdf_inspector: shared,
+      pdf_math_fast: shared,
+      pdf_math_precise: shared,
+    });
+    expect(JSON.stringify(first.storage())).not.toContain('sk-shared');
+
+    keychain.delete(FAST);
+    const again = await openHarness([], { preferences: first.storage().preferences }, keychain);
+    await again.press('id:gear');
+    await again.wait(300);
+    expect(keychain.has(FAST)).toBe(false);
+  });
+
+  test('a Keychain that refuses the copy is tried again at the next launch', async () => {
+    const requests: TranslateRequest[] = [];
+    let locked = true;
+    class Lockable extends Map<string, string> {
+      override set(account: string, secret: string): this {
+        if (locked && this.size) throw new Error('locked');
+        return super.set(account, secret);
+      }
+    }
+    const keychain: Keychain = new Lockable();
+    keychain.set('openai-api-key', 'sk-shared');
+    const first = await openHarness(
+      requests,
+      { preferences: JSON.stringify({ service: 'openai', openai: { model: 'm' } }) },
+      keychain,
+    );
+    await first.waitUntil(() => requests.some((request) => !request.cacheOnly));
+    expect(requests.at(-1)!.translationService?.values?.key).toBe('sk-shared');
+    await first.press('id:gear');
+    await first.press('id:settings-category-translation');
+    await first.press('id:setting-reuse-translations');
+    expect(saved(first).openAIKeysPerKernel).toBe(false);
+
+    locked = false;
+    const again = await openHarness([], { preferences: first.storage().preferences }, keychain);
+    await again.waitUntil(() => keychain.get(PRECISE) === 'sk-shared');
+    await again.waitUntil(() => saved(again).openAIKeysPerKernel === true);
+  });
+
+  test('the Providers page edits the current kernel’s set only', async () => {
+    const keychain: Keychain = new Map([
+      ['openai-api-key', 'sk-ultra'],
+      [PRECISE, 'sk-precise'],
+    ]);
+    const entry = (model: string) => ({ key: '', model, baseUrl: '' });
+    const app = await openHarness(
+      [],
+      {
+        preferences: JSON.stringify({
+          engine: 'pdf_math_fast',
+          openAIKeysPerKernel: true,
+          kernelServices: {
+            pdf_inspector: 'openai',
+            pdf_math_fast: 'openai',
+            pdf_math_precise: 'openai',
+          },
+          kernelOpenAI: {
+            pdf_inspector: entry('ultra'),
+            pdf_math_fast: entry(''),
+            pdf_math_precise: entry('precise'),
+          },
+        }),
+      },
+      keychain,
+    );
+    await app.press('id:gear');
+    await app.press('id:settings-category-providers');
+    await app.press('id:provider-openai');
+    await app.type('id:setting-openai-key', 'sk-fast');
+    await app.submit('id:setting-openai-key');
+    await app.waitUntil(() => keychain.get(FAST) === 'sk-fast');
+    expect(keychain.get('openai-api-key')).toBe('sk-ultra');
+    expect(keychain.get(PRECISE)).toBe('sk-precise');
+    await app.type('id:setting-openai-model', 'fast-2');
+    await app.submit('id:setting-openai-model');
+    expect(saved(app).kernelOpenAI).toEqual({
+      pdf_inspector: entry('ultra'),
+      pdf_math_fast: entry('fast-2'),
+      pdf_math_precise: entry('precise'),
+    });
+  });
+
+  test('requests and Compare carry the set of the kernel that translates', async () => {
+    const { preferences, setPreference, translationProfile } =
+      await import('../src/settings/preferences');
+    const { compareServiceOptions, laneJobSettings } = await import('../src/translation/compare');
+    const entry = (name: string) => ({ key: `sk-${name}`, model: name, baseUrl: '' });
+    preferences.set(DEFAULT_PREFERENCES);
+    setPreference('kernelOpenAI', {
+      pdf_inspector: { key: '', model: '', baseUrl: '' },
+      pdf_math_fast: entry('fast'),
+      pdf_math_precise: entry('precise'),
+    });
+    setPreference('engine', 'pdf_math_fast');
+    setPreference('service', 'openai');
+    expect(translationProfile().translationService).toEqual({
+      id: 'openai',
+      values: { key: 'sk-fast', model: 'fast' },
+    });
+    const lane = laneJobSettings({ engine: 'pdf_math_precise', service: 'openai' });
+    expect(lane.profile.translationService).toEqual({
+      id: 'openai',
+      values: { key: 'sk-precise', model: 'precise' },
+    });
+    expect(lane.profile.key).toContain('openai(precise@)');
+    const compared = () => compareServiceOptions('pdf_inspector')!.map((option) => option.value);
+    expect(compared()).not.toContain('openai');
+    setPreference('engine', 'pdf_inspector');
+    setPreference('openai', entry('ultra'));
+    expect(compared()).toContain('openai');
+    expect(preferences().kernelOpenAI.pdf_math_fast).toEqual(entry('fast'));
+    preferences.set(DEFAULT_PREFERENCES);
   });
 });

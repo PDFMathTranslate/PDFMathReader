@@ -31,7 +31,11 @@ type Name = keyof typeof FILES;
  * `storage` adds entries to the app's storage. */
 async function openApp(storage: Record<string, string> = {}) {
   const app = await open('../App.tsx', {
-    storage: { backend: BACKEND, ...storage },
+    storage: {
+      backend: BACKEND,
+      preferences: JSON.stringify({ display: { windowMode: 'tabs' } }),
+      ...storage,
+    },
     network: NETWORK as never,
     width: WIDTH,
     height: 860,
@@ -105,16 +109,20 @@ test('each tab keeps its own page, zoom and view mode', async () => {
   const zoomed = app.value('id:zoom-field');
   await pick('beta.pdf');
   await app.waitFor('text:Page 1 of 5');
+  await app.waitUntil(() => app.value('id:zoom-field') === zoomed, { timeout: 5000 });
+  await app.keyboard.press('mod+minus');
+  await app.keyboard.press('mod+minus');
   expect(app.value('id:zoom-field')).not.toBe(zoomed);
-  await app.press('id:gallery-toggle');
-  expect(app.accessibility('id:gallery-toggle')!.pressed).toBe('true');
+  await app.press('id:thumbnail-1');
+  await app.press('id:thumbnail-1');
+  await app.waitFor('id:gallery-page-1');
   await app.press('id:tab-1');
   await app.waitFor('text:Page 3 of 3');
   expect(app.value('id:zoom-field')).toBe(zoomed);
-  expect(app.accessibility('id:gallery-toggle')!.pressed).toBe('false');
+  expect(app.shows('id:gallery-page-1')).toBe(false);
   await app.keyboard.press('ctrl+tab');
   await app.waitFor('text:Page 1 of 5');
-  expect(app.accessibility('id:gallery-toggle')!.pressed).toBe('true');
+  await app.waitFor('id:gallery-page-1');
 });
 
 test('switches tabs with Control-Tab, as Electron does', async () => {
@@ -239,7 +247,9 @@ test('the glass tab menu closes the other tabs, by the keyboard too', async () =
 });
 
 test('returns to the scroll position a tab was left at', async () => {
-  const { app, pick } = await openApp({ preferences: JSON.stringify({ autoHideHeader: false }) });
+  const { app, pick } = await openApp({
+    preferences: JSON.stringify({ autoHideHeader: false, display: { windowMode: 'tabs' } }),
+  });
   await pick('beta.pdf');
   await app.waitFor('text:Page 1 of 5');
   await app.press('id:tab-1');

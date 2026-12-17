@@ -1,4 +1,4 @@
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { Muted, Row, Toggle } from '../controls';
 import { preferences, setPreference } from '../preferences';
 
@@ -13,10 +13,13 @@ const words = {
   ],
 };
 
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/AutoAlignSection', words.zh, words.en);
+
 /** Settings › General › Document defaults: Electron's `autoAlignDocumentWidth` switch in
  * `DocumentDefaultsSettings.vue`. The behaviour is `src/documents/autoAlign.ts`. */
 export function AutoAlignSection() {
-  const text = () => words[uiLanguage()];
+  const text = () => wordsNow();
   return (
     <>
       <Row label={text()[0]}>

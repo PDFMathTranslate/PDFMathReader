@@ -1,5 +1,12 @@
 import { LayoutAnimation, reduceMotion, signal, Storage, untracked } from 'nsh';
 import { sidebarVisible } from '../session';
+import { preferences } from '../settings/preferences';
+
+/** Whether transitions settle at once: the system asks for less motion, or Settings ›
+ * Performance › Reduce motion is on (Electron's `reduceMotion`). */
+export function reducedMotion(): boolean {
+  return reduceMotion() || preferences().reduceMotion;
+}
 
 /** The Electron app's `--motion-duration` and `--motion-ease` (`layered/base.css`): what its
  * toolbar buttons, floating tools and title use. */
@@ -44,7 +51,7 @@ export function slow(duration: number): number {
 /** A transition's duration, none when the user asks for less motion, as Electron's
  * `prefers-reduced-motion` rules do. Read inside JSX, it follows the setting live. */
 export function ms(duration: number): number {
-  return reduceMotion() ? 0 : slow(duration);
+  return reducedMotion() ? 0 : slow(duration);
 }
 
 /** How the next sidebar to appear comes in: by ⌘B (`toggle`), with a document the tab opens
@@ -67,7 +74,7 @@ export function takeSidebarEntrance(): SidebarEntrance {
  * 200 ms while the sidebar fades and slides. */
 export function toggleSidebar(): void {
   const showing = !untracked(sidebarVisible);
-  if (!untracked(reduceMotion)) {
+  if (!untracked(reducedMotion)) {
     const phase = { type: 'bezier', bezier: MOTION_CURVE, property: 'opacity' } as const;
     LayoutAnimation.configureNext({ duration: slow(SIDEBAR_MS), update: phase, delete: phase });
     if (showing) announceSidebarEntrance('toggle');
@@ -78,7 +85,7 @@ export function toggleSidebar(): void {
 /** Runs a change to the tabs (a new, closed or reopened tab) so the tabs left glide to their new
  * widths and the one added or removed fades, on the tab bar's 180 ms curve. */
 export function changeTabs(change: () => void): void {
-  if (!untracked(reduceMotion)) {
+  if (!untracked(reducedMotion)) {
     const phase = { type: 'bezier', bezier: TAB_CURVE, property: 'opacity' } as const;
     LayoutAnimation.configureNext({
       duration: slow(TAB_MOVE_MS),

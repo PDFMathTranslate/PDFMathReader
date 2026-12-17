@@ -1,6 +1,6 @@
 import { signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { colors } from '../../shell/theme';
 import { Button, Muted, palette, Row, Toggle } from '../controls';
 import { type Glossary, preferences, setPreference } from '../preferences';
@@ -45,7 +45,10 @@ const words = {
   },
 };
 
-const w = () => words[uiLanguage()];
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/GlossarySection', words.zh, words.en);
+
+const w = () => wordsNow();
 
 function save(next: Glossary[]): void {
   setPreference('glossaries', next);

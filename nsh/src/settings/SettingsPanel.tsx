@@ -1,16 +1,20 @@
 import {
+  cleanup,
   colorScheme,
   Image,
   type JSX,
   keymap,
   linkedSignal,
-  reduceMotion,
   Scroll,
   signal,
   Text,
+  untracked,
   View,
+  type ViewRef,
   windowSize,
 } from 'nsh';
+import { reducedMotion as reduceMotion } from '../shell/motion';
+import { isAvailable, Window } from 'nsh/desktop';
 import { Dialog, Input, Slider } from 'nsh/base';
 import boltFill from '../../assets/symbols/bolt-fill@2x.png';
 import cpuFill from '../../assets/symbols/cpu-fill@2x.png';
@@ -20,10 +24,11 @@ import circleLefthalf from '../../assets/symbols/circle-lefthalf-filled@2x.png';
 import gauge from '../../assets/symbols/gauge-with-dots-needle-67percent@2x.png';
 import gearshapeFill from '../../assets/symbols/gearshape-fill@2x.png';
 import infoCircleFill from '../../assets/symbols/info-circle-fill@2x.png';
+import kernelBalance from '../../assets/symbols/kernel-balance.svg';
 import keyboard from '../../assets/symbols/keyboard@2x.png';
 import network from '../../assets/symbols/network@2x.png';
 import sparkles from '../../assets/symbols/sparkles@2x.png';
-import { settingsOpen, toolbarHeight } from '../session';
+import { liveWindow, settingsOpen, toolbarHeight } from '../session';
 import { symbols } from '../shell/symbols';
 import { colors } from '../shell/theme';
 import {
@@ -34,58 +39,78 @@ import {
   INTERFACE_LANGUAGES,
   keychainError,
   LANGUAGES,
+  liquidGlass,
   MAX_PARALLEL,
   MIN_PARALLEL,
   type OpenAISettings,
   preferences,
-  SERVICES,
   type Service,
   setOpenAI,
   setPreference,
   SUPPORTED_INTERACTION_MODES,
-  SUPPORTED_SERVICES,
   SUPPORTED_TRANSLATION_MODES,
   TRANSLATION_MODES,
 } from './preferences';
-import { Muted, palette, PopUp, Row, Section, Tiles, Toggle } from './controls';
+import { languageName } from './language-names';
+import { Muted, palette, PopUp, Row, Section, sliderStyles, Tiles, Toggle } from './controls';
 import { AboutPage } from './pages/AboutPage';
-import { AdvancedPage, KernelError, kernelStatus } from './pages/AdvancedPage';
+import { AdvancedPage } from './pages/AdvancedPage';
+import { KernelInstallGuide, KernelStatusLine } from './pages/KernelGuide';
 import { ExperimentalPage } from './pages/ExperimentalPage';
 import { PerformancePage } from './pages/PerformancePage';
 import { ShortcutsPage } from './pages/ShortcutsPage';
 import { normalize, type SettingsSectionId, settingsIndex } from './search';
 import { GlossarySection } from './sections/GlossarySection';
-import { CustomServicesSection } from './sections/CustomServicesSection';
+import { ProviderBrowser } from './sections/ProviderBrowser';
 import { ProviderModelsSection } from './sections/ProviderModelsSection';
 import { ReadingAidsSection } from './sections/ReadingAidsSection';
-import { TranslationScopeSection } from './sections/TranslationScopeSection';
+import { SkipReferencesRows } from './sections/TranslationScopeSection';
+import { EpubSection } from './sections/EpubSection';
 import { AppearanceStyleRows } from './sections/AppearanceStyleRows';
 import { AutoAlignSection } from './sections/AutoAlignSection';
 import { DocumentFontsSection } from './sections/DocumentFontsSection';
 import { KernelShortcutSection } from './sections/KernelShortcutSection';
-import { DocumentProcessingRows, ReadingBehaviorRows } from './sections/NavigationSection';
-import { PaddingAndBoundaryRows, WindowModeRows } from './sections/WindowBehaviorRows';
+import {
+  AutoHideHeaderRow,
+  DocumentProcessingRows,
+  RestoreDocumentsRow,
+  SmoothScrollingRows,
+} from './sections/NavigationSection';
+import { ReducePaddingRow, WindowModeRows } from './sections/WindowBehaviorRows';
+import { LiquidGlassRows } from './sections/LiquidGlassRows';
 import { navText } from '../navigation/strings';
 import { type SettingsKey, st } from './strings';
+import { uiDirection, uiLanguageLabel } from '../i18n/languages';
 import { slow } from '../shell/motion';
-import { engineAvailability, engineSelectable, installEngine } from '../translation/engines';
+import { createFocusGroup, VERTICAL_WRAP } from '../shell/focus-group';
+import { engineAvailability } from '../translation/engines';
 import { PANEL_OUT_MS, panelMotion } from '../ui-glass';
 
 const SECTIONS = [
-  { id: 'general', label: 'general', icon: gearshapeFill, tile: '#959599' },
-  { id: 'appearance', label: 'appearance', icon: circleLefthalf, tile: '#1f1f21' },
-  { id: 'translation', label: 'translationBehavior', icon: bookClosedFill, tile: '#0a8cff' },
-  { id: 'providers', label: 'providers', icon: network, tile: '#0a8cff' },
-  { id: 'shortcuts', label: 'shortcuts', icon: keyboard, tile: '#68686d' },
-  { id: 'kernel', label: 'advancedCategory', icon: cpuFill, tile: '#5e5ce6' },
-  { id: 'performance', label: 'performance', icon: gauge, tile: '#ff9500' },
-  { id: 'experimental', label: 'experimentalCategory', icon: flaskFill, tile: '#34c759' },
-  { id: 'about', label: 'about', icon: infoCircleFill, tile: '#7257fa' },
+  { id: 'general', label: 'general', icon: gearshapeFill, tile: ['#a4a4a8', '#858589'] },
+  { id: 'appearance', label: 'appearance', icon: circleLefthalf, tile: ['#303033', '#111113'] },
+  {
+    id: 'translation',
+    label: 'translationBehavior',
+    icon: bookClosedFill,
+    tile: ['#00aaff', '#007aff'],
+  },
+  { id: 'providers', label: 'providers', icon: network, tile: ['#00aaff', '#007aff'] },
+  { id: 'shortcuts', label: 'shortcuts', icon: keyboard, tile: ['#ff9500', '#e88100'] },
+  { id: 'kernel', label: 'advancedCategory', icon: cpuFill, tile: ['#a4a4a8', '#858589'] },
+  { id: 'performance', label: 'performance', icon: gauge, tile: ['#ff453a', '#e63229'] },
+  {
+    id: 'experimental',
+    label: 'experimentalCategory',
+    icon: flaskFill,
+    tile: ['#34c759', '#28a745'],
+  },
+  { id: 'about', label: 'about', icon: infoCircleFill, tile: ['#8065ff', '#6549f5'] },
 ] as const satisfies readonly {
   id: SettingsSectionId;
   label: SettingsKey;
   icon: unknown;
-  tile: string;
+  tile: readonly [string, string];
 }[];
 type SectionId = SettingsSectionId;
 
@@ -94,7 +119,7 @@ export const settingsSection = signal<SectionId>('general');
 
 const ENGINE_TILES = {
   pdf_inspector: { mode: 'speed', name: 'ultraFast', icon: boltFill },
-  pdf_math_fast: { mode: 'balance', name: 'fast', icon: gauge },
+  pdf_math_fast: { mode: 'balance', name: 'fast', icon: kernelBalance },
   pdf_math_precise: { mode: 'quality', name: 'precise', icon: sparkles },
 } as const;
 
@@ -115,68 +140,60 @@ const OPEN_LABELS = {
 const INTERACTION_LABELS = { reading: 'readingMode', comparison: 'comparisonMode' } as const;
 const APPEARANCE_LABELS = { light: 'light', dark: 'dark', system: 'auto' } as const;
 /** The interface languages by their own names, as Electron's language pop-up lists them. */
-const INTERFACE_LANGUAGE_TITLES = { zh: '简体中文', en: 'English' } as const;
 
 function ParallelSlider(props: {
   testID: string;
   label: string;
   value: number;
+  divided?: boolean;
   onChange: (value: number) => void;
 }) {
   const marks = [
     { level: 1, label: st('parallelOff') },
+    { level: 2, label: '' },
     { level: 4, label: st('parallelMedium') },
     { level: 12, label: st('parallelMore') },
   ];
   const left = (level: number) =>
     `${((level - MIN_PARALLEL) / (MAX_PARALLEL - MIN_PARALLEL)) * 100}%` as `${number}%`;
   return (
-    <View style={{ gap: 6 }}>
-      <View class="flex-row justify-between">
-        <Text style={{ fontSize: 13, color: colors.text }}>{props.label}</Text>
-        <Text testID={`${props.testID}-value`} style={{ fontSize: 13, color: colors.secondary }}>
-          {String(props.value)}
-        </Text>
-      </View>
-      <Slider
-        testID={props.testID}
-        value={props.value}
-        min={MIN_PARALLEL}
-        max={MAX_PARALLEL}
-        step={1}
-        onChange={({ value }) => props.onChange(value as number)}
-        accessibilityLabel={props.label}
-        trackStyle={{ height: 20, justifyContent: 'center' }}
-        indicatorStyle={{ height: 4, borderRadius: 2, backgroundColor: palette().track }}
-        rangeStyle={{ borderRadius: 2, backgroundColor: colors.accent }}
-        thumbStyle={{
-          width: 20,
-          height: 20,
-          borderRadius: 10,
-          backgroundColor: '#ffffff',
-          borderWidth: 1,
-          borderColor: 'rgba(0,0,0,0.18)',
-        }}
-      />
-      <View style={{ height: 14 }}>
-        {marks.map((mark) => (
-          <Text
-            style={{
-              position: 'absolute',
-              left: left(mark.level),
-              transform: [
-                {
-                  translateX:
-                    mark.level === MIN_PARALLEL ? 0 : mark.level === MAX_PARALLEL ? -36 : -14,
-                },
-              ],
-              fontSize: 11,
-              color: colors.secondary,
-            }}
-          >
-            {mark.label}
-          </Text>
-        ))}
+    <View
+      class="flex-row items-start"
+      style={{
+        paddingTop: props.divided ? 13 : 3,
+        borderTopWidth: props.divided ? 1 : 0,
+        borderTopColor: palette().divider,
+      }}
+    >
+      <Text style={{ width: 166, fontSize: 13, lineHeight: 20, color: colors.text }}>
+        {props.label}
+      </Text>
+      <View class="flex-1" style={{ marginRight: 10 }}>
+        <Slider
+          testID={props.testID}
+          value={props.value}
+          min={MIN_PARALLEL}
+          max={MAX_PARALLEL}
+          step={1}
+          onChange={({ value }) => props.onChange(value as number)}
+          accessibilityLabel={props.label}
+          {...sliderStyles()}
+        />
+        <View style={{ height: 27 }}>
+          {marks.map((mark) => (
+            <View
+              class="absolute items-center"
+              style={{ left: left(mark.level), width: 80, marginLeft: -40, top: 4.5, gap: 5.5 }}
+            >
+              <View
+                style={{ width: 3, height: 3, borderRadius: 1.5, backgroundColor: '#aaaaaa' }}
+              />
+              <Text style={{ fontSize: 11, lineHeight: 14, color: colors.secondary }}>
+                {mark.label}
+              </Text>
+            </View>
+          ))}
+        </View>
       </View>
     </View>
   );
@@ -191,9 +208,11 @@ function Field(props: {
   placeholder: string;
   masked?: boolean;
 }) {
-  const draft = signal(preferences().openai[props.field]);
+  const engine = untracked(preferences).engine;
+  const draft = signal(untracked(preferences).openai[props.field]);
   const save = () => {
-    if (draft() !== preferences().openai[props.field]) setOpenAI(props.field, draft());
+    if (draft() !== preferences().kernelOpenAI[engine][props.field])
+      setOpenAI(props.field, draft(), engine);
   };
   return (
     <Row label={props.label}>
@@ -224,56 +243,6 @@ function Field(props: {
   );
 }
 
-type PythonEngine = Exclude<(typeof ENGINES)[number], 'pdf_inspector'>;
-
-/** The Fast and Precise kernels' install state, each with Install while it is not available. */
-function KernelInstalls() {
-  const python = ENGINES.filter((engine): engine is PythonEngine => engine !== 'pdf_inspector');
-  return (
-    <View style={{ gap: 6 }}>
-      {python.map((id) => (
-        <Row label={`${st(ENGINE_TILES[id].mode)} · ${st(ENGINE_TILES[id].name)}`}>
-          <View class="flex-row items-center" style={{ gap: 10 }}>
-            <Text testID={`engine-status-${id}`} style={{ fontSize: 12, color: colors.secondary }}>
-              {kernelStatus(id)}
-            </Text>
-            <If when={!engineAvailability().engines[id]?.available}>
-              <View
-                role="button"
-                testID={`engine-install-${id}`}
-                accessibilityLabel={`${st('kernelInstall')} ${st(ENGINE_TILES[id].name)}`}
-                accessibilityState={{ disabled: !!engineAvailability().installing }}
-                disabled={!!engineAvailability().installing}
-                onPress={() => void installEngine(id).catch(() => undefined)}
-                class="items-center justify-center"
-                hoverStyle={{ backgroundColor: palette().hover }}
-                style={{
-                  minHeight: 24,
-                  paddingHorizontal: 10,
-                  borderRadius: 6,
-                  borderWidth: 1,
-                  borderColor: palette().border,
-                  backgroundColor: palette().control,
-                  opacity: engineAvailability().installing ? 0.45 : 1,
-                }}
-              >
-                <Text style={{ fontSize: 12, color: colors.text }}>{st('kernelInstall')}</Text>
-              </View>
-            </If>
-          </View>
-        </Row>
-      ))}
-      <If when={engineAvailability().error}>
-        {(error) => (
-          <Text testID="engine-error" style={{ fontSize: 12, color: '#d92d20' }}>
-            {st('kernelInstallFailed', { error: error() })}
-          </Text>
-        )}
-      </If>
-    </View>
-  );
-}
-
 function GeneralPage() {
   return (
     <>
@@ -286,17 +255,15 @@ function GeneralPage() {
           options={ENGINES.map((engine) => ({
             value: engine,
             title: st(ENGINE_TILES[engine].mode),
-            caption: st(ENGINE_TILES[engine].name),
             icon: ENGINE_TILES[engine].icon,
-            disabled: !engineSelectable(engine),
+            disabled: engineAvailability().installing !== null,
           }))}
         />
-        <KernelInstalls />
-        <Muted>{st('kernelInstallNote')}</Muted>
-        <KernelError />
+        <KernelStatusLine />
+        <KernelInstallGuide />
       </Section>
-      <Section title={st('interaction')}>
-        <Row label={st('documentOpenMode')}>
+      <Section title={st('interaction')} rows>
+        <Row label={st('documentOpenMode')} divided={false}>
           <PopUp
             testID="setting-document-open-mode"
             label={st('documentOpenMode')}
@@ -308,7 +275,7 @@ function GeneralPage() {
             }))}
           />
         </Row>
-        <Row label={st('interactionMode')}>
+        <Row label={st('interactionMode')} divided>
           <PopUp
             testID="setting-interaction-mode"
             label={st('interactionMode')}
@@ -321,10 +288,11 @@ function GeneralPage() {
             }))}
           />
         </Row>
+        <RestoreDocumentsRow />
+        <AutoHideHeaderRow />
       </Section>
       <Section title={navText('readingBehavior')}>
         <WindowModeRows />
-        <ReadingBehaviorRows />
         <Row label={st('optimizeParagraphGaps')}>
           <Toggle
             testID="setting-optimize-paragraph-gaps"
@@ -334,13 +302,25 @@ function GeneralPage() {
           />
         </Row>
         <Muted>{st('optimizeParagraphGapsHint')}</Muted>
-        <PaddingAndBoundaryRows />
-      </Section>
-      <Section title={navText('documentProcessing')}>
-        <DocumentProcessingRows />
-        <AutoAlignSection />
+        <ReducePaddingRow />
+        <Row label={st('coverOriginalText')}>
+          <Toggle
+            testID="setting-cover-original-text"
+            label={st('coverOriginalText')}
+            checked={preferences().coverOriginalText}
+            onChange={(checked) => setPreference('coverOriginalText', checked)}
+          />
+        </Row>
+        <Muted>{st('coverOriginalTextHint')}</Muted>
+        <SmoothScrollingRows />
+        <SkipReferencesRows />
       </Section>
       <ReadingAidsSection />
+      <Section title={navText('documentProcessing')}>
+        <AutoAlignSection />
+        <DocumentProcessingRows />
+        <EpubSection />
+      </Section>
     </>
   );
 }
@@ -348,7 +328,7 @@ function GeneralPage() {
 function AppearancePage() {
   return (
     <>
-      <Section title={st('appearance')}>
+      <Section title={st('style')}>
         <Tiles
           testID="setting-appearance"
           label={st('appearance')}
@@ -361,8 +341,8 @@ function AppearancePage() {
         />
         <AppearanceStyleRows />
       </Section>
-      <Section title={st('interface')}>
-        <Row label={st('interfaceLanguage')}>
+      <Section title={st('interface')} rows>
+        <Row label={st('interfaceLanguage')} divided={false}>
           <PopUp
             testID="setting-interface-language"
             label={st('interfaceLanguage')}
@@ -370,11 +350,11 @@ function AppearancePage() {
             onChange={(value) => setPreference('interfaceLanguage', value as never)}
             items={INTERFACE_LANGUAGES.map((language) => ({
               value: language,
-              title:
-                language === 'system' ? st('systemLanguage') : INTERFACE_LANGUAGE_TITLES[language],
+              title: language === 'system' ? st('systemLanguage') : uiLanguageLabel(language),
             }))}
           />
         </Row>
+        <LiquidGlassRows />
         <KernelShortcutSection />
       </Section>
       <DocumentFontsSection />
@@ -384,11 +364,14 @@ function AppearancePage() {
 }
 
 function TranslationPage() {
-  const languages = LANGUAGES.map((language) => ({ value: language.name, title: language.label }));
+  const languages = LANGUAGES.map((language) => ({
+    value: language.name,
+    title: languageName(language.name),
+  }));
   return (
     <>
-      <Section title={st('languageSection')}>
-        <Row label={st('sourceLanguage')}>
+      <Section title={st('languageSection')} rows>
+        <Row label={st('sourceLanguage')} divided={false}>
           <PopUp
             testID="setting-source-language"
             label={st('sourceLanguage')}
@@ -398,7 +381,7 @@ function TranslationPage() {
             searchable
           />
         </Row>
-        <Row label={st('translateInto')}>
+        <Row label={st('translateInto')} divided>
           <PopUp
             testID="setting-target-language"
             label={st('translateInto')}
@@ -414,7 +397,7 @@ function TranslationPage() {
           <PopUp
             testID="setting-translation-mode"
             label={st('translationMode')}
-            width={320}
+            width={400}
             value={preferences().translationMode}
             onChange={(value) => setPreference('translationMode', value as never)}
             items={TRANSLATION_MODES.map((mode) => ({
@@ -431,7 +414,6 @@ function TranslationPage() {
               ? st('readingDescription')
               : st('readingAheadDescription')}
         </Muted>
-        <TranslationScopeSection />
         <Row label={st('reuseTranslations')}>
           <Toggle
             testID="setting-reuse-translations"
@@ -451,6 +433,7 @@ function TranslationPage() {
         />
         <ParallelSlider
           testID="setting-concurrency"
+          divided
           label={st('parallelTranslations')}
           value={preferences().concurrency}
           onChange={(value) => setPreference('concurrency', value)}
@@ -463,98 +446,50 @@ function TranslationPage() {
   );
 }
 
-function ProvidersPage() {
-  const description = () =>
-    preferences().service === 'auto'
-      ? st('autoDescription')
-      : preferences().service === 'apple-local'
-        ? st('appleDescription')
-        : null;
+/** The current kernel's OpenAI-compatible key, model, base URL and model list, built anew for
+ * each kernel so a draft is saved to the kernel it was typed for. */
+function OpenAIFields() {
   return (
-    <Section title={st('translationService')}>
-      <View role="radiogroup" accessibilityLabel={st('translationService')} style={{ gap: 2 }}>
-        {SERVICES.map((service) => {
-          const checked = () => preferences().service === service;
-          const disabled = !SUPPORTED_SERVICES.includes(service);
-          return (
-            <View
-              role="radio"
-              testID={`setting-service-${service}`}
-              accessibilityLabel={st(SERVICE_LABELS[service])}
-              accessibilityState={{ checked: checked(), disabled }}
-              disabled={disabled}
-              onPress={() => setPreference('service', service)}
-              class="flex-row items-center rounded-[8px] px-2"
-              style={{
-                minHeight: 30,
-                gap: 10,
-                opacity: disabled ? 0.45 : 1,
-                backgroundColor: checked() ? palette().hover : 'transparent',
-              }}
-            >
-              <View
-                style={{
-                  width: 16,
-                  height: 16,
-                  borderRadius: 8,
-                  borderWidth: checked() ? 5 : 1,
-                  borderColor: checked() ? colors.accent : colors.tertiary,
-                  backgroundColor: palette().control,
-                }}
-              />
-              <Text style={{ fontSize: 13, color: colors.text }}>
-                {st(SERVICE_LABELS[service])}
-              </Text>
-            </View>
-          );
-        })}
-      </View>
-      <If when={description()}>{(text) => <Muted>{text()}</Muted>}</If>
-      <If when={preferences().service === 'openai'}>
-        <View testID="openai-fields" style={{ gap: 8 }}>
-          <Field
-            testID="setting-openai-key"
-            label={st('apiKey')}
-            field="key"
-            placeholder={st('apiKeyPlaceholder')}
-            masked
-          />
-          <Field
-            testID="setting-openai-model"
-            label={st('model')}
-            field="model"
-            placeholder="gpt-4.1-mini"
-          />
-          <Field
-            testID="setting-openai-base-url"
-            label={st('baseUrl')}
-            field="baseUrl"
-            placeholder="https://api.openai.com/v1"
-          />
-          <ProviderModelsSection />
-          <If
-            when={keychainError()}
-            else={<Muted testID="openai-key-storage">{st('apiKeyKeychain')}</Muted>}
+    <View testID="openai-fields" style={{ gap: 8 }}>
+      <Field
+        testID="setting-openai-key"
+        label={st('apiKey')}
+        field="key"
+        placeholder={st('apiKeyPlaceholder')}
+        masked
+      />
+      <Field
+        testID="setting-openai-model"
+        label={st('model')}
+        field="model"
+        placeholder="gpt-4.1-mini"
+      />
+      <Field
+        testID="setting-openai-base-url"
+        label={st('baseUrl')}
+        field="baseUrl"
+        placeholder="https://api.openai.com/v1"
+      />
+      <ProviderModelsSection />
+      <If
+        when={keychainError()}
+        else={<Muted testID="openai-key-storage">{st('apiKeyKeychain')}</Muted>}
+      >
+        {(error) => (
+          <Text
+            testID="openai-key-error"
+            role="alert"
+            style={{
+              fontSize: 12,
+              lineHeight: 18,
+              color: colorScheme() === 'dark' ? '#ff6961' : '#d92d20',
+            }}
           >
-            {(error) => (
-              <Text
-                testID="openai-key-error"
-                role="alert"
-                style={{
-                  fontSize: 12,
-                  lineHeight: 18,
-                  color: colorScheme() === 'dark' ? '#ff6961' : '#d92d20',
-                }}
-              >
-                {st('keychainFailed', { error: error() })}
-              </Text>
-            )}
-          </If>
-        </View>
+            {st('keychainFailed', { error: error() })}
+          </Text>
+        )}
       </If>
-      <View style={{ height: 1, marginVertical: 8, backgroundColor: palette().border }} />
-      <CustomServicesSection />
-    </Section>
+    </View>
   );
 }
 
@@ -562,12 +497,31 @@ type Category = (typeof SECTIONS)[number];
 
 /** A category of the settings sidebar: its colored tile, its name, selected while shown; with a
  * search result's setting name under it as `detail`. */
+/** ↑ and ↓, Home and End through the categories, as Electron's `navKey`. */
+const categoryArrows = createFocusGroup(VERTICAL_WRAP);
+
 function CategoryButton(props: { section: Category; detail?: string; onPress?: () => void }) {
   const section = props.section;
   const current = () => !props.detail && settingsSection() === section.id;
+  const index = SECTIONS.indexOf(section);
+  const keyed = !props.detail;
+  let node: ViewRef | undefined;
+  if (keyed) cleanup(() => categoryArrows.release(index, node));
   return (
     <View
       role="tab"
+      focusable
+      ref={(view: ViewRef) => {
+        node = view;
+        if (keyed) categoryArrows.register(index, view);
+      }}
+      {...(keyed
+        ? categoryArrows.focusHandlers(
+            () => index,
+            () => SECTIONS.length,
+            (target) => settingsSection.set(SECTIONS[target].id),
+          )
+        : {})}
       testID={
         props.detail
           ? `settings-result-${section.id}-${props.detail}`
@@ -577,8 +531,13 @@ function CategoryButton(props: { section: Category; detail?: string; onPress?: (
         props.detail ? `${props.detail} · ${st(section.label)}` : st(section.label)
       }
       accessibilityState={{ selected: current() }}
-      onPress={props.onPress ?? (() => settingsSection.set(section.id))}
-      class="flex-row items-center rounded-[10px]"
+      tooltip={props.detail ? `${st(section.label)} › ${props.detail}` : st(section.label)}
+      onPress={() => {
+        node?.focus();
+        if (props.onPress) props.onPress();
+        else settingsSection.set(section.id);
+      }}
+      class="flex-row items-center rounded-[6px]"
       style={{
         minHeight: 32,
         gap: 10,
@@ -589,7 +548,13 @@ function CategoryButton(props: { section: Category; detail?: string; onPress?: (
     >
       <View
         class="items-center justify-center"
-        style={{ width: 22, height: 22, borderRadius: 5, backgroundColor: section.tile }}
+        style={{
+          width: 22,
+          height: 22,
+          borderRadius: 5,
+          backgroundImage: `linear-gradient(180deg, ${section.tile[0]}, ${section.tile[1]})`,
+          boxShadow: '0 1px 2px rgba(0,0,0,0.19)',
+        }}
       >
         <Image src={section.icon} style={{ width: 14, height: 14, tintColor: '#ffffff' }} />
       </View>
@@ -617,16 +582,18 @@ function CategoryButton(props: { section: Category; detail?: string; onPress?: (
 /** What the settings search field holds; cleared when the workspace closes. */
 const settingsQuery = signal('');
 
-/** Electron's sidebar search field (`AppSearchField`) above the categories. */
+/** Electron's sidebar search field (`label.sidebar-search`) above the categories: a 30-point
+ * capsule, 18 points over the first category (15 here plus the column's 3-point gap). */
 function SettingsSearchField() {
   return (
     <View
-      class="flex-row items-center rounded-[8px]"
+      class="flex-row items-center"
       style={{
-        height: 28,
-        marginBottom: 8,
-        paddingHorizontal: 8,
-        gap: 6,
+        height: 30,
+        borderRadius: 15,
+        marginBottom: 15,
+        paddingHorizontal: 10,
+        gap: 7,
         backgroundColor: palette().control,
         borderWidth: 1,
         borderColor: palette().border,
@@ -634,7 +601,7 @@ function SettingsSearchField() {
     >
       <Image
         src={symbols.magnifyingglass}
-        style={{ width: 12, height: 12, tintColor: colors.secondary }}
+        style={{ width: 14, height: 14, tintColor: colors.secondary }}
       />
       <Input
         testID="settings-search"
@@ -700,7 +667,7 @@ function SearchResults() {
  * service · target language, as Electron's sidebar shows it. */
 function summary(): string {
   const prefs = preferences();
-  const language = LANGUAGES.find((entry) => entry.name === prefs.targetLanguage)?.label;
+  const language = languageName(prefs.targetLanguage);
   return `${st(ENGINE_TILES[prefs.engine].name)} · ${st(SERVICE_LABELS[prefs.service])} · ${language}`;
 }
 
@@ -710,12 +677,13 @@ const closing = linkedSignal(() => {
   return false;
 });
 
-/** Closes the settings workspace after its exit (Electron's `settings-motion`, 140 ms), or at
- * once when the user asks for less motion. Use it in place of `settingsOpen.set(false)`. */
+/** Closes the settings: the settings window at once, or the workspace over the window after its
+ * exit (Electron's `settings-motion`, 140 ms), at once when the user asks for less motion. Use it
+ * in place of `settingsOpen.set(false)`. */
 export function closeSettings(): void {
   if (!settingsOpen() || closing()) return;
   settingsQuery.set('');
-  if (reduceMotion()) {
+  if (isAvailable || reduceMotion()) {
     settingsOpen.set(false);
     return;
   }
@@ -725,25 +693,231 @@ export function closeSettings(): void {
   }, slow(PANEL_OUT_MS));
 }
 
-/** ⌘, and the gear: opens the workspace, or closes it after its exit. */
+/** ⌘, and the gear: opens the settings window, or brings it to the front when it is open, as
+ * Electron's `openSettingsWindow`; off the desktops, opens the workspace or closes it. */
 export function toggleSettings(): void {
+  if (isAvailable && settingsOpen()) {
+    Window.get(SETTINGS_WINDOW)?.focus();
+    return;
+  }
   if (settingsOpen() && !closing()) closeSettings();
   else settingsOpen.set(true);
 }
 
 const close = closeSettings;
 
-/** The settings workspace, over the window while `settingsOpen()`: the
- * categories on the left, the chosen one's sections on the right. Escape,
- * the close button, a press outside it and ⌘, close it. It comes in with
- * Electron's `settings-motion` (180 ms from 5 points up at 98.5 %) and goes
- * with it through `closeSettings`. */
+/** The settings window's id. */
+const SETTINGS_WINDOW = 'settings';
+
+/** The categories column of the settings window: 18.78 % of its width, from 132 to 180 points,
+ * as Electron's `.native-settings-window` grid. */
+function windowCategoriesWidth(width: number): number {
+  return Math.max(132, Math.min(180, width * 0.1878));
+}
+
+/** The categories on the left and the chosen one's page on the right. In the settings window
+ * (`windowed`) it fills the window as Electron's `.native-settings-window`: the categories clear
+ * the traffic lights over the window's material, the search is in them, the heading has no close
+ * button (and Providers none at all), and both move the window. Over the window it is Electron's floating workspace. */
+function SettingsWorkspace(props: { windowed: boolean }) {
+  const width = signal(0);
+  const title = () => st(SECTIONS.find((section) => section.id === settingsSection())!.label);
+  /** Electron's settings window shows Providers without a heading, as a list and its details. */
+  const providersInWindow = () => props.windowed && settingsSection() === 'providers';
+  return (
+    <View
+      class="flex-1 flex-row"
+      onLayout={(event) => width.set(event.bounds.size.width)}
+      style={{ overflow: 'hidden' }}
+    >
+      <View
+        testID="settings-categories"
+        role="navigation"
+        accessibilityLabel={st('title')}
+        desktop={{ windowDrag: props.windowed }}
+        style={
+          props.windowed
+            ? {
+                width: windowCategoriesWidth(width()),
+                paddingTop: 60,
+                paddingHorizontal: 12,
+                paddingBottom: 14,
+                gap: 3,
+                backgroundColor: palette().card,
+                borderRightWidth: 1,
+                borderRightColor: palette().border,
+              }
+            : {
+                width: 220,
+                paddingTop: 22,
+                paddingHorizontal: 10,
+                paddingBottom: 12,
+                gap: 3,
+                backgroundColor: palette().sidebar,
+                borderRightWidth: 1,
+                borderRightColor: palette().border,
+              }
+        }
+      >
+        <SettingsSearchField />
+        <If
+          when={normalize(settingsQuery())}
+          else={SECTIONS.map((section) => (
+            <CategoryButton section={section} />
+          ))}
+        >
+          <SearchResults />
+        </If>
+        <View class="flex-1" />
+        <Text
+          testID="settings-summary"
+          role="status"
+          class="truncate"
+          tooltip={summary()}
+          style={{ fontSize: 11, lineHeight: 17, color: colors.secondary, paddingHorizontal: 10 }}
+        >
+          {summary()}
+        </Text>
+      </View>
+      <View class="flex-1" style={{ backgroundColor: palette().card }}>
+        <If when={!providersInWindow()}>
+          <View
+            class="flex-row items-center justify-between"
+            desktop={{ windowDrag: props.windowed }}
+            style={{
+              height: 64,
+              paddingHorizontal: props.windowed ? 28 : 22,
+              borderBottomWidth: 1,
+              borderBottomColor: palette().border,
+            }}
+          >
+            <Text
+              testID="settings-title"
+              role="header"
+              style={{ fontSize: 18, fontWeight: '700', color: colors.text }}
+            >
+              {title()}
+            </Text>
+            <If when={!props.windowed}>
+              <View
+                role="button"
+                testID="settings-close"
+                accessibilityLabel={st('close')}
+                onPress={close}
+                class="items-center justify-center rounded-[6px]"
+                hoverStyle={{ backgroundColor: palette().hover }}
+                style={{ width: 28, height: 28 }}
+              >
+                <Image
+                  src={symbols.xmark}
+                  style={{ width: 13, height: 13, tintColor: colors.secondary }}
+                />
+              </View>
+            </If>
+          </View>
+        </If>
+        <If
+          when={settingsSection() !== 'providers'}
+          else={
+            <ProviderBrowser
+              label={(service) => st(SERVICE_LABELS[service])}
+              openAI={() => (
+                <Each of={[preferences().engine]} key={(engine) => engine}>
+                  {() => <OpenAIFields />}
+                </Each>
+              )}
+            />
+          }
+        >
+          <Scroll
+            testID="settings-content"
+            class="flex-1"
+            contentStyle={
+              props.windowed
+                ? {
+                    paddingTop: 28,
+                    paddingHorizontal: 24,
+                    paddingBottom: 28,
+                    gap: 22,
+                  }
+                : { padding: 28, gap: 18 }
+            }
+          >
+            <If when={settingsSection() === 'general'}>
+              <GeneralPage />
+            </If>
+            <If when={settingsSection() === 'appearance'}>
+              <AppearancePage />
+            </If>
+            <If when={settingsSection() === 'translation'}>
+              <TranslationPage />
+            </If>
+            <If when={settingsSection() === 'shortcuts'}>
+              <ShortcutsPage />
+            </If>
+            <If when={settingsSection() === 'kernel'}>
+              <AdvancedPage />
+            </If>
+            <If when={settingsSection() === 'performance'}>
+              <PerformancePage />
+            </If>
+            <If when={settingsSection() === 'experimental'}>
+              <ExperimentalPage />
+            </If>
+            <If when={settingsSection() === 'about'}>
+              <AboutPage />
+            </If>
+          </Scroll>
+        </If>
+      </View>
+    </View>
+  );
+}
+
+/** The settings as Electron opens them on the desktop (`openSettingsWindow`): a window of their
+ * own, 920 × 780 and at least 680 × 500, centered, owned by the window they opened from, with the
+ * document windows' hidden title bar, inset traffic lights and sidebar material. Escape, the close
+ * button and ⌘, close it; ⌘, brings it to the front while it is open. Mount it in the app root. */
+export function SettingsWindow() {
+  if (!isAvailable) return null;
+  return (
+    <Window
+      id={SETTINGS_WINDOW}
+      title="PDFMathReader Settings"
+      parent={untracked(liveWindow)}
+      defaultSize={{ width: 920, height: 780 }}
+      minSize={{ width: 680, height: 500 }}
+      defaultPosition="center"
+      backdrop="sidebar"
+      titleBar={{ style: 'hidden', height: 64, controlsOffset: { x: 18, y: 24 } }}
+      closeOnEscape
+      open={settingsOpen()}
+      onOpenChange={({ open }) => {
+        if (open) return;
+        settingsQuery.set('');
+        settingsOpen.set(false);
+      }}
+    >
+      {() => (
+        <View testID="settings-panel" class="flex-1" style={{ direction: uiDirection() }}>
+          <SettingsWorkspace windowed />
+        </View>
+      )}
+    </Window>
+  );
+}
+
+/** The settings workspace over the window while `settingsOpen()`, where there are no windows of
+ * their own (off the desktops): the categories on the left, the chosen one's sections on the
+ * right. Escape, the close button, a press outside it and ⌘, close it. It comes in with
+ * Electron's `settings-motion` (180 ms from 5 points up at 98.5 %) and goes with it through
+ * `closeSettings`. */
 export function SettingsPanel() {
+  if (isAvailable) return null;
   const motion = panelMotion(closing);
   const width = () => Math.min(1080, windowSize().width - 36);
   const top = () => toolbarHeight() + 12;
   const height = () => Math.max(240, Math.min(740, windowSize().height - top() - 22));
-  const title = () => st(SECTIONS.find((section) => section.id === settingsSection())!.label);
   return (
     <Dialog
       open
@@ -762,7 +936,7 @@ export function SettingsPanel() {
     >
       <View
         testID="settings-panel"
-        class="flex-1 flex-row"
+        class="flex-1"
         style={{
           overflow: 'hidden',
           borderRadius: 26,
@@ -772,101 +946,7 @@ export function SettingsPanel() {
           ...motion,
         }}
       >
-        <View
-          testID="settings-categories"
-          role="navigation"
-          accessibilityLabel={st('title')}
-          style={{
-            width: 220,
-            paddingTop: 22,
-            paddingHorizontal: 10,
-            paddingBottom: 12,
-            gap: 3,
-            backgroundColor: palette().sidebar,
-            borderRightWidth: 1,
-            borderRightColor: palette().border,
-          }}
-        >
-          <SettingsSearchField />
-          <If
-            when={normalize(settingsQuery())}
-            else={SECTIONS.map((section) => (
-              <CategoryButton section={section} />
-            ))}
-          >
-            <SearchResults />
-          </If>
-          <View class="flex-1" />
-          <Text
-            testID="settings-summary"
-            role="status"
-            style={{ fontSize: 11, lineHeight: 17, color: colors.secondary, paddingHorizontal: 10 }}
-          >
-            {summary()}
-          </Text>
-        </View>
-        <View class="flex-1">
-          <View
-            class="flex-row items-center justify-between"
-            style={{
-              height: 64,
-              paddingHorizontal: 22,
-              borderBottomWidth: 1,
-              borderBottomColor: palette().border,
-            }}
-          >
-            <Text
-              testID="settings-title"
-              role="header"
-              style={{ fontSize: 18, fontWeight: '700', color: colors.text }}
-            >
-              {title()}
-            </Text>
-            <View
-              role="button"
-              testID="settings-close"
-              accessibilityLabel={st('close')}
-              onPress={close}
-              class="items-center justify-center rounded-[6px]"
-              hoverStyle={{ backgroundColor: palette().hover }}
-              style={{ width: 28, height: 28 }}
-            >
-              <Image
-                src={symbols.xmark}
-                style={{ width: 13, height: 13, tintColor: colors.secondary }}
-              />
-            </View>
-          </View>
-          <Scroll testID="settings-content" class="flex-1" contentStyle={{ padding: 28, gap: 18 }}>
-            <If when={settingsSection() === 'general'}>
-              <GeneralPage />
-            </If>
-            <If when={settingsSection() === 'appearance'}>
-              <AppearancePage />
-            </If>
-            <If when={settingsSection() === 'translation'}>
-              <TranslationPage />
-            </If>
-            <If when={settingsSection() === 'providers'}>
-              <ProvidersPage />
-            </If>
-            <If when={settingsSection() === 'shortcuts'}>
-              <ShortcutsPage />
-            </If>
-            <If when={settingsSection() === 'kernel'}>
-              <AdvancedPage />
-            </If>
-            <If when={settingsSection() === 'performance'}>
-              <PerformancePage />
-            </If>
-            <If when={settingsSection() === 'experimental'}>
-              <ExperimentalPage />
-            </If>
-            <If when={settingsSection() === 'about'}>
-              <AboutPage />
-            </If>
-          </Scroll>
-        </View>
+        <SettingsWorkspace windowed={false} />
       </View>
     </Dialog>
   );

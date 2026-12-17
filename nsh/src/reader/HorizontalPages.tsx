@@ -5,13 +5,13 @@ import {
   createAnimatedValue,
   List,
   type ListRef,
-  reduceMotion,
   Scroll,
   type ScrollRef,
   signal,
   untracked,
   View,
 } from 'nsh';
+import { reducedMotion as reduceMotion } from '../shell/motion';
 import type { PdfInfo } from 'pdf-native';
 import { setReaderPageFrames } from '../gallery/flight';
 import { ReaderKeys } from '../navigation/commands';
@@ -36,18 +36,24 @@ import {
   releaseViewReader,
   scrollTick,
   setEdgeScroller,
+  setPageWheelScroller,
+  releasePageWheelScroller,
   setLayoutChanger,
   setPageNavigator,
   setViewReader,
   showPage,
   toolbarHeight,
+  noteZoom,
 } from '../session';
 import { preferences } from '../settings/preferences';
 import { pageFrame, pageGutter, pageTopInset } from '../aids/display';
 import { fills } from '../shell/theme';
+import { TitlebarWash } from '../shell/TitlebarWash';
 import { croppedSize } from './crop-geometry';
 import { createToolsVisibility, FloatingTools } from './FloatingTools';
 import { PageView } from './PageView';
+import { createControlWheel } from './control-wheel';
+import { noteParagraphPointer, paragraphRowWheel } from '../translation/paragraphWheel';
 
 const clamp = (value: number, low: number, high: number) =>
   Math.max(low, Math.min(Math.max(low, high), value));
@@ -270,6 +276,7 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
     const yPt = (pinchPoint.y - pageTop) / before + crop.top * page.height;
     batch(() => {
       zoom.set(next);
+      noteZoom(next);
       settle();
     });
     const shownWidth = untracked(viewport).width;
@@ -293,7 +300,24 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
     pinchTimer = setTimeout(commitPinch, PINCH_IDLE_MS);
   };
   pinchHandler = pinch;
+  const controlWheel = createControlWheel(() => pinch);
   setEdgeScroller(null);
+  /** What a wheel over an overflowing translation leaves scrolls the pages as the native wheel
+   * would: down through the outer scroll view while the pages are taller than the area, across
+   * through the page list. */
+  const wheelPages = (deltaY: number, deltaX: number) => {
+    if (deltaY && untracked(tall))
+      moveDown(
+        clamp(
+          untracked(scrollY) + deltaY,
+          0,
+          untracked(contentHeight) - untracked(viewport).height,
+        ),
+      );
+    if (deltaX) list?.scrollToOffset({ offset: Math.max(0, scrollX + deltaX), animated: false });
+  };
+  setPageWheelScroller(wheelPages);
+  cleanup(() => releasePageWheelScroller(wheelPages));
   setReaderPageFrames(null);
   cleanup(() => {
     if (pinchHandler === pinch) pinchHandler = null;
@@ -316,15 +340,27 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
     <View
       testID="page-area"
       onPinch={pinch}
-      onMouseMove={(event) => notePointer(event.pagePosition.y)}
+      onMouseMove={(event) => {
+        notePointer(event.pagePosition.y);
+        controlWheel.noteModifiers(event);
+        noteParagraphPointer(event);
+      }}
       class="flex-1"
       style={{ backgroundColor: fills.pageArea }}
       onLayout={(event) => {
-        viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height });
-        pageAreaWidth.set(event.bounds.size.width);
-        pageAreaHeight.set(event.bounds.size.height);
+        const apply = () => {
+          viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height });
+          pageAreaWidth.set(event.bounds.size.width);
+          pageAreaHeight.set(event.bounds.size.height);
+        };
+        const resizesFit = !restoring && untracked(zoom) === null && untracked(activeTab) === tab;
+        const before = resizesFit ? untracked(pageScale) : null;
+        const view = resizesFit ? readView() : null;
+        batch(apply);
+        if (view && Math.abs(untracked(pageScale) - (before ?? 0)) > 0.00001) placeView(view);
       }}
     >
+      <TitlebarWash surface="page" />
       <If when={viewport().width > 0}>
         <Scroll
           testID="pages-down"
@@ -382,6 +418,7 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
                   style={{
                     paddingTop: top() + (band() - (sizes()[index()]?.height ?? 0)) / 2,
                   }}
+                  onWheel={controlWheel.rowWheel() ?? paragraphRowWheel()}
                 >
                   <PageView
                     page={() => ({

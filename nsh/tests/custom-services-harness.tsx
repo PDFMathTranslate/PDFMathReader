@@ -1,7 +1,10 @@
 import { mount, Scroll, Text, View } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { startBackend } from '../src/backend';
-import { CustomServicesSection } from '../src/settings/sections/CustomServicesSection';
+import {
+  addCustomService,
+  CustomServiceCard,
+} from '../src/settings/sections/CustomServicesSection';
 import { customServiceKeys, preferences, translationProfile } from '../src/settings/preferences';
 
 void startBackend();
@@ -16,7 +19,12 @@ mount(() => (
           {`services:${JSON.stringify(preferences().customServices.map((entry) => [entry.name, entry.model]))} keys:${Object.values(customServiceKeys()).filter(Boolean).length} use:${preferences().service}/${preferences().customService ? 'custom' : ''} selection:${translationProfile().translationService.id.replace(/^custom-\w+$/, 'custom')}`}
         </Text>
         <View>
-          <CustomServicesSection />
+          <View testID="custom-service-add" role="button" onPress={addCustomService}>
+            <Text>Add</Text>
+          </View>
+          <Each of={preferences().customServices} key={(entry) => entry.id}>
+            {(entry, index) => <CustomServiceCard entry={entry} index={index} />}
+          </Each>
         </View>
       </Scroll>
     )}

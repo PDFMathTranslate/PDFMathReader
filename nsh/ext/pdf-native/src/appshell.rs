@@ -49,6 +49,18 @@ impl AppShell {
     pub fn system_accent_color() -> Option<String> {
         accent_color()
     }
+
+    /// Electron's Share item (`ShareMenu`): the system's sharing picker for
+    /// `text`, shown at `x`, `y` (points from the key window's top left).
+    pub fn share_text(text: String, x: f64, y: f64) {
+        share(text, x, y);
+    }
+
+    /// Electron's Look Up Selection: the system's definition popover for
+    /// `text`, at `x`, `y` (points from the key window's top left).
+    pub fn look_up(text: String, x: f64, y: f64) {
+        look_up_text(text, x, y);
+    }
 }
 
 /// Electron's icons (`electron/app-icons/<id>.png`, 512 px with the macOS
@@ -172,11 +184,86 @@ pub fn hex_color(red: f64, green: f64, blue: f64) -> String {
 
 #[cfg(target_os = "macos")]
 mod platform {
-    use objc2::{AnyThread, MainThreadMarker};
+    use objc2::rc::{Allocated, Retained};
+    use objc2::runtime::{AnyClass, AnyObject};
+    use objc2::{AnyThread, MainThreadMarker, msg_send};
     use objc2_app_kit::{
         NSApplication, NSColor, NSColorSpace, NSImage, NSWorkspace, NSWorkspaceIconCreationOptions,
     };
-    use objc2_foundation::{NSData, NSString};
+    use objc2_foundation::{NSArray, NSData, NSPoint, NSRect, NSSize, NSString};
+    use std::cell::RefCell;
+
+    thread_local! {
+        /// The sharing picker on screen, kept until the next one replaces it.
+        static PICKER: RefCell<Option<Retained<AnyObject>>> = const { RefCell::new(None) };
+    }
+
+    /// The key window's content view and `x`, `y` (points from its top
+    /// left) in that view's coordinates.
+    fn content_point(
+        mtm: MainThreadMarker,
+        x: f64,
+        y: f64,
+    ) -> Option<(Retained<AnyObject>, NSPoint)> {
+        let app = NSApplication::sharedApplication(mtm);
+        let window: Option<Retained<AnyObject>> = unsafe { msg_send![&*app, keyWindow] };
+        let window = window?;
+        let view: Option<Retained<AnyObject>> = unsafe { msg_send![&*window, contentView] };
+        let view = view?;
+        let bounds: NSRect = unsafe { msg_send![&*view, bounds] };
+        let flipped: bool = unsafe { msg_send![&*view, isFlipped] };
+        let y = if flipped { y } else { bounds.size.height - y };
+        Some((view, NSPoint::new(x, y)))
+    }
+
+    pub fn share(text: String, x: f64, y: f64) {
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            // SAFETY: the main queue runs on the main thread.
+            let mtm = unsafe { MainThreadMarker::new_unchecked() };
+            let Some((view, point)) = content_point(mtm, x, y) else {
+                return;
+            };
+            let Some(class) = AnyClass::get(c"NSSharingServicePicker") else {
+                return;
+            };
+            let items = NSArray::from_retained_slice(&[NSString::from_str(&text)]);
+            let picker: Option<Retained<AnyObject>> = unsafe {
+                let allocated: Allocated<AnyObject> = msg_send![class, alloc];
+                msg_send![allocated, initWithItems: &*items]
+            };
+            let Some(picker) = picker else {
+                return;
+            };
+            let rect = NSRect::new(point, NSSize::new(1.0, 1.0));
+            unsafe {
+                let _: () = msg_send![&*picker, showRelativeToRect: rect, ofView: &*view, preferredEdge: 1usize];
+            }
+            PICKER.with(|kept| *kept.borrow_mut() = Some(picker));
+        });
+    }
+
+    pub fn look_up_text(text: String, x: f64, y: f64) {
+        dispatch2::DispatchQueue::main().exec_async(move || {
+            // SAFETY: the main queue runs on the main thread.
+            let mtm = unsafe { MainThreadMarker::new_unchecked() };
+            let Some((view, point)) = content_point(mtm, x, y) else {
+                return;
+            };
+            let Some(class) = AnyClass::get(c"NSAttributedString") else {
+                return;
+            };
+            let string = NSString::from_str(&text);
+            let attributed: Option<Retained<AnyObject>> = unsafe {
+                let allocated: Allocated<AnyObject> = msg_send![class, alloc];
+                msg_send![allocated, initWithString: &*string]
+            };
+            if let Some(attributed) = attributed {
+                unsafe {
+                    let _: () = msg_send![&*view, showDefinitionForAttributedString: &*attributed, atPoint: point];
+                }
+            }
+        });
+    }
 
     fn image(data: &[u8]) -> Option<objc2::rc::Retained<NSImage>> {
         NSImage::initWithData(NSImage::alloc(), &NSData::with_bytes(data))
@@ -242,6 +329,8 @@ mod platform {
 #[cfg(not(target_os = "macos"))]
 mod platform {
     pub fn set_dock_icon(_data: &'static [u8]) {}
+    pub fn share(_text: String, _x: f64, _y: f64) {}
+    pub fn look_up_text(_text: String, _x: f64, _y: f64) {}
     pub fn persist_icon(_data: &[u8]) -> Result<bool, String> {
         Ok(false)
     }
@@ -250,7 +339,7 @@ mod platform {
     }
 }
 
-pub use platform::{accent_color, persist_icon, set_dock_icon};
+pub use platform::{accent_color, look_up_text, persist_icon, set_dock_icon, share};
 
 #[cfg(test)]
 mod tests {

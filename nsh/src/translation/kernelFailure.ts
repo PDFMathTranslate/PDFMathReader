@@ -1,7 +1,7 @@
 import { computed, signal, untracked } from 'nsh';
 import type { EngineId } from '../backend';
 import { preferences, setPreference } from '../settings/preferences';
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 import { activeEngine, engineSelectable, refreshEngines } from './engines';
 
 const words = {
@@ -21,9 +21,12 @@ const words = {
   },
 };
 
+/** `words` in the interface language. */
+const wordsNow = localize('translation/kernelFailure', words.zh, words.en);
+
 /** The kernel failure popover's and kernel shortcut's words. */
 export function kernelFailureText(key: keyof (typeof words)['en']): string {
-  return words[uiLanguage()][key];
+  return wordsNow()[key];
 }
 
 /** A Python kernel's last failure: Electron's `kernelFailure`. */

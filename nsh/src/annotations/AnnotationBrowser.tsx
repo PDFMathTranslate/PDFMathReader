@@ -1,5 +1,17 @@
-import { Clipboard, computed, Image, List, signal, Text, View } from 'nsh';
-import { Input } from 'nsh/base';
+import {
+  cleanup,
+  Clipboard,
+  computed,
+  Image,
+  List,
+  signal,
+  Text,
+  untracked,
+  View,
+  type ViewRef,
+} from 'nsh';
+import { createFocusGroup } from '../shell/focus-group';
+import { DatePicker, Input } from 'nsh/base';
 import { Menu } from 'nsh/desktop';
 import type { OutlineItem, PdfInfo } from 'pdf-native';
 import { goToPage, notice } from '../session';
@@ -11,6 +23,7 @@ import {
   type BrowserFilter,
   type BrowserGroup,
   EMPTY_FILTER,
+  filterCount,
   oneLine,
 } from './browser';
 import { type Annotation, annotations, HIGHLIGHT_COLORS, removeAnnotation } from './state';
@@ -104,8 +117,8 @@ function openFilterMenu(outline: readonly OutlineItem[], at: { x: number; y: num
       { type: 'separator' },
       {
         label: words.reset,
-        disabled: !current.kind && !current.color && !current.chapter,
-        onSelect: () => set({ kind: '', color: '', chapter: '' }),
+        disabled: filterCount(current) === 0,
+        onSelect: () => set({ kind: '', color: '', chapter: '', from: '', to: '' }),
       },
     ],
     at,
@@ -158,13 +171,80 @@ function ToolButton(props: {
 }
 
 type Row =
-  { type: 'header'; key: string; title: string } | { type: 'item'; key: string; item: Annotation };
+  | { type: 'header'; key: string; title: string; count: number; swatch?: string }
+  | { type: 'item'; key: string; item: Annotation };
 
-function ItemRow(props: { item: Annotation }) {
+/** Electron's From and To as one range picker beside Filter and Group: the annotations made in
+ * the days picked; the clear button lifts the bound. */
+function DateRangeButton() {
+  const words = () => strings().browser;
+  const value = (): [string, string] | null =>
+    filter().from || filter().to ? [filter().from, filter().to] : null;
+  return (
+    <DatePicker
+      range
+      cleanable
+      value={value() as never}
+      onChange={({ value: picked }) => {
+        const [from, to] = Array.isArray(picked) ? picked : ['', ''];
+        filter.update((current) => ({ ...current, from: from ?? '', to: to ?? '' }));
+      }}
+      accessibilityLabel={`${words().from} – ${words().to}`}
+      clearButton={<Text style={{ fontSize: 11, color: colors.secondary }}>×</Text>}
+      clearButtonAccessibilityLabel={words().reset}
+      offset={4}
+      popupStyle={{
+        padding: 10,
+        borderRadius: 12,
+        backgroundColor: chrome.raised,
+        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+      }}
+      itemClass="h-7 min-w-7 items-center justify-center rounded-md selected:bg-accent"
+      headerClass="flex-row items-center justify-between"
+      rowClass="flex-row justify-between"
+      class="flex-row items-center"
+      trigger={
+        <View
+          testID="annotation-browser-dates"
+          class="items-center justify-center rounded-[7px] px-2"
+          hoverStyle={{ backgroundColor: chrome.pressed }}
+          style={{
+            height: 24,
+            backgroundColor: value() ? fills.selectedThumbnail : 'transparent',
+          }}
+        >
+          <Text style={{ fontSize: 11, color: value() ? colors.text : colors.secondary }}>
+            {value()
+              ? `${filter().from || '…'} – ${filter().to || '…'}`
+              : `${words().from} – ${words().to}`}
+          </Text>
+        </View>
+      }
+    />
+  );
+}
+
+/** ↑ and ↓ between the focused annotation and its neighbours, as Electron's `sidebarKeyboard`. */
+const itemArrows = createFocusGroup();
+
+/** Goes to where annotation `item` is. */
+const openItem = (item: Annotation) => goToPage(item.page, item.rects[0]?.y);
+
+function ItemRow(props: {
+  item: Annotation;
+  index: () => number;
+  count: () => number;
+  itemAt: (index: number) => Annotation;
+}) {
   const words = strings();
   const text = () => oneLine(props.item.text);
   const comment = () => oneLine(props.item.comment);
-  const open = () => goToPage(props.item.page, props.item.rects[0]?.y);
+  let node: ViewRef | undefined;
+  cleanup(() => itemArrows.release(untracked(props.index), node));
+  const open = () => {
+    node?.focus();
+    openItem(props.item);
+  };
   const menu = (at: { x: number; y: number }) =>
     popupGlassMenu(
       [
@@ -188,6 +268,14 @@ function ItemRow(props: { item: Annotation }) {
     <View
       role="button"
       testID={`annotation-browser-item-${props.item.id}`}
+      focusable
+      ref={(view: ViewRef) => {
+        node = view;
+        itemArrows.register(untracked(props.index), view);
+      }}
+      {...itemArrows.focusHandlers(props.index, props.count, (target) =>
+        openItem(props.itemAt(target)),
+      )}
       accessibilityLabel={`${text() || comment()} · ${words.browser.page.replace('{page}', String(props.item.page + 1))}`}
       onPress={open}
       onContextMenu={(event) => menu(event.pagePosition)}
@@ -223,12 +311,16 @@ function ItemRow(props: { item: Annotation }) {
             {comment()}
           </Text>
         </If>
-        <View class="flex-row justify-between">
-          <Text style={{ fontSize: 10, color: colors.tertiary }}>{formatDate(props.item)}</Text>
-          <Text style={{ fontSize: 10, color: colors.tertiary }}>
-            {words.browser.page.replace('{page}', String(props.item.page + 1))}
-          </Text>
-        </View>
+        <Text
+          testID={`annotation-browser-meta-${props.item.id}`}
+          style={{ fontSize: 10, color: colors.tertiary }}
+        >
+          {[
+            props.item.origin === 'translation' ? words.browser.translation : words.browser.source,
+            words.browser.pageMeta.replace('{page}', String(props.item.page + 1)),
+            formatDate(props.item),
+          ].join(' · ')}
+        </Text>
       </View>
     </View>
   );
@@ -250,24 +342,46 @@ export function AnnotationBrowser(props: {
   const rows = computed<Row[]>(() =>
     annotationSections(items(), props.outline(), filter()).flatMap((section) => {
       const title = sectionTitle(section.key, section.label);
+      const swatch =
+        section.key.startsWith('color:') && section.key !== 'color:unknown'
+          ? section.label
+          : undefined;
       return [
-        ...(title ? [{ type: 'header' as const, key: `h:${section.key}`, title }] : []),
+        ...(title
+          ? [
+              {
+                type: 'header' as const,
+                key: `h:${section.key}`,
+                title,
+                count: section.items.length,
+                swatch,
+              },
+            ]
+          : []),
         ...section.items.map((item) => ({ type: 'item' as const, key: item.id, item })),
       ];
     }),
   );
-  const filtered = () => !!(filter().kind || filter().color || filter().chapter);
+  /** The annotations as the list shows them, headers left out. */
+  const itemRows = computed(() => rows().flatMap((row) => (row.type === 'item' ? [row.item] : [])));
+  const filtered = () => filterCount(filter()) > 0;
   const words = () => strings().browser;
   return (
     <View testID="annotation-browser" class="flex-1">
-      <View style={{ paddingHorizontal: 12, paddingTop: 12, gap: 6 }}>
+      <View style={{ paddingHorizontal: 10, paddingTop: 10, paddingBottom: 4, gap: 7 }}>
         <View
-          class="flex-row items-center rounded-[8px]"
-          style={{ height: 28, paddingHorizontal: 8, gap: 6, backgroundColor: chrome.pressed }}
+          class="flex-row items-center"
+          style={{
+            height: 28,
+            paddingHorizontal: 7,
+            gap: 6,
+            borderRadius: 14,
+            backgroundColor: chrome.pressed,
+          }}
         >
           <Image
             src={symbols.magnifyingglass}
-            style={{ width: 12, height: 12, tintColor: colors.secondary }}
+            style={{ width: 14, height: 14, tintColor: colors.secondary }}
           />
           <Input
             testID="annotation-browser-search"
@@ -279,10 +393,10 @@ export function AnnotationBrowser(props: {
             style={{ fontSize: 12, color: colors.text, backgroundColor: 'transparent' }}
           />
         </View>
-        <View class="flex-row justify-end" style={{ gap: 4 }}>
+        <View class="flex-row justify-end" style={{ gap: 6 }}>
           <ToolButton
             testID="annotation-browser-filter"
-            label={words().filter}
+            label={filtered() ? `${words().filter} · ${filterCount(filter())}` : words().filter}
             active={filtered()}
             onPress={(at) => openFilterMenu(props.outline(), at)}
           />
@@ -292,6 +406,7 @@ export function AnnotationBrowser(props: {
             active={filter().group !== 'none'}
             onPress={(at) => openGroupMenu(props.outline().length > 0, at)}
           />
+          <DateRangeButton />
         </View>
       </View>
       <If
@@ -299,7 +414,13 @@ export function AnnotationBrowser(props: {
         else={
           <Text
             testID="annotation-browser-empty"
-            style={{ padding: 20, fontSize: 12, color: colors.secondary, textAlign: 'center' }}
+            style={{
+              paddingVertical: 20,
+              paddingHorizontal: 8,
+              fontSize: 12,
+              color: colors.secondary,
+              textAlign: 'center',
+            }}
           >
             {words().empty}
           </Text>
@@ -316,21 +437,41 @@ export function AnnotationBrowser(props: {
           {(row) => (
             <If
               when={row().type === 'header'}
-              else={<ItemRow item={(row() as Extract<Row, { type: 'item' }>).item} />}
+              else={
+                <ItemRow
+                  item={(row() as Extract<Row, { type: 'item' }>).item}
+                  index={() => itemRows().indexOf((row() as Extract<Row, { type: 'item' }>).item)}
+                  count={() => itemRows().length}
+                  itemAt={(index) => itemRows()[index]}
+                />
+              }
             >
-              <Text
+              <View
                 role="header"
-                style={{
-                  paddingHorizontal: 8,
-                  paddingTop: 10,
-                  paddingBottom: 4,
-                  fontSize: 11,
-                  fontWeight: '600',
-                  color: colors.secondary,
-                }}
+                accessibilityLabel={(row() as Extract<Row, { type: 'header' }>).title}
+                class="flex-row items-center"
+                style={{ paddingHorizontal: 8, paddingTop: 10, paddingBottom: 4, gap: 6 }}
               >
-                {(row() as Extract<Row, { type: 'header' }>).title}
-              </Text>
+                <If when={(row() as Extract<Row, { type: 'header' }>).swatch}>
+                  <View
+                    style={{
+                      width: 8,
+                      height: 8,
+                      borderRadius: 4,
+                      backgroundColor: (row() as Extract<Row, { type: 'header' }>).swatch,
+                    }}
+                  />
+                </If>
+                <Text
+                  class="flex-1"
+                  style={{ fontSize: 11, fontWeight: '600', color: colors.secondary }}
+                >
+                  {(row() as Extract<Row, { type: 'header' }>).title}
+                </Text>
+                <Text style={{ fontSize: 11, color: colors.tertiary }}>
+                  {String((row() as Extract<Row, { type: 'header' }>).count)}
+                </Text>
+              </View>
             </If>
           )}
         </List>

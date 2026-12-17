@@ -1,4 +1,5 @@
 import { applicationPath } from '../runtime/node/application-paths.mjs';
+import { registerChatGPTAccountRoutes } from './http/chatgpt-account-routes.mjs';
 import express from 'express';
 import { randomBytes } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -67,6 +68,8 @@ export async function startServer({
   pythonResourcesPath,
   providerFetch = globalThis.fetch,
   chatGPTSubscription,
+  // The NSH app's account actions (`nsh/backend/chatgpt-account.mjs`); Electron uses IPC.
+  chatGPTAccount,
   localTranslationImpl,
   enginesRoot = join(cacheDir, '..', 'engines'),
   runtimeHomeRoot = enginesRoot,
@@ -230,6 +233,7 @@ export async function startServer({
   registerAccessMiddleware(app, { token, origin: () => origin, development });
   registerPerformanceMiddleware(app, performanceTracker);
   registerProviderModelRoutes(app, { providerFetch, getApiKey });
+  if (chatGPTAccount) registerChatGPTAccountRoutes(app, chatGPTAccount);
 
   registerFormulaOcrRoutes(app, { service: formulaOcr });
   registerProviderPortRoute(app, isProviderPortOpen);

@@ -1,4 +1,5 @@
-import { computed, Text, View } from 'nsh';
+import { computed, createMotion, effect, Text, untracked, View } from 'nsh';
+import { reducedMotion as reduceMotion } from '../shell/motion';
 import { chrome, colors } from '../shell/theme';
 import { glassStyle } from '../ui-glass';
 import type { PageGeometry } from '../reader/types';
@@ -21,11 +22,39 @@ export function PageStatus(props: {
   const failed = () => queued()?.status === 'failed';
   const failedDetail = () => props.state()?.error ?? null;
   const skipped = () => props.state()?.skipped;
-  const fraction = () =>
-    queued()?.status === 'queued' ? 0.12 : Math.max(0.04, queued()?.fraction ?? 0);
+  const indeterminate = () => queued()?.status === 'translating' && !!queued()?.indeterminate;
+  /** The fill: 12% while queued, else the share done; an indeterminate one is 35%, sliding. */
+  const fraction = () => (queued()?.status === 'queued' ? 0.12 : (queued()?.fraction ?? 0));
+  const fill = () => (queued()?.cacheReading ? colors.secondary : colors.accent);
+  /** Electron's `page-translation-progress` keyframes: the 35% fill slides from just off the
+   * left edge to past the right one (-100% to 386% of itself) every 1.6 s; with reduced motion
+   * it rests at 90%. */
+  const slide = createMotion();
+  effect(() => {
+    const sliding = pending() && indeterminate();
+    const bar = 0.35 * width();
+    const still = reduceMotion();
+    untracked(() => {
+      slide.reset();
+      if (!sliding) return;
+      if (still)
+        void slide.play({ duration: 1, keyframes: { translateX: [0.9 * bar, 0.9 * bar] } });
+      else
+        void slide.play({
+          duration: 1600,
+          easing: 'easeInOut',
+          iterations: 'infinite',
+          keyframes: { translateX: [-bar, 3.86 * bar] },
+        });
+    });
+  });
   return (
     <>
       <If when={pending()}>
+        <View
+          testID={`page-progress-${queued()?.cacheReading ? 'cache' : 'live'}-${props.page().index + 1}`}
+          style={{ pointerEvents: 'none', position: 'absolute', width: 1, height: 1 }}
+        />
         <View
           testID={`page-progress-${props.page().index + 1}`}
           role="progressbar"
@@ -43,17 +72,31 @@ export function PageStatus(props: {
             width: width(),
             height: 4,
             overflow: 'hidden',
-            backgroundColor: chrome.pressed,
+            backgroundColor: '#e5e5ea',
           }}
         >
-          <View
-            style={{
-              height: 4,
-              backgroundColor: colors.accent,
-              width: fraction() * width(),
-              opacity: queued()?.status === 'queued' ? 0.55 : 1,
-            }}
-          />
+          <If
+            when={indeterminate()}
+            else={
+              <View
+                style={{
+                  height: 4,
+                  width: width(),
+                  backgroundColor: fill(),
+                  opacity: queued()?.status === 'queued' ? 0.55 : 1,
+                  transformOrigin: 'left',
+                  transform: [{ scaleX: fraction() }],
+                  transitionProperty: 'transform',
+                  transitionDuration: reduceMotion() ? '0ms' : '200ms',
+                  transitionTimingFunction: 'ease',
+                }}
+              />
+            }
+          >
+            <View
+              style={{ height: 4, width: 0.35 * width(), backgroundColor: fill(), ...slide.style }}
+            />
+          </If>
         </View>
       </If>
       <If when={failed() || skipped()}>
@@ -93,8 +136,15 @@ export function PageStatus(props: {
               role="button"
               accessibilityLabel={tr('retry')}
               onPress={() => retryPage(props.page())}
-              style={{ borderRadius: 6, paddingHorizontal: 9, paddingVertical: 4 }}
-              hoverStyle={{ backgroundColor: chrome.hover }}
+              class="items-center justify-center"
+              style={{
+                minHeight: 28,
+                borderRadius: 6,
+                paddingHorizontal: 9,
+                paddingVertical: 4,
+                backgroundColor: 'rgba(0,122,255,0.12)',
+              }}
+              hoverStyle={{ backgroundColor: 'rgba(0,122,255,0.20)' }}
             >
               <Text style={{ fontSize: 12, fontWeight: '600', color: colors.accent }}>
                 {tr('retry')}

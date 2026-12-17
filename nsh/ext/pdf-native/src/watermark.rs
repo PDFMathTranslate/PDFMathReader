@@ -85,10 +85,10 @@ pub struct PageScan {
     pub layer_ops: Vec<OpRef>,
 }
 
-type Matrix = [f64; 6];
-const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+pub(crate) type Matrix = [f64; 6];
+pub(crate) const IDENTITY: Matrix = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
 
-fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
+pub(crate) fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     [
         a[0] * b[0] + a[2] * b[1],
         a[1] * b[0] + a[3] * b[1],
@@ -99,7 +99,7 @@ fn multiply(a: &Matrix, b: &Matrix) -> Matrix {
     ]
 }
 
-fn apply(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
+pub(crate) fn apply(m: &Matrix, x: f64, y: f64) -> (f64, f64) {
     (m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5])
 }
 
@@ -118,7 +118,7 @@ pub fn is_diagonal(angle: f64) -> bool {
     (rules::DIAGONAL_FROM..=rules::DIAGONAL_TO).contains(&turn)
 }
 
-fn number(object: &Object) -> Option<f64> {
+pub(crate) fn number(object: &Object) -> Option<f64> {
     match object {
         Object::Integer(value) => Some(*value as f64),
         Object::Real(value) => Some(*value),
@@ -130,7 +130,7 @@ fn numbers(operands: &[Object]) -> Option<Vec<f64>> {
     operands.iter().map(number).collect()
 }
 
-fn matrix(operands: &[Object]) -> Option<Matrix> {
+pub(crate) fn matrix(operands: &[Object]) -> Option<Matrix> {
     let values = numbers(operands)?;
     (values.len() >= 6 && values.iter().all(|v| v.is_finite())).then(|| {
         [
@@ -171,11 +171,11 @@ fn weighted_median(entries: &mut [(f64, f64)]) -> f64 {
     0.0
 }
 
-fn resolve<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Object> {
+pub(crate) fn resolve<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Object> {
     doc.dereference(object).ok().map(|(_, object)| object)
 }
 
-fn dict<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
+pub(crate) fn dict<'a>(doc: &'a Document, object: &'a Object) -> Option<&'a Dictionary> {
     match resolve(doc, object)? {
         Object::Dictionary(dict) => Some(dict),
         Object::Stream(stream) => Some(&stream.dict),
@@ -187,7 +187,7 @@ fn entry<'a>(doc: &'a Document, dict: &'a Dictionary, key: &[u8]) -> Option<&'a 
     resolve(doc, dict.get(key).ok()?)
 }
 
-fn resource<'a>(
+pub(crate) fn resource<'a>(
     doc: &'a Document,
     resources: &'a Dictionary,
     category: &[u8],
@@ -586,7 +586,7 @@ impl<'a> Walker<'a> {
 }
 
 /// The page's crop box (its media box without one), as pdf.js's `page.view`.
-fn page_view(doc: &Document, page: ObjectId) -> [f64; 4] {
+pub(crate) fn page_view(doc: &Document, page: ObjectId) -> [f64; 4] {
     let mut node = doc.get_dictionary(page).ok();
     let mut depth = 0;
     while let Some(current) = node {
@@ -609,7 +609,7 @@ fn page_view(doc: &Document, page: ObjectId) -> [f64; 4] {
     [0.0, 0.0, 612.0, 792.0]
 }
 
-fn page_resources(doc: &Document, page: ObjectId) -> Dictionary {
+pub(crate) fn page_resources(doc: &Document, page: ObjectId) -> Dictionary {
     let (direct, ids) = doc.get_page_resources(page).unwrap_or((None, Vec::new()));
     if let Some(direct) = direct {
         return direct.clone();

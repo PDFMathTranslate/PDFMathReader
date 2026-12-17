@@ -50,19 +50,21 @@ export function settingsIndex(): SettingsSearchEntry[] {
         'emphasizeInformation',
         'bionicReading',
         'tfidf',
-        'ultraFastSerif',
-        'ultraFastFont',
         'windowMode',
         'reducePadding',
-        'showParagraphBoundaries',
+        'epub',
       ] as const
     ).map((key) => ({ section: 'general' as const, label: at(key) })),
+    ...(['ultraFastSerif', 'ultraFastFont'] as const).map((key) => ({
+      section: 'kernel' as const,
+      label: at(key),
+    })),
     ...(['appIcon', 'accentColor', 'color', 'documentFonts', 'cjkDocumentFonts'] as const).map(
       (key) => ({ section: 'appearance' as const, label: at(key) }),
     ),
-    ...own('appearance', ['appearance', 'interface', 'interfaceLanguage']),
+    ...own('appearance', ['style', 'appearance', 'interface', 'interfaceLanguage', 'liquidGlass']),
     { section: 'appearance', label: kernelFailureText('shortcut') },
-    ...own('general', ['autoAlignDocumentWidth']),
+    ...own('general', ['autoAlignDocumentWidth', 'coverOriginalText']),
     ...own('translation', [
       'languageSection',
       'sourceLanguage',
@@ -79,10 +81,10 @@ export function settingsIndex(): SettingsSearchEntry[] {
     ...shortcutGroups().flatMap((group) =>
       group.entries.map((entry) => ({ section: 'shortcuts' as const, label: entry.label })),
     ),
-    ...own('kernel', ['kernelGuide', 'kernelUv', 'fast', 'precise', 'modeSettings']),
+    ...own('kernel', ['modeSettings', 'developerOptions']),
     ...own('performance', [
       'effects',
-      'liquidGlass',
+      'reduceMotion',
       'reduceTransparency',
       'resources',
       'reduceResourceUsage',
@@ -100,7 +102,6 @@ export function settingsIndex(): SettingsSearchEntry[] {
         'watermark',
         'remoteKernel',
         'companionDiscovery',
-        'epub',
       ] as const
     ).map((key) => ({
       section: 'experimental' as const,

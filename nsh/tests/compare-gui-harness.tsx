@@ -10,6 +10,7 @@ import { registerParagraphDecorator } from '../src/translation/decorators';
 import { openCompare } from '../src/translation/compare';
 import { TranslationProgressRing } from '../src/translation/ProgressRing';
 import { openTranslationStatus } from '../src/translation/status';
+import { CompareView } from '../src/translation/CompareView';
 import { openQuickGlossary, TranslationDialogs } from '../src/translation/TranslationDialogs';
 import { translationPercent, translationQueue } from '../src/translation/scheduler';
 
@@ -76,6 +77,7 @@ function Harness() {
       <View class="flex-1">
         <If when={currentDocument()}>{(doc) => <ReaderView doc={doc} />}</If>
       </View>
+      <CompareView />
       <TranslationDialogs />
     </View>
   );

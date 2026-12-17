@@ -1,12 +1,13 @@
 import process from 'process';
-import { Image, mount, resource, signal, Storage, Text, View } from 'nsh';
+import { Image, keymap, mount, resource, signal, Storage, Text, View } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import { BACKEND_OVERRIDE_KEY, startBackend } from '../src/backend';
 import type { PageGeometry } from '../src/reader/types';
-import { preferences, setPreference } from '../src/settings/preferences';
+import { loadSavedPreferences, preferences, setPreference } from '../src/settings/preferences';
 import { activeEngine, engineAvailability, installEngine } from '../src/translation/engines';
 import { MathPageLayer } from '../src/translation/MathPageLayer';
+import { copyHoveredParagraph } from '../src/translation/commands';
 import { pageJob, setCurrentPage } from '../src/translation/scheduler';
 import { showTranslations } from '../src/translation/state';
 import { TranslationLayer } from '../src/translation/TranslationLayer';
@@ -32,6 +33,9 @@ const doc = resource(async () => {
   const image = await Pdf.renderPage(info.id, 0, 612 * 2);
   return { info, image };
 });
+
+/** ⌘C copies the paragraph or kernel block under the pointer, as the app's Edit › Copy does. */
+keymap.bind('mod+c', () => void copyHoveredParagraph());
 
 function Button(props: { id: string; onPress: () => void }) {
   return (
@@ -87,16 +91,25 @@ function Harness() {
         <Button
           id="service-stub"
           onPress={() => {
-            setPreference('openai', {
-              key: 'stub',
-              model: 'stub',
-              baseUrl: 'http://127.0.0.1:5288/v1',
+            const stub = { key: 'stub', model: 'stub', baseUrl: 'http://127.0.0.1:5288/v1' };
+            setPreference('kernelOpenAI', {
+              pdf_inspector: stub,
+              pdf_math_fast: stub,
+              pdf_math_precise: stub,
             });
-            setPreference('service', 'openai');
+            setPreference('kernelServices', {
+              pdf_inspector: 'openai',
+              pdf_math_fast: 'openai',
+              pdf_math_precise: 'openai',
+            });
           }}
         />
         <Button id="install-precise" onPress={() => void installEngine('pdf_math_precise')} />
         <Button id="toggle" onPress={() => showTranslations.update((shown) => !shown)} />
+        <Button
+          id="mode-comparison"
+          onPress={() => setPreference('interactionMode', 'comparison')}
+        />
       </View>
       <Status page={page} />
       <If when={page()} else={<Text>{String(doc.error() ?? 'Loading')}</Text>}>
@@ -139,6 +152,7 @@ async function connect(): Promise<void> {
       clearTimeout(timer);
     }
   }
+  await loadSavedPreferences();
   await startBackend();
 }
 

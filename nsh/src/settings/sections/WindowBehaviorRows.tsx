@@ -5,7 +5,8 @@ import { at } from '../../aids/strings';
 import { colors } from '../../shell/theme';
 import { Muted, palette, Row, Toggle } from '../controls';
 
-/** A two-way segmented control, as Electron's `AppSegmentedControl`. */
+/** A two-way segmented control, as Electron's `AppSegmentedControl`: the chosen segment is a pill
+ * in the accent. */
 function Segments(props: {
   testID: string;
   label: string;
@@ -19,7 +20,13 @@ function Segments(props: {
       testID={props.testID}
       accessibilityLabel={props.label}
       class="flex-row"
-      style={{ padding: 2, borderRadius: 8, backgroundColor: palette().track, gap: 2 }}
+      style={{
+        height: 30,
+        marginVertical: 8,
+        padding: 2,
+        borderRadius: 9,
+        backgroundColor: palette().track,
+      }}
     >
       {WINDOW_MODES.map((mode) => {
         const checked = () => props.value === mode;
@@ -31,20 +38,19 @@ function Segments(props: {
             accessibilityState={{ checked: checked() }}
             onPress={() => props.onChange(mode)}
             style={{
-              minWidth: 72,
-              paddingVertical: 3,
-              paddingHorizontal: 10,
-              borderRadius: 6,
+              minWidth: 70.5,
+              paddingHorizontal: 8,
+              borderRadius: 7,
               alignItems: 'center',
-              backgroundColor: checked() ? palette().control : 'transparent',
-              boxShadow: checked() ? '0 1px 2px rgba(0,0,0,0.12)' : undefined,
+              justifyContent: 'center',
+              backgroundColor: checked() ? colors.accent : 'transparent',
             }}
           >
             <Text
               style={{
-                fontSize: 12,
-                fontWeight: checked() ? '600' : '400',
-                color: colors.text,
+                fontSize: 13,
+                fontWeight: '500',
+                color: checked() ? '#ffffff' : colors.text,
               }}
             >
               {title(mode)}
@@ -71,6 +77,20 @@ export function WindowModeRows() {
       </Row>
       <Muted>{at('windowModeHint')}</Muted>
     </>
+  );
+}
+
+/** Electron's General › Reading behavior › Reduce padding (pages without gutters or frames). */
+export function ReducePaddingRow() {
+  return (
+    <Row label={at('reducePadding')}>
+      <Toggle
+        testID="setting-reduce-padding"
+        label={at('reducePadding')}
+        checked={display().reducePadding}
+        onChange={(checked) => setDisplay('reducePadding', checked)}
+      />
+    </Row>
   );
 }
 

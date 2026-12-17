@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 const en = {
   gallery: 'Page Gallery',
@@ -50,10 +50,13 @@ const zh: typeof en = {
   staleRedo: '批注已更改，无法重做',
 };
 
+/** This module's words in the interface language. */
+const table = localize('gallery/strings', zh, en);
+
 export type GalleryString = keyof typeof en;
 
 /** A gallery string in the interface language, `{name}` filled from `values`. */
 export function gt(key: GalleryString, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 /** The settings panel's words, from the Electron app's `zh-CN` and `en`
  * locales where it has them. */
@@ -18,16 +18,6 @@ const zh = {
   ultraFast: '超快',
   fast: '快速',
   precise: '精确',
-  kernelInstalled: '已安装',
-  kernelInstalledVersion: '已安装 {version}',
-  kernelNotInstalled: '未安装',
-  kernelChecking: '正在检查内核…',
-  kernelInstall: '安装',
-  kernelInstalling: '正在安装…',
-  kernelInstallingUv: '正在安装 uv…',
-  kernelInstallNote:
-    '快速和精确内核是 Python 翻译内核，安装时用 uv 从网络下载。未安装时翻译使用超快内核。',
-  kernelInstallFailed: '内核：{error}',
   interaction: '交互',
   documentOpenMode: '新文档打开方式',
   openTranslation: '始终自动翻译',
@@ -65,9 +55,7 @@ const zh = {
   'siliconflow-free': 'SiliconFlow 免费服务',
   'apple-local': 'Apple 翻译（设备端）',
   openai: '兼容 OpenAI',
-  'chatgpt-subscription': 'ChatGPT 订阅（需要桌面版登录）',
-  autoDescription: '已配置 OpenAI 密钥时使用 OpenAI，否则使用 SiliconFlow 免费服务。',
-  appleDescription: '需要 macOS 26 或更高版本。',
+  'chatgpt-subscription': 'ChatGPT 订阅',
   apiKey: 'API 密钥',
   apiKeyPlaceholder: '请提供您的密钥',
   model: '模型',
@@ -79,6 +67,11 @@ const zh = {
   liquidGlass: '液态玻璃界面',
   liquidGlassDescription: '可能消耗更多性能',
   reduceTransparency: '减少透明度',
+  reduceMotion: '减少动态效果',
+  style: '样式',
+  coverOriginalText: '译文优先显示',
+  coverOriginalTextHint:
+    '译文与原文重叠时，在译文下方铺一层与纸张同色的底色，只显示译文。适合扫描件、OCR 等图片文档，这类文档的原文是页面图像的一部分。仅在绘制页面时生效，不会修改文件。',
   interfaceLanguage: '语言',
   systemLanguage: '系统语言',
   keychainFailed: '无法将 API 密钥存入钥匙串：{error}',
@@ -112,25 +105,22 @@ const zh = {
   clearDocumentCache: '清除该文档缓存',
   cachedDocument: '缓存文档',
   noDocumentCaches: '暂无文档缓存',
-  optimizeParagraphGaps: '优化段落间距',
-  optimizeParagraphGapsHint: '纵向单页阅读时，收紧段落间和页边的空白。',
+  optimizeParagraphGaps: '阅读模式段落间隙优化',
+  optimizeParagraphGapsHint: '在竖向阅读模式中，通过缩减额外的间隙在排版中充分利用屏幕空间。',
   recentMagicZoom: '最近文档魔法缩放',
   recentMagicZoomHint:
     '指针移过“最近文档”画廊中的封面时，封面会像 macOS 程序坞一样放大，相邻封面自动让位。仅适用于画廊视图，开启“减少动态效果”时不生效。',
-  kernelGuide: '翻译内核',
   modeSettings: '模式设定',
   reduceResourceUsage: '降低资源占用',
   reduceBackgroundFrameRate: '后台时降低渲染帧率',
   autoCheckUpdates: '自动检查并安装更新',
   autoAlignDocumentWidth: '自动对齐文档宽度',
   topicSentenceDetection: '使用 Jev 判断主题句',
-  kernelUv: 'uv',
-  kernelUvMissing: '未安装 uv，安装内核时会先自动安装。',
   kernelReinstall: '重装内核',
-  kernelRetry: '重试',
-  kernelIgnore: '忽略 5 分钟',
-  kernelErrorTitle: '内核出现问题',
-  kernelBundled: '“超快”内核随应用内置，无须安装。',
+  kernelBundled: '此内核随应用提供，请更新应用以更新内核。',
+  kernelUpdating: '正在更新内核…',
+  kernelRebuild: '根据最新源码重新构建',
+  developerOptions: '开发者选项',
   versions: '版本',
   appVersion: '应用版本',
   runtimeVersion: 'NSH 运行时',
@@ -168,16 +158,6 @@ const en: Record<SettingsKey, string> = {
   ultraFast: 'Ultra fast',
   fast: 'Fast',
   precise: 'Precise',
-  kernelInstalled: 'Installed',
-  kernelInstalledVersion: 'Installed {version}',
-  kernelNotInstalled: 'Not installed',
-  kernelChecking: 'Checking the kernels…',
-  kernelInstall: 'Install',
-  kernelInstalling: 'Installing…',
-  kernelInstallingUv: 'Installing uv…',
-  kernelInstallNote:
-    'Fast and Precise are the Python translation kernels; installing downloads them with uv from the network. Until one is installed, translations use Ultra fast.',
-  kernelInstallFailed: 'Kernels: {error}',
   interaction: 'Interaction',
   documentOpenMode: 'New document opens in',
   openTranslation: 'Translation mode',
@@ -216,10 +196,7 @@ const en: Record<SettingsKey, string> = {
   'siliconflow-free': 'SiliconFlow free',
   'apple-local': 'Apple Translation (on device)',
   openai: 'OpenAI compatible',
-  'chatgpt-subscription': 'ChatGPT Subscription (needs the desktop app sign-in)',
-  autoDescription:
-    'Uses OpenAI when an OpenAI key is configured, otherwise the SiliconFlow free service.',
-  appleDescription: 'Requires macOS 26 or later.',
+  'chatgpt-subscription': 'ChatGPT Subscription',
   apiKey: 'API key',
   apiKeyPlaceholder: 'Please provide your key',
   model: 'Model',
@@ -231,6 +208,11 @@ const en: Record<SettingsKey, string> = {
   liquidGlass: 'Liquid Glass',
   liquidGlassDescription: 'May use more resources',
   reduceTransparency: 'Reduce transparency',
+  reduceMotion: 'Reduce motion',
+  style: 'Style',
+  coverOriginalText: 'Show translations over the original',
+  coverOriginalTextHint:
+    'Where a translation overlaps the original text, the paper colour is laid under the translation so only the translation shows. Useful for scanned and OCR documents, whose original text is part of the page image. Applied when pages are drawn; the file is never changed.',
   interfaceLanguage: 'Language',
   systemLanguage: 'System language',
   keychainFailed: 'The API key could not be saved in the Keychain: {error}',
@@ -264,26 +246,23 @@ const en: Record<SettingsKey, string> = {
   clearDocumentCache: 'Clear document cache',
   cachedDocument: 'Cached document',
   noDocumentCaches: 'No document caches',
-  optimizeParagraphGaps: 'Optimize paragraph gaps',
+  optimizeParagraphGaps: 'Optimize paragraph gaps in reading mode',
   optimizeParagraphGapsHint:
-    'In vertical reading with one page a row, closes up blank space between paragraphs and page margins. Uses page renders; zoom and annotations follow the shortened pages.',
+    'In vertical reading mode, reduce extra gaps to use screen space more efficiently.',
   recentMagicZoom: 'Magic zoom for recent documents',
   recentMagicZoomHint:
     'Covers in the Recents gallery grow as the pointer moves over them, like the macOS Dock, and their neighbours make room. Applies to the gallery view only and is skipped when Reduce Motion is on.',
-  kernelGuide: 'Translation kernels',
   modeSettings: 'Mode settings',
   reduceResourceUsage: 'Reduce resource usage',
   reduceBackgroundFrameRate: 'Reduce rendering frame rate in background',
   autoCheckUpdates: 'Automatically check and install updates',
   autoAlignDocumentWidth: 'Automatically align document widths',
   topicSentenceDetection: 'Check topic sentences with Jev',
-  kernelUv: 'uv',
-  kernelUvMissing: 'uv is not installed; installing a kernel installs it first.',
   kernelReinstall: 'Reinstall kernel',
-  kernelRetry: 'Retry',
-  kernelIgnore: 'Ignore for 5 minutes',
-  kernelErrorTitle: 'Kernel problem',
-  kernelBundled: 'The Ultra fast kernel is bundled with the app and needs no installation.',
+  kernelBundled: 'This kernel is bundled with the app; update the app to update it.',
+  kernelUpdating: 'Updating kernel…',
+  kernelRebuild: 'Build latest source',
+  developerOptions: 'Developer options',
   versions: 'Versions',
   appVersion: 'App version',
   runtimeVersion: 'NSH runtime',
@@ -306,7 +285,10 @@ const en: Record<SettingsKey, string> = {
   glossary: 'Terminology glossary',
 };
 
+/** This module's words in the interface language. */
+const table = localize('settings/strings', zh, en);
+
 export function st(key: SettingsKey, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

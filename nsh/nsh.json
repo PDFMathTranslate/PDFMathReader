@@ -6,13 +6,14 @@
   "window": {
     "title": "PDFMathReader",
     "defaultSize": {
-      "width": 1280,
-      "height": 860
+      "width": 1200,
+      "height": 850
     },
     "minSize": {
-      "width": 640,
-      "height": 420
+      "width": 720,
+      "height": 500
     },
+    "defaultPosition": "center",
     "titleBar": {
       "style": "hidden",
       "height": 64,

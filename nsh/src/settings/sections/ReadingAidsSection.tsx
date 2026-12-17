@@ -114,25 +114,29 @@ export function ReadingAidsSection() {
         <Flag testID="aids-tfidf" setting="tfidfWeightingEnabled" label={at('tfidf')} />
         <Muted>{at('tfidfHint')}</Muted>
       </Section>
-      <Section title={at('ultraFastSerif')}>
-        <Flag
-          testID="aids-ultra-fast-serif"
-          setting="ultraFastSerif"
-          label={at('ultraFastSerif')}
-        />
-        <Muted>{at('ultraFastSerifHint')}</Muted>
-        <Row label={at('ultraFastFont')}>
-          <TextField
-            testID="aids-ultra-fast-font"
-            label={at('ultraFastFont')}
-            value={readingAids().ultraFastFont}
-            placeholder={at('ultraFastFontPlaceholder')}
-            width={200}
-            onSave={(value) => setReadingAid('ultraFastFont', value.trim())}
-          />
-        </Row>
-        <Muted>{at('ultraFastFontHint')}</Muted>
-      </Section>
     </>
+  );
+}
+
+/** Electron's `UltraFastFontSettings.vue`, shown in Advanced Settings › Mode settings while the
+ * Ultra fast kernel is chosen: Use serif fonts and Specify a font. */
+export function UltraFastFontRows() {
+  return (
+    <View style={{ marginTop: -4 }}>
+      <Flag testID="aids-ultra-fast-serif" setting="ultraFastSerif" label={at('ultraFastSerif')} />
+      <View style={{ height: 3 }} />
+      <Muted>{at('ultraFastSerifHint')}</Muted>
+      <View style={{ height: 13 }} />
+      <TextField
+        testID="aids-ultra-fast-font"
+        label={at('ultraFastFont')}
+        value={readingAids().ultraFastFont}
+        placeholder={at('ultraFastFontPlaceholder')}
+        stacked
+        onSave={(value) => setReadingAid('ultraFastFont', value.trim())}
+      />
+      <View style={{ height: 7 }} />
+      <Muted>{at('ultraFastFontHint')}</Muted>
+    </View>
   );
 }

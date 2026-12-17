@@ -53,11 +53,11 @@ describe('kernel sharing', () => {
 
 describe('EPUB files', () => {
   test('open only while EPUB support is on', () => {
-    preferences.set(DEFAULT_PREFERENCES);
+    preferences.set({ ...DEFAULT_PREFERENCES, epubEnabled: false });
     expect(isEpub('/x/Book.EPUB')).toBe(true);
     expect(openablePath('/x/Book.epub')).toBe(false);
     expect(openableExtensions()).toEqual(['pdf']);
-    preferences.set({ ...DEFAULT_PREFERENCES, epubEnabled: true });
+    preferences.set(DEFAULT_PREFERENCES);
     expect(openablePath('/x/Book.epub')).toBe(true);
     expect(openableExtensions()).toEqual(['pdf', 'epub']);
     expect(openablePath('/x/Notes.txt')).toBe(false);

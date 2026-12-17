@@ -24,7 +24,8 @@ import process from 'node:process';
 import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { createCompanionServer } from '../../electron/main/services/companion-server.mjs';
-import { startServer } from '../../server/index.mjs';
+import { startServer } from '../../server/app.mjs';
+import { packagedResources } from './packaged-resources.mjs';
 
 const SETTINGS_TIMEOUT_MS = 15_000;
 
@@ -80,6 +81,7 @@ const backendOptions = () => ({
   enginesRoot,
   uvCacheDir,
   appVersion: 'nsh-pilot',
+  pythonResourcesPath: packagedResources,
   getCompanionTranslationSettings: translationSettings,
 });
 

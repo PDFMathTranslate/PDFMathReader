@@ -60,19 +60,27 @@ function accentRgba(alpha: number): string | null {
   });
 }
 
-/** The Electron app's `--chrome*` fills, light and dark. */
+/** The accent at `alpha` (Electron's `color-mix(in srgb, var(--accent) …%, transparent)`). */
+export function accentAlpha(alpha: number): string {
+  const [red, green, blue] = [1, 3, 5].map((at) => parseInt(colors.accent.slice(at, at + 2), 16));
+  return `rgba(${red},${green},${blue},${alpha})`;
+}
+
+/** The Electron app's `--chrome*` fills, light and dark; `gallery` is its opaque `--reader`. */
 export const fills = adaptive(
   {
     toolbar: 'rgba(247,247,249,0.64)',
     sidebar: 'rgba(237,236,235,0.72)',
     pageArea: 'rgba(252,252,252,0.72)',
+    gallery: '#fcfcfc',
     island: 'rgba(247,247,249,0.78)',
     selectedThumbnail: 'rgba(174,171,168,0.42)',
   },
   {
-    toolbar: 'rgba(35,35,38,0.64)',
-    sidebar: 'rgba(40,40,43,0.72)',
-    pageArea: 'rgba(30,30,32,0.72)',
+    toolbar: 'rgba(35,35,38,0.78)',
+    sidebar: 'rgba(40,40,43,0.8)',
+    pageArea: 'rgba(30,30,33,0.75)',
+    gallery: '#222225',
     island: 'rgba(35,35,38,0.78)',
     selectedThumbnail: 'rgba(255,255,255,0.16)',
   },
@@ -136,7 +144,7 @@ export const cards = adaptive(
 /** The Electron app's Liquid Glass chrome (`liquid-glass.css`, `liquid-glass-details.css`,
  * `progressive-titlebar.css`), light and dark: the `--reader-glass-*` material of the floating
  * capsules and error banner, the toolbar's control lenses, the sidebar switch and the progressive
- * titlebar's tint. */
+ * titlebar's tint, and the fills behind the content under it (`TitlebarWash`). */
 export const glass = adaptive(
   {
     fill: 'rgba(250,250,252,0.72)',
@@ -157,6 +165,10 @@ export const glass = adaptive(
       'inset 0 0 0 1px rgba(255,255,255,0.6), inset 0 1px 0 rgba(255,255,255,0.86), 0 1px 3px rgba(0,0,0,0.12)',
     titlebarTint:
       'linear-gradient(to bottom, rgba(250,250,252,0.48), rgba(250,250,252,0.18) 60%, rgba(250,250,252,0))',
+    pageWash:
+      'linear-gradient(to bottom, rgba(252,252,252,1) 0%, rgba(252,252,252,1) 74%, rgba(252,252,252,0.87) 78%, rgba(252,252,252,0.67) 83%, rgba(252,252,252,0.55) 87%, rgba(252,252,252,0.3) 91%, rgba(252,252,252,0.1) 96%, rgba(252,252,252,0) 100%)',
+    sidebarWash:
+      'linear-gradient(to bottom, rgba(252,252,252,0.94) 0%, rgba(252,252,252,0.94) 48%, rgba(252,252,252,0.79) 54%, rgba(252,252,252,0.56) 63%, rgba(252,252,252,0.38) 70%, rgba(252,252,252,0.29) 74%, rgba(252,252,252,0.17) 78%, rgba(252,252,252,0.09) 83%, rgba(252,252,252,0) 91%)',
   },
   {
     fill: 'rgba(38,38,42,0.82)',
@@ -177,6 +189,10 @@ export const glass = adaptive(
       'inset 0 0 0 1px rgba(255,255,255,0.2), inset 0 1px 0 rgba(255,255,255,0.34), 0 1px 3px rgba(0,0,0,0.24)',
     titlebarTint:
       'linear-gradient(to bottom, rgba(28,28,32,0.48), rgba(28,28,32,0.18) 60%, rgba(28,28,32,0))',
+    pageWash:
+      'linear-gradient(to bottom, rgba(30,30,33,1) 0%, rgba(30,30,33,1) 74%, rgba(30,30,33,0.87) 78%, rgba(30,30,33,0.67) 83%, rgba(30,30,33,0.55) 87%, rgba(30,30,33,0.3) 91%, rgba(30,30,33,0.1) 96%, rgba(30,30,33,0) 100%)',
+    sidebarWash:
+      'linear-gradient(to bottom, rgba(28,28,32,0.94) 0%, rgba(28,28,32,0.94) 48%, rgba(28,28,32,0.79) 54%, rgba(28,28,32,0.56) 63%, rgba(28,28,32,0.38) 70%, rgba(28,28,32,0.29) 74%, rgba(28,28,32,0.17) 78%, rgba(28,28,32,0.09) 83%, rgba(28,28,32,0) 91%)',
   },
 );
 
@@ -248,3 +264,24 @@ export const solid = adaptive(
     shadow: '0 6px 20px rgba(0,0,0,0.32)',
   },
 );
+
+let opaqueSource: () => boolean = () => false;
+
+/** Sets whether the window's surfaces are opaque (Reduce transparency): `fills.toolbar`,
+ * `fills.sidebar` and `fills.pageArea` then give Electron's `[data-reduce-transparency='true']`
+ * colours (`solid`) in place of the translucent ones over the window's material. */
+export function setOpaqueSource(source: () => boolean): void {
+  opaqueSource = source;
+}
+
+for (const [fill, opaque] of [
+  ['toolbar', 'chrome'],
+  ['sidebar', 'sidebar'],
+  ['pageArea', 'chrome'],
+] as const) {
+  const base = Object.getOwnPropertyDescriptor(fills, fill)!.get!;
+  Object.defineProperty(fills, fill, {
+    enumerable: true,
+    get: () => (opaqueSource() ? solid[opaque] : base()),
+  });
+}

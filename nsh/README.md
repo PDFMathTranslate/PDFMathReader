@@ -61,6 +61,20 @@ Open a PDF with **Open PDF…** (⌘O), by dropping it on the window, or from th
 compiles the crate and the macOS development host, which takes a minute or two. To use a backend that is already
 running, store `{"origin":"http://127.0.0.1:<port>","token":"<token>"}` under the `backend` storage key.
 
+## Packaging
+
+```sh
+node nsh/scripts/package.mjs                                   # nsh/.nsh/out/PDFMathReader NSH.app, signed ad hoc
+node nsh/scripts/package.mjs --sign "Developer ID Application: …"   # ready to notarize
+```
+
+The script runs `nsh package` and adds `Contents/Resources/backend/` to the app, so it needs neither this checkout
+nor an installed Node: the backend bundled by esbuild, the packages it cannot bundle (`@firecrawl/pdf-inspector`,
+`pdfjs-dist`, `onnxruntime-node`), the official Node build (version and SHA-256 pinned in the script, downloaded once
+to `.nsh/cache/`) and the prebuilt Apple Translation helper. It runs on Apple silicon only. An app made by plain
+`nsh package` has no backend and says so when it opens. `nsh run` keeps using the checkout and the Node on `PATH`
+(`ext/pdf-native/src/bundle.rs`), and compiles the helper at first use.
+
 ## Testing
 
 Checks that do not open windows run on the host:

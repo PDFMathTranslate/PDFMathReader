@@ -1,5 +1,5 @@
 import { openUrl } from 'nsh';
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { checkForUpdates, RELEASES_URL, updateState } from '../../updates/app-updates';
 import { Button, Muted, Row, Toggle } from '../controls';
 import { preferences, setPreference } from '../preferences';
@@ -44,8 +44,10 @@ const en: typeof zh = {
   release: 'View release',
 };
 
-const text = (key: keyof typeof zh, version = '') =>
-  (uiLanguage() === 'zh' ? zh[key] : en[key]).replace('{version}', version);
+/** This module's words in the interface language. */
+const table = localize('settings/sections/UpdatesSection', zh, en);
+
+const text = (key: keyof typeof zh, version = '') => table()[key].replace('{version}', version);
 
 /** What the status says, as Electron's `statusText`. */
 function statusText(): string {

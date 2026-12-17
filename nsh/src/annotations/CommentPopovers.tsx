@@ -133,7 +133,7 @@ export function CommentReader(props: {
   const close = () => commentReader.set(null);
   const date = () =>
     new Date(props.annotation().modifiedAt).toLocaleString(
-      uiLanguage() === 'zh' ? 'zh-CN' : 'en-US',
+      uiLanguage() === 'en' ? 'en-US' : uiLanguage(),
       { dateStyle: 'medium', timeStyle: 'short' },
     );
   const motion = popoverMotion(props.closing, 'left');

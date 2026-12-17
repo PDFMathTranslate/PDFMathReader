@@ -1,20 +1,16 @@
+import { uiLanguageLabel } from '../i18n/languages';
 import { signal, untracked } from 'nsh';
-import { Application, Menu } from 'nsh/desktop';
+import { Application, isAvailable, Menu } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import { generateContents, tocGenerationEnabled } from '../aids/contents';
 import { opensWindows } from '../aids/display';
 import { at } from '../aids/strings';
 import { showCompanionDialog } from '../companion/companion';
 import { annotationsExportable, exportAnnotations } from '../annotations/export';
-import {
-  annotationsVisible,
-  hasAnnotations,
-  hasTextSelection,
-  selectionText,
-} from '../annotations/state';
+import { annotationsVisible, hasAnnotations } from '../annotations/state';
 import { canRedo, canUndo, editing as pageEditing, redoEdit, undoEdit } from '../gallery/edits';
 import { galleryCommands } from '../gallery/GalleryView';
-import { clearLibrary, library } from '../library';
+import { library } from '../library';
 import {
   canNavigate,
   firstPage,
@@ -54,8 +50,9 @@ import {
   preferences,
   SERVICES,
   setPreference,
-  SUPPORTED_SERVICES,
 } from '../settings/preferences';
+import { languageName } from '../settings/language-names';
+import { serviceSelectable } from '../settings/chatgpt';
 import { closeSettings, settingsSection, toggleSettings } from '../settings/SettingsPanel';
 import { key, recordingShortcut, type ShortcutId } from '../settings/shortcuts';
 import { type SettingsKey, st } from '../settings/strings';
@@ -83,19 +80,25 @@ import {
   ZOOM_STEP,
 } from '../session';
 import { tabText } from '../tabs/strings';
-import {
-  copyHoveredParagraph,
-  openQuickGlossary,
-  translationCommands,
-} from '../translation/commands';
-import { tr } from '../translation/strings';
+import { copyHoveredParagraph, translationCommands } from '../translation/commands';
 import { engineSelectable } from '../translation/engines';
 import { showTranslations } from '../translation/state';
 import { menuText } from './menu-strings';
 import { changeTabs, toggleSidebar } from './motion';
-import { continueReadingIn, pdfApplications, revealDocument } from './open-with';
+import {
+  continueReadingIn,
+  documentFileAction,
+  pdfApplications,
+  translatedFileReady,
+} from './open-with';
 import { alignPages, rotateCurrentPage } from './page-commands';
-import { closeLiveWindow, mergeWindows, moveTabToWindow, newWindow } from './windows';
+import {
+  closeLiveWindow,
+  mergeWindows,
+  moveTabToWindow,
+  newWindow,
+  settingsWindowFocused,
+} from './windows';
 import { t } from './strings';
 
 type MenuItems = Parameters<typeof Menu.setApplicationMenu>[0] & unknown[];
@@ -111,10 +114,11 @@ function shortcut(id: ShortcutId): string | undefined {
 
 /** Close Document (⌘W), as the Electron app does it: a tab's document goes back to the start page
  * (remembered for Reopen Closed Tab), or the tab closes when another tab shows a document; a start
- * page closes its tab, and the app quits when no other tab shows a document. Open settings
- * close first, as Electron's settings window does. */
+ * page closes its tab, and the app quits when no other tab shows a document. With the settings
+ * window focused (or the settings sheet open off the desktops), it closes the settings, as
+ * Electron's ⌘W acts on the focused window. */
 export function closeCommand(): void {
-  if (untracked(settingsOpen)) {
+  if (untracked(settingsOpen) && (settingsWindowFocused() || !isAvailable)) {
     closeSettings();
     return;
   }
@@ -130,6 +134,12 @@ export function closeCommand(): void {
 export function findCommand(): void {
   if (untracked(searchOpen)) focusSearchField();
   else searchOpen.set(true);
+}
+
+/** File › Close Window (⌃W): the focused window, the settings window included. */
+function closeWindowCommand(): void {
+  if (untracked(settingsOpen) && settingsWindowFocused()) closeSettings();
+  else closeLiveWindow();
 }
 
 /** Opens the settings on `section`, as Electron's Choose Language… and Choose Kernel… do. */
@@ -157,7 +167,7 @@ async function generateTableOfContents(): Promise<void> {
 
 /** The Edit menu: Electron's Preference, the text editing items and, while the page gallery
  * shows, its page edits (undo and redo page edits, copy, paste, duplicate, delete, select all);
- * Generate Table of Contents while the experimental setting is on. */
+ * the page edits; Generate Table of Contents, available while the experimental setting is on. */
 function editMenu(): MenuItems {
   const doc = currentDocument();
   const pages = galleryCommands();
@@ -235,44 +245,55 @@ function editMenu(): MenuItems {
       disabled: !doc || pageEditing(),
       onSelect: () => void alignPages('height'),
     },
+    { type: 'separator' },
     {
-      label: tr('addToGlossary'),
-      disabled: !doc || !hasTextSelection(),
-      onSelect: () => openQuickGlossary(selectionText()),
-    },
-    tocGenerationEnabled() && { type: 'separator' },
-    tocGenerationEnabled() && {
-      label: at('tocGenerate'),
-      disabled: !doc,
+      label: menuText('generateToc'),
+      disabled: !doc || !tocGenerationEnabled(),
       onSelect: () => void generateTableOfContents(),
     },
   ];
 }
 
-/** File › Recent Documents: the start page's documents, newest first, and Clear Menu. */
+/** File's recent documents, as Electron lists them under its disabled Recent Documents
+ * heading: the start page's documents, newest first, or No Recent Documents. */
 function recentItems(): MenuItems {
   const entries = library();
   if (!entries.length) return [{ label: menuText('noRecentDocuments'), disabled: true }];
-  return [
-    ...entries.slice(0, 20).map((entry) => ({
-      label: entry.title,
-      onSelect: () => void openFromLibrary(entry.id),
-    })),
-    { type: 'separator' },
-    { label: menuText('clearRecents'), onSelect: () => void clearLibrary() },
-  ];
+  return entries.slice(0, 20).map((entry) => ({
+    label: entry.title,
+    onSelect: () => void openFromLibrary(entry.id),
+  }));
 }
 
-/** File › Continue Reading in Another App: the apps that open PDFs, the default one first. */
+/** File › Continue Reading in Another App: the apps Launch Services offers for PDFs, or No PDF
+ * Applications Available. */
 function otherAppItems(id: string): MenuItems {
   const known = pdfApplications();
   const apps = known?.id === id ? known.apps : [];
+  return apps.length
+    ? apps.map((app) => ({ label: app.name, onSelect: () => continueReadingIn(id, app) }))
+    : [{ label: menuText('noPdfApps'), disabled: true }];
+}
+
+/** Electron's View Original / Translated File in Finder and AirDrop Original / Translated File:
+ * on with a document, the translated ones once the kernel has translated a page. */
+function fileActionItems(): MenuItems {
+  const doc = currentDocument();
+  const translated = !!doc && translatedFileReady(doc);
+  const item = (
+    label: Parameters<typeof menuText>[0],
+    kind: 'original' | 'translated',
+    action: 'reveal' | 'airdrop',
+  ) => ({
+    label: menuText(label),
+    disabled: !doc || (kind === 'translated' && !translated),
+    onSelect: () => doc && documentFileAction(doc, kind, action),
+  });
   return [
-    { label: menuText('defaultApp'), onSelect: () => continueReadingIn(id, null) },
-    { type: 'separator' },
-    ...(apps.length
-      ? apps.map((app) => ({ label: app.name, onSelect: () => continueReadingIn(id, app) }))
-      : [{ label: menuText('noPdfApps'), disabled: true }]),
+    item('viewInFinder', 'original', 'reveal'),
+    item('viewTranslatedInFinder', 'translated', 'reveal'),
+    item('airdropOriginal', 'original', 'airdrop'),
+    item('airdropTranslated', 'translated', 'airdrop'),
   ];
 }
 
@@ -301,7 +322,8 @@ function fileMenu(): MenuItems {
     },
     { label: t('library'), shortcut: shortcut('library'), onSelect: showLibrary },
     { type: 'separator' },
-    { label: menuText('recentDocuments'), submenu: recentItems() },
+    { label: menuText('recentDocuments'), disabled: true },
+    ...recentItems(),
     { type: 'separator' },
     doc
       ? { label: menuText('continueReading'), submenu: otherAppItems(doc.id) }
@@ -323,11 +345,7 @@ function fileMenu(): MenuItems {
         }
       : { label: menuText('exportAnnotations'), disabled: true },
     { type: 'separator' },
-    {
-      label: menuText('viewInFinder'),
-      disabled: !doc,
-      onSelect: () => doc && revealDocument(doc.id),
-    },
+    ...fileActionItems(),
     { type: 'separator' },
     {
       label: tabText('closeDocument'),
@@ -337,7 +355,7 @@ function fileMenu(): MenuItems {
     {
       label: menuText('closeWindow'),
       shortcut: shortcut('closeWindow'),
-      onSelect: closeLiveWindow,
+      onSelect: closeWindowCommand,
     },
   ];
 }
@@ -352,38 +370,43 @@ const PER_ROW: Record<
   4: { label: 'quadSide', key: 'fourPages' },
 };
 
+/** Electron's View menu: Find…, Show Original / Translation, the zooms and fits, Toggle Sidebar;
+ * Show Highlights and Comments and Page Crop; the Layout and Pages per Row choices under their
+ * headings (a row of pages only in vertical layout); Toggle Full Screen. Page Gallery is this
+ * app's own. */
 function viewMenu(): MenuItems {
   const reading = currentDocument() !== null;
+  const vertical = readingDirection() === 'vertical';
   return [
     { label: t('find'), shortcut: shortcut('find'), disabled: !reading, onSelect: findCommand },
     {
       label: menuText('showOriginalTranslation'),
       shortcut: shortcut('showTranslation'),
       disabled: !reading,
-      checked: showTranslations(),
       onSelect: () => showTranslations.update((shown) => !shown),
     },
-    { label: t('zoomIn'), shortcut: shortcut('zoomIn'), onSelect: () => zoomBy(ZOOM_STEP) },
-    { label: t('zoomOut'), shortcut: shortcut('zoomOut'), onSelect: () => zoomBy(-ZOOM_STEP) },
+    { label: menuText('zoomIn'), shortcut: shortcut('zoomIn'), onSelect: () => zoomBy(ZOOM_STEP) },
     {
-      label: t('actualSize'),
+      label: menuText('zoomOut'),
+      shortcut: shortcut('zoomOut'),
+      onSelect: () => zoomBy(-ZOOM_STEP),
+    },
+    {
+      label: menuText('fitWidth'),
       shortcut: shortcut('fitWidth'),
       disabled: !reading,
-      checked: reading && zoom() === null && fitMode() === 'width',
       onSelect: fitWidth,
     },
     {
-      label: t('fitHeight'),
+      label: menuText('fitHeight'),
       shortcut: shortcut('fitHeight'),
       disabled: !reading,
-      checked: reading && zoom() === null && fitMode() === 'height',
       onSelect: fitHeight,
     },
     {
       label: menuText('toggleSidebar'),
       shortcut: shortcut('toggleSidebar'),
       disabled: !reading,
-      checked: sidebarVisible(),
       onSelect: toggleSidebar,
     },
     { type: 'separator' },
@@ -393,6 +416,7 @@ function viewMenu(): MenuItems {
       checked: annotationsVisible(),
       onSelect: () => annotationsVisible.update((shown) => !shown),
     },
+    { label: navText('pageCrop'), submenu: pageCropMenu() },
     {
       label: tabText('pageGallery'),
       disabled: !reading,
@@ -400,24 +424,29 @@ function viewMenu(): MenuItems {
       onSelect: toggleViewMode,
     },
     { type: 'separator' },
+    { label: navText('layout'), disabled: true },
+    ...READING_DIRECTIONS.map((direction) => ({
+      label: navText(direction),
+      checked: readingDirection() === direction,
+      onSelect: () => setReadingDirection(direction),
+    })),
+    { type: 'separator' },
     { label: t('pagesPerRow'), disabled: true },
     ...PAGES_PER_ROW.map((count) => ({
       label: t(PER_ROW[count].label),
       shortcut: shortcut(PER_ROW[count].key),
-      disabled: !reading,
-      checked: reading && pagesPerRow() === count,
+      disabled: !vertical,
+      checked: pagesPerRow() === count,
       onSelect: () => setPagesPerRow(count),
     })),
-    { type: 'separator' },
-    { label: navText('pageCrop'), submenu: pageCropMenu() },
-    { label: navText('layout'), submenu: layoutMenu() },
     { type: 'separator' },
     { role: 'toggleFullScreen', label: menuText('toggleFullScreen') },
   ];
 }
 
 /** Electron's View › Page Crop: the crop dialog, Trim Margins, the four steps and Reset, with
- * no shortcuts; all off without a document. */
+ * no shortcuts; the dialog and Trim Margins off without a document, the steps and Reset on and
+ * doing nothing then, as Electron's. */
 function pageCropMenu(): MenuItems {
   const off = !canNavigate();
   return [
@@ -432,30 +461,16 @@ function pageCropMenu(): MenuItems {
     { type: 'separator' },
     {
       label: navText('cropMoreHorizontally'),
-      disabled: off,
       onSelect: () => adjustCrop('x', 1),
     },
     {
       label: navText('cropLessHorizontally'),
-      disabled: off,
       onSelect: () => adjustCrop('x', -1),
     },
-    { label: navText('cropMoreVertically'), disabled: off, onSelect: () => adjustCrop('y', 1) },
-    { label: navText('cropLessVertically'), disabled: off, onSelect: () => adjustCrop('y', -1) },
-    { type: 'separator' },
-    { label: navText('resetCrop'), disabled: off, onSelect: resetCrop },
+    { label: navText('cropMoreVertically'), onSelect: () => adjustCrop('y', 1) },
+    { label: navText('cropLessVertically'), onSelect: () => adjustCrop('y', -1) },
+    { label: navText('resetCrop'), onSelect: resetCrop },
   ];
-}
-
-/** Electron's View › Layout: vertical or horizontal reading, one checked. */
-function layoutMenu(): MenuItems {
-  const off = !canNavigate();
-  return READING_DIRECTIONS.map((direction) => ({
-    label: navText(direction),
-    disabled: off,
-    checked: !off && readingDirection() === direction,
-    onSelect: () => setReadingDirection(direction),
-  }));
 }
 
 function goMenu(): MenuItems {
@@ -507,7 +522,10 @@ function optionMenus(): MenuItems {
       onSelect: () => choose(option.value),
     })),
   });
-  const languages = LANGUAGES.map((language) => ({ value: language.name, title: language.label }));
+  const languages = LANGUAGES.map((language) => ({
+    value: language.name,
+    title: languageName(language.name),
+  }));
   return [
     radio(
       menuText('kernel'),
@@ -527,10 +545,9 @@ function optionMenus(): MenuItems {
     ),
     radio(
       menuText('serviceProvider'),
-      SERVICES.map((service) => ({
+      SERVICES.filter(serviceSelectable).map((service) => ({
         value: service,
         title: st(SERVICE_NAMES[service]),
-        disabled: !SUPPORTED_SERVICES.includes(service),
       })),
       prefs.service,
       (value) => setPreference('service', value),
@@ -539,8 +556,7 @@ function optionMenus(): MenuItems {
       menuText('interfaceLanguage'),
       INTERFACE_LANGUAGES.map((language) => ({
         value: language,
-        title:
-          language === 'system' ? st('systemLanguage') : language === 'zh' ? '简体中文' : 'English',
+        title: language === 'system' ? st('systemLanguage') : uiLanguageLabel(language),
       })),
       prefs.interfaceLanguage,
       (value) => setPreference('interfaceLanguage', value),
@@ -548,19 +564,34 @@ function optionMenus(): MenuItems {
   ];
 }
 
+/** Electron's Translation menu: the option submenus; Translate All Pages, Stop All Tasks, Force
+ * Retranslate, Choose Language…, Choose Kernel… and Share Kernels with iPhone and iPad…; then
+ * Compare…. Resume Translation (after Stop All Tasks), Comparison Mode and Paragraph Details are
+ * this app's own. */
 function translationMenu(): MenuItems {
   const reading = currentDocument() !== null;
+  const command = (id: string) => {
+    const entry = translationCommands.find((candidate) => candidate.id === id);
+    if (!entry) return null;
+    return {
+      label: entry.label(),
+      shortcut: entry.accelerator && !recordingShortcut() ? entry.accelerator : undefined,
+      disabled: !reading || (entry.enabled ? !entry.enabled() : false),
+      checked: entry.checked?.(),
+      onSelect: entry.run,
+    };
+  };
+  const own = translationCommands
+    .filter((entry) => !ELECTRON_TRANSLATION_COMMANDS.includes(entry.id))
+    .filter((entry) => entry.id !== 'translation-resume-tasks')
+    .map((entry) => command(entry.id));
   return [
     ...optionMenus(),
     { type: 'separator' },
-    ...translationCommands.map((command) => ({
-      label: command.label(),
-      shortcut: command.accelerator && !recordingShortcut() ? command.accelerator : undefined,
-      disabled: !reading || (command.enabled ? !command.enabled() : false),
-      checked: command.checked?.(),
-      onSelect: command.run,
-    })),
-    { type: 'separator' },
+    command('translation-all-pages'),
+    command('translation-stop-all-tasks'),
+    command('translation-resume-tasks'),
+    command('translation-force-retranslate'),
     {
       label: menuText('chooseLanguage'),
       shortcut: shortcut('chooseLanguage'),
@@ -572,43 +603,55 @@ function translationMenu(): MenuItems {
       onSelect: () => openSettingsAt('kernel'),
     },
     { label: at('companionMenu'), onSelect: () => void showCompanionDialog() },
+    { type: 'separator' },
+    command('translation-compare'),
+    own.length > 0 && { type: 'separator' },
+    ...own,
   ];
 }
 
+/** The Translation commands Electron's menu has, by id; the others are this app's own. */
+const ELECTRON_TRANSLATION_COMMANDS = [
+  'translation-all-pages',
+  'translation-stop-all-tasks',
+  'translation-force-retranslate',
+  'translation-compare',
+];
+
+/** Electron's Window menu: Minimize and Zoom, the tab commands while documents open in tabs,
+ * and Bring All to Front with the windows, which macOS adds to the menu holding a window role. */
 function windowMenu(): MenuItems {
   const several = tabs().length > 1;
   return [
     { role: 'minimize', label: menuText('minimize') },
     { role: 'zoom', label: menuText('zoom') },
-    { type: 'separator' },
-    {
-      label: tabText('showPreviousTab'),
-      shortcut: shortcut('previousTab'),
-      disabled: !several,
-      onSelect: () => selectAdjacentTab(-1),
-    },
-    {
-      label: tabText('showNextTab'),
-      shortcut: shortcut('nextTab'),
-      disabled: !several,
-      onSelect: () => selectAdjacentTab(1),
-    },
-    {
-      label: menuText('moveTabToNewWindow'),
-      disabled: !canMoveTabToNewWindow(),
-      onSelect: () => moveTabToWindow(),
-    },
-    {
-      label: menuText('mergeAllWindows'),
-      disabled: openWindows().length < 2,
-      onSelect: mergeWindows,
-    },
-    { type: 'separator' },
-    {
-      label: tabText('closeOtherTabs'),
-      disabled: !several,
-      onSelect: () => changeTabs(() => closeOtherTabs(untracked(activeTab))),
-    },
+    ...(opensWindows()
+      ? []
+      : ([
+          { type: 'separator' },
+          {
+            label: tabText('showPreviousTab'),
+            shortcut: shortcut('previousTab'),
+            disabled: !several,
+            onSelect: () => selectAdjacentTab(-1),
+          },
+          {
+            label: tabText('showNextTab'),
+            shortcut: shortcut('nextTab'),
+            disabled: !several,
+            onSelect: () => selectAdjacentTab(1),
+          },
+          {
+            label: menuText('moveTabToNewWindow'),
+            disabled: !canMoveTabToNewWindow(),
+            onSelect: () => moveTabToWindow(),
+          },
+          {
+            label: menuText('mergeAllWindows'),
+            disabled: openWindows().length < 2,
+            onSelect: mergeWindows,
+          },
+        ] as MenuItems)),
   ];
 }
 

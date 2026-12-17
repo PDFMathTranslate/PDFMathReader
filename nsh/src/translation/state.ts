@@ -104,6 +104,11 @@ export interface ParagraphDetail extends ParagraphRef {
 
 /** The paragraph under the pointer in comparison mode; ⌘C copies it. */
 export const hoveredParagraph = signal<ParagraphDetail | null>(null);
+/** The Fast or Precise block under the pointer in comparison mode (`key` in
+ * `flippedParagraphs`, its original `text` and its `translation`); ⌘C copies it. */
+export const hoveredMathBlock = signal<{ key: string; text: string; translation: string } | null>(
+  null,
+);
 /** The paragraph whose details popover is open (Electron's `selectedParagraph`). */
 export const selectedParagraph = signal<ParagraphDetail | null>(null);
 

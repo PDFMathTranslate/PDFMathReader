@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 /** The reading aids' and document tools' words, from the Electron app's `zh-CN` and `en`
  * locales and its per-feature label files. */
@@ -77,6 +77,7 @@ const en = {
   companionDiscovery: 'Auto-discovery',
   companionDiscoveryHint:
     'When kernel sharing is turned on from the Share Kernels with iPhone and iPad menu, advertise this computer on your local network so PDFMathReader can find it. The pairing code is never included in the advertisement.',
+  backendFailed: 'Translation could not start',
   companionMenu: 'Share Kernels with iPhone and iPad…',
   companionTitle: 'Share Kernels with iPhone and iPad',
   companionOff:
@@ -231,6 +232,7 @@ const zh: typeof en = {
   companionDiscovery: '自动发现',
   companionDiscoveryHint:
     '从“与 iPhone 和 iPad 共享内核”菜单开启内核共享后，在本地网络广播此电脑，让 PDFMathReader 可以找到它。配对码不会包含在广播中。',
+  backendFailed: '无法启动翻译',
   companionMenu: '与 iPhone 和 iPad 共享内核…',
   companionTitle: '与 iPhone 和 iPad 共享内核',
   companionOff:
@@ -312,11 +314,14 @@ const zh: typeof en = {
   fontMissing: '{name}（未安装）',
 };
 
+/** This module's words in the interface language. */
+const table = localize('aids/strings', zh, en);
+
 export type AidsKey = keyof typeof en;
 
 /** A reading-aid string in the interface language, `{name}` filled from `values`. */
 export function at(key: AidsKey, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (whole, name: string) =>
     name in values ? String(values[name]) : whole,
   );

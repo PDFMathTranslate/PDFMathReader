@@ -51,14 +51,14 @@ function IconChoice(props: { id: AppIconId }) {
       accessibilityState={{ checked: checked() }}
       onPress={() => setDisplay('appIcon', props.id)}
       class="items-center"
-      style={{ width: 64, gap: 4, paddingVertical: 4 }}
+      style={{ width: 64, gap: 7, paddingVertical: 1 }}
     >
       <View
         style={{
-          width: ICON_SIZE + 8,
-          height: ICON_SIZE + 8,
-          borderRadius: 14,
-          borderWidth: 2,
+          width: ICON_SIZE + 10,
+          height: ICON_SIZE + 10,
+          borderRadius: 10,
+          borderWidth: 3,
           borderColor: checked() ? colors.accent : 'transparent',
           alignItems: 'center',
           justifyContent: 'center',
@@ -71,7 +71,7 @@ function IconChoice(props: { id: AppIconId }) {
       <Text
         class="truncate"
         style={{
-          fontSize: 11,
+          fontSize: 13,
           color: checked() ? colors.text : colors.secondary,
           fontWeight: checked() ? '600' : '400',
         }}
@@ -92,25 +92,26 @@ function ColorChoice(props: { value: (typeof ACCENT_COLORS)[number] }) {
       accessibilityLabel={at('accentColorOption', { name: name() })}
       accessibilityState={{ checked: checked() }}
       onPress={() => setDisplay('accentColor', props.value)}
-      class="items-center"
-      style={{ width: 54, gap: 4, paddingVertical: 2 }}
+      tooltip={name()}
+      class="items-center justify-center"
+      style={{ width: 31, height: 31 }}
     >
       <View
         style={{
-          width: 26,
-          height: 26,
-          borderRadius: 13,
+          width: 31,
+          height: 31,
+          borderRadius: 15.5,
           borderWidth: 2,
-          borderColor: checked() ? colors.text : 'transparent',
+          borderColor: checked() ? colors.accent : 'transparent',
           alignItems: 'center',
           justifyContent: 'center',
         }}
       >
         <View
           style={{
-            width: 18,
-            height: 18,
-            borderRadius: 9,
+            width: 22,
+            height: 22,
+            borderRadius: 11,
             borderWidth: 1,
             borderColor: palette().border,
             backgroundColor: props.value === 'system' ? undefined : props.value,
@@ -118,42 +119,48 @@ function ColorChoice(props: { value: (typeof ACCENT_COLORS)[number] }) {
           }}
         />
       </View>
-      <Text class="truncate" style={{ fontSize: 10, color: colors.secondary }}>
-        {name()}
-      </Text>
     </View>
   );
 }
 
 /** Settings › Appearance › Style beside the light and dark tiles (Electron's
  * `AppearanceSettings.vue`): the Dock icon (Dark Mode always shows Moonlight) and the accent
- * colour, whose System choice follows the system's accent. */
+ * colour, whose System choice follows the system's accent; each a row with its label on the left
+ * and the choices on the right, the colours as bare swatches named by their tooltips. */
 export function AppearanceStyleRows() {
   refreshSystemAccentColor();
   return (
     <>
-      <View style={{ gap: 6 }}>
-        <Text style={{ fontSize: 13, color: colors.text }}>{at('appIcon')}</Text>
+      <View
+        class="flex-row items-start justify-between"
+        style={{ gap: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: palette().divider }}
+      >
+        <Text style={{ paddingTop: 7, fontSize: 13, lineHeight: 20, color: colors.text }}>
+          {at('appIcon')}
+        </Text>
         <View
           role="radiogroup"
           testID="setting-app-icon"
           accessibilityLabel={at('appIcon')}
-          class="flex-row"
-          style={{ flexWrap: 'wrap', gap: 4 }}
+          class="flex-row justify-end"
+          style={{ flexWrap: 'wrap', gap: 2, rowGap: 11.5, maxWidth: 396, flexShrink: 1 }}
         >
           {APP_ICON_IDS.map((id) => (
             <IconChoice id={id} />
           ))}
         </View>
       </View>
-      <View style={{ gap: 6 }}>
+      <View
+        class="flex-row items-center justify-between"
+        style={{ gap: 16, paddingTop: 14, borderTopWidth: 1, borderTopColor: palette().divider }}
+      >
         <Text style={{ fontSize: 13, color: colors.text }}>{at('color')}</Text>
         <View
           role="radiogroup"
           testID="setting-accent-color"
           accessibilityLabel={at('accentColor')}
-          class="flex-row"
-          style={{ flexWrap: 'wrap', gap: 2 }}
+          class="flex-row justify-end"
+          style={{ flexWrap: 'wrap', gap: 2, flexShrink: 1 }}
         >
           {ACCENT_COLORS.map((value) => (
             <ColorChoice value={value} />

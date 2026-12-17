@@ -1,15 +1,14 @@
 import { signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { colors } from '../../shell/theme';
 import { errorMessage, providerModels } from '../../backend';
-import { Button, Muted, palette, PopUp, Row } from '../controls';
+import { Button, Muted, palette, PopUp } from '../controls';
 import {
   type CustomService,
   customServiceComplete,
   customServiceKeys,
   MAX_CUSTOM_SERVICE_NAME,
-  MAX_CUSTOM_SERVICES,
   preferences,
   setCustomServiceKey,
   setPreference,
@@ -18,9 +17,6 @@ import {
 
 const words = {
   en: {
-    heading: 'Custom services',
-    hint: 'OpenAI-compatible services of your own. Each kernel uses one through its OpenAI-compatible translator; the API key is kept in the Keychain.',
-    add: 'Add service',
     remove: 'Remove',
     use: 'Use',
     inUse: 'In use',
@@ -29,7 +25,6 @@ const words = {
     model: 'Model',
     key: 'API key',
     untitled: 'OpenAI-compatible service',
-    empty: 'No custom services yet.',
     loadModels: 'Load models',
     loading: 'Loading models…',
     models: 'Models',
@@ -37,9 +32,6 @@ const words = {
     incomplete: 'Enter the base URL, model and API key to use this service.',
   },
   zh: {
-    heading: '自定义服务',
-    hint: '你自己的 OpenAI 兼容服务。各内核通过其 OpenAI 兼容翻译器使用；API 密钥保存在钥匙串中。',
-    add: '添加服务',
     remove: '移除',
     use: '使用',
     inUse: '使用中',
@@ -48,7 +40,6 @@ const words = {
     model: '模型',
     key: 'API 密钥',
     untitled: 'OpenAI 兼容服务',
-    empty: '还没有自定义服务。',
     loadModels: '加载模型',
     loading: '正在加载模型…',
     models: '模型列表',
@@ -57,7 +48,10 @@ const words = {
   },
 };
 
-const w = () => words[uiLanguage()];
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/CustomServicesSection', words.zh, words.en);
+
+const w = () => wordsNow();
 
 function update(id: string, change: Partial<CustomService>): void {
   setPreference(
@@ -181,108 +175,96 @@ function Field(props: {
   );
 }
 
-/** Settings › Providers › Custom services: Electron's custom translation services (at most 32).
- * Each is an OpenAI-compatible endpoint with a name, base URL, model and API key, all needed
- * before Use; requests carry its own id, which the backend runs on each kernel's
- * OpenAI-compatible translator. Load models lists the endpoint's models; Remove deletes it and
- * its key, and a removed service in use gives way to Automatic. */
-export function CustomServicesSection() {
-  const inUse = (id: string) =>
-    preferences().service === 'openai' && preferences().customService === id;
+/** Adds an empty custom service and answers its id (Electron's `addCustomService`). */
+export function addCustomService(): string {
+  const id = newId();
+  setPreference('customServices', [
+    ...preferences().customServices,
+    { id, name: newName(), baseUrl: '', model: '' },
+  ]);
+  return id;
+}
+
+const inUse = (id: string) =>
+  preferences().service === 'openai' && preferences().customService === id;
+
+/** One of Electron's custom translation services (at most 32), in the provider browser's details:
+ * an OpenAI-compatible endpoint with a name, base URL, model and API key, all needed before Use;
+ * requests carry its own id, which the backend runs on each kernel's OpenAI-compatible
+ * translator. Load models lists the endpoint's models; Remove deletes it and its key, and a
+ * removed service in use gives way to Automatic. */
+export function CustomServiceCard(props: { entry: () => CustomService; index: () => number }) {
   return (
-    <View style={{ gap: 10 }}>
-      <Row label={w().heading}>
-        <Button
-          testID="custom-service-add"
-          label={w().add}
-          disabled={preferences().customServices.length >= MAX_CUSTOM_SERVICES}
-          onPress={() =>
-            setPreference('customServices', [
-              ...preferences().customServices,
-              { id: newId(), name: newName(), baseUrl: '', model: '' },
-            ])
-          }
-        />
-      </Row>
-      <Muted>{w().hint}</Muted>
-      <If when={!preferences().customServices.length}>
-        <Muted>{w().empty}</Muted>
+    <View
+      testID={`custom-service-${props.index()}`}
+      style={{
+        gap: 6,
+        padding: 10,
+        borderRadius: 12,
+        borderWidth: 1,
+        borderColor: inUse(props.entry().id) ? colors.accent : palette().border,
+        backgroundColor: palette().card,
+      }}
+    >
+      <Field
+        testID={`custom-service-${props.index()}-name`}
+        label={w().name}
+        value={props.entry().name}
+        onSave={(name) => update(props.entry().id, { name: cleanName(name) })}
+      />
+      <Field
+        testID={`custom-service-${props.index()}-base-url`}
+        label={w().baseUrl}
+        value={props.entry().baseUrl}
+        placeholder="https://api.example.com/v1"
+        onSave={(baseUrl) => update(props.entry().id, { baseUrl: baseUrl.trim() })}
+      />
+      <Field
+        testID={`custom-service-${props.index()}-model`}
+        label={w().model}
+        value={props.entry().model}
+        onSave={(model) => update(props.entry().id, { model: model.trim() })}
+      />
+      <Field
+        testID={`custom-service-${props.index()}-key`}
+        label={w().key}
+        masked
+        value={customServiceKeys()[props.entry().id] ?? ''}
+        onSave={(key) => setCustomServiceKey(props.entry().id, key)}
+      />
+      <ModelLoader entry={props.entry} index={props.index} />
+      <If
+        when={
+          !customServiceComplete(props.entry(), customServiceKeys()[props.entry().id] ?? '') &&
+          !inUse(props.entry().id)
+        }
+      >
+        <Muted>{w().incomplete}</Muted>
       </If>
-      <Each of={preferences().customServices} key={(entry) => entry.id}>
-        {(entry, index) => (
-          <View
-            testID={`custom-service-${index()}`}
-            style={{
-              gap: 6,
-              padding: 10,
-              borderRadius: 12,
-              borderWidth: 1,
-              borderColor: inUse(entry().id) ? colors.accent : palette().border,
-              backgroundColor: palette().card,
-            }}
-          >
-            <Field
-              testID={`custom-service-${index()}-name`}
-              label={w().name}
-              value={entry().name}
-              onSave={(name) => update(entry().id, { name: cleanName(name) })}
-            />
-            <Field
-              testID={`custom-service-${index()}-base-url`}
-              label={w().baseUrl}
-              value={entry().baseUrl}
-              placeholder="https://api.example.com/v1"
-              onSave={(baseUrl) => update(entry().id, { baseUrl: baseUrl.trim() })}
-            />
-            <Field
-              testID={`custom-service-${index()}-model`}
-              label={w().model}
-              value={entry().model}
-              onSave={(model) => update(entry().id, { model: model.trim() })}
-            />
-            <Field
-              testID={`custom-service-${index()}-key`}
-              label={w().key}
-              masked
-              value={customServiceKeys()[entry().id] ?? ''}
-              onSave={(key) => setCustomServiceKey(entry().id, key)}
-            />
-            <ModelLoader entry={entry} index={index} />
-            <If
-              when={
-                !customServiceComplete(entry(), customServiceKeys()[entry().id] ?? '') &&
-                !inUse(entry().id)
-              }
-            >
-              <Muted>{w().incomplete}</Muted>
-            </If>
-            <View class="flex-row justify-end" style={{ gap: 6 }}>
-              <Button
-                testID={`custom-service-${index()}-remove`}
-                label={w().remove}
-                onPress={() => {
-                  const id = entry().id;
-                  if (inUse(id)) setPreference('service', 'auto');
-                  setCustomServiceKey(id, '');
-                  setPreference(
-                    'customServices',
-                    preferences().customServices.filter((item) => item.id !== id),
-                  );
-                }}
-              />
-              <Button
-                testID={`custom-service-${index()}-use`}
-                label={inUse(entry().id) ? w().inUse : w().use}
-                disabled={
-                  inUse(entry().id) ||
-                  !customServiceComplete(entry(), customServiceKeys()[entry().id] ?? '')
-                }
-                onPress={() => useCustomService(entry().id)}
-              />
-            </View>
-          </View>
-        )}
-      </Each>
+      <View class="flex-row justify-end" style={{ gap: 6 }}>
+        <Button
+          testID={`custom-service-${props.index()}-remove`}
+          label={w().remove}
+          onPress={() => {
+            const id = props.entry().id;
+            if (inUse(id)) setPreference('service', 'auto');
+            setCustomServiceKey(id, '');
+            setPreference(
+              'customServices',
+              preferences().customServices.filter((item) => item.id !== id),
+            );
+          }}
+        />
+        <Button
+          testID={`custom-service-${props.index()}-use`}
+          label={inUse(props.entry().id) ? w().inUse : w().use}
+          disabled={
+            inUse(props.entry().id) ||
+            !customServiceComplete(props.entry(), customServiceKeys()[props.entry().id] ?? '')
+          }
+          onPress={() => useCustomService(props.entry().id)}
+        />
+      </View>
     </View>
   );
 }

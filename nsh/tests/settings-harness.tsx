@@ -4,7 +4,7 @@ import { startBackend } from '../src/backend';
 import { loadTargetLanguage } from '../src/languages';
 import type { PageGeometry } from '../src/reader/types';
 import { settingsOpen } from '../src/session';
-import { SettingsPanel } from '../src/settings/SettingsPanel';
+import { SettingsPanel, SettingsWindow } from '../src/settings/SettingsPanel';
 import { setCurrentPage } from '../src/translation/scheduler';
 import { TranslationLayer } from '../src/translation/TranslationLayer';
 
@@ -58,7 +58,10 @@ setCurrentPage(0);
 void loadTargetLanguage();
 void startBackend();
 mount(() => (
-  <Window id="main" title="Settings" defaultSize={{ width: 1280, height: 860 }}>
-    {Harness}
-  </Window>
+  <>
+    <Window id="main" title="Settings" defaultSize={{ width: 1280, height: 860 }}>
+      {Harness}
+    </Window>
+    <SettingsWindow />
+  </>
 ));

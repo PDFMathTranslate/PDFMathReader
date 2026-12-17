@@ -1,10 +1,23 @@
-import { effect, type InputRef, keymap, signal, Text, untracked, View } from 'nsh';
+import {
+  cleanup,
+  effect,
+  Image,
+  type InputRef,
+  keymap,
+  signal,
+  Text,
+  untracked,
+  View,
+  type ViewRef,
+} from 'nsh';
 import { Input } from 'nsh/base';
 import type { PdfInfo } from 'pdf-native';
 import { targetLanguage } from '../languages';
 import { searchOpen, toolbarHeight } from '../session';
 import { symbols } from '../shell/symbols';
-import { cards, chrome, colors } from '../shell/theme';
+import { createFocusGroup, HORIZONTAL_WRAP_ENDS } from '../shell/focus-group';
+import { preferences } from '../settings/preferences';
+import { cards, chrome, colors, solid } from '../shell/theme';
 import { showTranslations } from '../translation/state';
 import { Icon } from '../ui';
 import { glassStyle, PANEL_OUT_MS, panelMotion, presence } from '../ui-glass';
@@ -34,7 +47,11 @@ const cardStyle = () => ({
   padding: 14,
   gap: 12,
   borderRadius: 16,
+  ...(preferences().reduceTransparency ? { backgroundColor: solid.chrome } : {}),
 });
+
+/** ← and →, Home and End across the search modes, as Electron's `moveMode`. */
+const modeArrows = createFocusGroup(HORIZONTAL_WRAP_ENDS);
 
 function ModeControl(props: { search: () => DocumentSearch }) {
   return (
@@ -47,25 +64,42 @@ function ModeControl(props: { search: () => DocumentSearch }) {
         gap: 2,
         padding: 3,
         minHeight: 32,
-        borderRadius: 999,
+        borderRadius: 8,
         backgroundColor: cards.segmentTrack,
+        boxShadow: 'inset 0 0 0 1px rgba(128,128,128,0.1)',
       }}
     >
       <Each of={[...SEARCH_MODES]} key={(mode) => mode}>
         {(mode) => {
           const selected = () => props.search().mode() === mode();
+          const index = () => SEARCH_MODES.indexOf(mode());
+          let node: ViewRef | undefined;
+          cleanup(() => modeArrows.release(untracked(index), node));
           return (
             <View
               testID={`search-mode-${mode()}`}
               role="radio"
+              focusable
+              ref={(view: ViewRef) => {
+                node = view;
+                modeArrows.register(untracked(index), view);
+              }}
+              {...modeArrows.focusHandlers(
+                index,
+                () => SEARCH_MODES.length,
+                (target) => props.search().mode.set(SEARCH_MODES[target]),
+              )}
               accessibilityLabel={s(mode())}
               accessibilityState={{ checked: selected() }}
-              onPress={() => props.search().mode.set(mode())}
+              onPress={() => {
+                node?.focus();
+                props.search().mode.set(mode());
+              }}
               class="flex-1 items-center justify-center"
               style={{
                 minHeight: 26,
                 paddingHorizontal: 10,
-                borderRadius: 999,
+                borderRadius: 6,
                 backgroundColor: selected() ? cards.segment : 'transparent',
                 boxShadow: selected() ? '0 1px 3px rgba(0,0,0,0.14)' : undefined,
               }}
@@ -90,7 +124,7 @@ function ModeControl(props: { search: () => DocumentSearch }) {
 function NavButton(props: {
   testID: string;
   label: string;
-  icon: (typeof symbols)['chevronUp'];
+  icon: (typeof symbols)['searchNext'];
   disabled: boolean;
   onPress: () => void;
 }) {
@@ -103,9 +137,9 @@ function NavButton(props: {
       onPress={() => !props.disabled && props.onPress()}
       class="items-center justify-center"
       hoverStyle={{ backgroundColor: chrome.pressed }}
-      style={{ width: 32, height: 30, opacity: props.disabled ? 0.4 : 1 }}
+      style={{ width: 29.5, height: 30, opacity: props.disabled ? 0.5 : 1 }}
     >
-      <Icon src={props.icon} size={14} color={colors.text} />
+      <Image src={props.icon} style={{ width: 12, height: 16, tintColor: colors.text }} />
     </View>
   );
 }
@@ -118,6 +152,8 @@ function NavButton(props: {
  * clears the highlights. */
 export function SearchBar(props: { doc: () => PdfInfo }) {
   let field: InputRef | undefined;
+  /** Whether the field has focus: Electron's `:focus-within` ring. */
+  const fieldFocused = signal(false);
   let composing = false;
   const search = () => searchFor(props.doc().id);
   const close = () => searchOpen.set(false);
@@ -159,14 +195,11 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
     const current = search();
     const failure = current.failure();
     if (failure) return s(failure);
+    if (current.busy()) return s('searching');
     if (!current.query().trim()) return '';
     const hits = current.hits();
-    if (!hits.length) return current.busy() ? s('searching') : s('noMatches');
-    return s('found', {
-      current: current.index() + 1,
-      total: hits.length,
-      pages: current.byPage().size,
-    });
+    if (!hits.length) return s('noMatches');
+    return s('foundPages', { count: current.byPage().size });
   };
 
   const shown = presence(() => searchOpen() || null, PANEL_OUT_MS);
@@ -186,16 +219,17 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
               class="flex-row items-center"
               style={{
                 height: 40,
-                gap: 8,
-                paddingLeft: 14,
+                gap: 2,
+                paddingLeft: 11.5,
                 paddingRight: 8,
                 borderRadius: 999,
                 backgroundColor: cards.field,
-                borderWidth: 1,
-                borderColor: cards.fieldBorder,
+                boxShadow: fieldFocused()
+                  ? '0 0 0 3px rgba(107,136,151,0.72)'
+                  : `0 0 0 1px ${cards.fieldBorder}`,
               }}
             >
-              <Icon src={symbols.magnifyingglass} size={16} color={colors.secondary} />
+              <Icon src={symbols.magnifyingglass} size={21} color={colors.text} />
               <Input
                 testID="search-field"
                 ref={(node) => (field = node)}
@@ -207,6 +241,8 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
                 autoCapitalize="none"
                 returnKeyType="search"
                 submitBehavior="submit"
+                onFocus={() => fieldFocused.set(true)}
+                onBlur={() => fieldFocused.set(false)}
                 onChange={({ value }) => search().query.set(value)}
                 onCompositionChange={(event) => {
                   composing = event.composing;
@@ -250,15 +286,22 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
                 <NavButton
                   testID="search-previous"
                   label={s('previousMatch')}
-                  icon={symbols.chevronUp}
+                  icon={symbols.searchPrevious}
                   disabled={!search().hits().length}
                   onPress={() => step(-1)}
                 />
-                <View style={{ width: 1, height: 18, backgroundColor: cards.divider }} />
+                <View
+                  style={{
+                    width: 1,
+                    height: 18,
+                    backgroundColor: cards.divider,
+                    opacity: search().hits().length ? 1 : 0.5,
+                  }}
+                />
                 <NavButton
                   testID="search-next"
                   label={s('nextMatch')}
-                  icon={symbols.chevronDown}
+                  icon={symbols.searchNext}
                   disabled={!search().hits().length}
                   onPress={() => step(1)}
                 />

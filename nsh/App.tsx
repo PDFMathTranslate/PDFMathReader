@@ -15,8 +15,9 @@ import { restoreSession } from './src/navigation/restore';
 import { APP_VERSION } from './src/settings/pages/AboutPage';
 import { startUpdates } from './src/updates/app-updates';
 import { ReaderView } from './src/reader/ReaderView';
-import { SettingsPanel } from './src/settings/SettingsPanel';
-import { appGlassMenu, GlassMenu, liquidGlass } from './src/ui-glass';
+import { SettingsPanel, SettingsWindow } from './src/settings/SettingsPanel';
+import { uiDirection } from './src/i18n/languages';
+import { appGlassMenu, GlassMenu, liquidGlass, windowFill, windowMaterial } from './src/ui-glass';
 import {
   activeTab,
   currentDocument,
@@ -39,6 +40,7 @@ import {
 } from './src/shell/motion';
 import { refreshPdfApplications } from './src/shell/open-with';
 import { colors, glass, solid } from './src/shell/theme';
+import { Toast } from './src/shell/Toast';
 import { Toolbar } from './src/shell/Toolbar';
 import { TranslationDialogs } from './src/translation/TranslationDialogs';
 import {
@@ -154,7 +156,11 @@ function App() {
     <View
       testID="app"
       class="flex-1"
-      style={{ backgroundColor: liquidGlass() ? 'transparent' : solid.chrome }}
+      macos={windowMaterial()}
+      style={{
+        backgroundColor: windowFill(),
+        direction: uiDirection(),
+      }}
       onFileDrop={(event) => void openPaths(event.uris)}
     >
       <TabContent />
@@ -195,6 +201,7 @@ function App() {
         )}
       </If>
       <TranslationDialogs />
+      <Toast />
     </View>
   );
 }
@@ -202,24 +209,26 @@ function App() {
 setUp();
 setWindowContent(App);
 mount(() => (
-  <Window
-    id="main"
-    title={windowTitle('main')}
-    {...DOCUMENT_WINDOW}
-    titleBar={{
-      style: 'hidden',
-      height: 64,
-      controlsOffset: { x: 18, y: 24 },
-      controls: immersiveHeaderHidden() ? 'app' : 'system',
-    }}
-    restoreBounds
-    open={mainWindowOpen()}
-    onFocusChange={({ focused }) => windowFocused('main', focused)}
-    onOpenChange={({ open }) => {
-      mainWindowOpen.set(open);
-      if (!open) windowClosed('main', focusedWindow()?.id);
-    }}
-  >
-    {() => <WindowContent id="main" />}
-  </Window>
+  <>
+    <Window
+      id="main"
+      title={windowTitle('main')}
+      {...DOCUMENT_WINDOW}
+      titleBar={{
+        style: 'hidden',
+        height: 64,
+        controlsOffset: { x: 18, y: 24 },
+        controls: immersiveHeaderHidden() ? 'app' : 'system',
+      }}
+      open={mainWindowOpen()}
+      onFocusChange={({ focused }) => windowFocused('main', focused)}
+      onOpenChange={({ open }) => {
+        mainWindowOpen.set(open);
+        if (!open) windowClosed('main', focusedWindow()?.id);
+      }}
+    >
+      {() => <WindowContent id="main" />}
+    </Window>
+    <SettingsWindow />
+  </>
 ));

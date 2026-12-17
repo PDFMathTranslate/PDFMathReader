@@ -14,7 +14,7 @@ export const KEYS = {
   open: 'mod+o',
   library: 'mod+shift+l',
   closeDocument: 'mod+w',
-  closeWindow: 'mod+shift+w',
+  closeWindow: 'ctrl+w',
   settings: 'mod+,',
   undo: 'mod+z',
   redo: 'mod+shift+z',

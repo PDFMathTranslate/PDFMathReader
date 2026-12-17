@@ -76,7 +76,10 @@ export function refreshEngines(): Promise<void> {
  * backend finds none (both from the network: astral.sh, PyPI and, for Fast,
  * GitHub). Resolves with the kernel's state; the failure is also kept in
  * `engineAvailability().error`. */
-export async function installEngine(id: Exclude<EngineId, 'pdf_inspector'>): Promise<EngineState> {
+export async function installEngine(
+  id: Exclude<EngineId, 'pdf_inspector'>,
+  options: { reinstall?: boolean; source?: 'release' | 'git' } = {},
+): Promise<EngineState> {
   if (untracked(engineAvailability).installing) throw new Error('An installation is running.');
   const set = (installing: EngineAvailability['installing'], error: string | null = null) =>
     engineAvailability.update((state) => ({ ...state, installing, error }));
@@ -87,7 +90,7 @@ export async function installEngine(id: Exclude<EngineId, 'pdf_inspector'>): Pro
       engineAvailability.update((state) => ({ ...state, uv }));
     }
     set(id);
-    const state = await installEngineRuntime(id);
+    const state = await installEngineRuntime(id, options);
     engineAvailability.update((current) => ({
       ...current,
       engines: { ...current.engines, [id]: state },

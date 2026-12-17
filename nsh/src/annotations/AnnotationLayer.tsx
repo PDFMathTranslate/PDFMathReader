@@ -23,7 +23,29 @@ import { openQuickGlossary } from '../translation/commands';
 import { pageTranslation } from '../translation/scheduler';
 import { type ParagraphDetail, selectedParagraph, shownParagraphs } from '../translation/state';
 import { tr } from '../translation/strings';
-import { createGlassMenu, GlassMenu, glassStyle, POPOVER_MS, presence } from '../ui-glass';
+import {
+  createGlassMenu,
+  GlassMenu,
+  type GlassMenuEntry,
+  glassStyle,
+  POPOVER_MS,
+  presence,
+} from '../ui-glass';
+import {
+  confirmAnnotationDelete,
+  copyEmail,
+  detectEmails,
+  detectLinks,
+  discussWithAI,
+  linkLabel,
+  lookUp,
+  openLink,
+  paraphrasePrompt,
+  searchInDocument,
+  searchWeb,
+  shareText,
+  textActionLabel,
+} from '../shell/text-actions';
 import { CommentEditor, CommentReader } from './CommentPopovers';
 import {
   caretAt,
@@ -483,44 +505,161 @@ export function AnnotationLayer(props: PageLayerProps) {
       return hits(rangeBoxes(text, from, to), point.x, point.y, 2);
     }) ?? null;
 
+  /** Electron's page annotation menu (`previewAnnotations:contextMenu`): Copy, Share, for a
+   * highlight the searches and the glossary, the AI items, then Edit Comment… for a comment and
+   * Delete. */
+  const annotationMenu = (hit: Annotation, at: { x: number; y: number }): GlassMenuEntry[] => {
+    const text = [hit.text, hit.comment].filter(Boolean).join('\n\n');
+    return [
+      {
+        label: textActionLabel('copy'),
+        testID: 'menu-copy',
+        onSelect: () => void Clipboard.writeText(text).catch(() => undefined),
+      },
+      {
+        label: textActionLabel('share'),
+        testID: 'menu-share',
+        onSelect: () => shareText(text, at),
+      },
+      ...(hit.kind === 'highlight'
+        ? ([
+            {
+              label: textActionLabel('searchInDocument'),
+              testID: 'menu-search-document',
+              onSelect: () => searchInDocument(hit.text),
+            },
+            {
+              label: textActionLabel('addToGlossary'),
+              testID: 'menu-add-to-glossary',
+              onSelect: () => openQuickGlossary(hit.text),
+            },
+            {
+              label: textActionLabel('searchOnGoogle'),
+              testID: 'menu-search-google',
+              onSelect: () => searchWeb('google', hit.text),
+            },
+            {
+              label: textActionLabel('searchOnScholar'),
+              testID: 'menu-search-scholar',
+              onSelect: () => searchWeb('scholar', hit.text),
+            },
+          ] as GlassMenuEntry[])
+        : []),
+      {
+        label: textActionLabel('aiChat'),
+        testID: 'menu-ai-chat',
+        onSelect: () => void discussWithAI(text, at),
+      },
+      {
+        label: textActionLabel('paraphrase'),
+        testID: 'menu-paraphrase',
+        onSelect: () => void discussWithAI(paraphrasePrompt(hit.text, hit.comment), at),
+      },
+      'separator',
+      ...(hit.kind === 'comment'
+        ? ([
+            {
+              label: textActionLabel('editComment'),
+              testID: 'menu-edit-comment',
+              onSelect: () => commentEditor.set(hit.id),
+            },
+          ] as GlassMenuEntry[])
+        : []),
+      {
+        label: textActionLabel('delete'),
+        testID: 'menu-delete',
+        onSelect: () =>
+          void confirmAnnotationDelete(hit.kind).then((confirmed) => {
+            if (confirmed) removeAnnotation(hit.id);
+          }),
+      },
+    ];
+  };
+
+  /** Electron's selected-text menu (`window-controller.mjs`, reading mode): links and e-mail
+   * addresses found in it, Copy, Select All, the glossary, Search in Document, the AI items,
+   * Look Up Selection and the web searches. */
+  const selectionMenu = (text: string, at: { x: number; y: number }): GlassMenuEntry[] => {
+    const links = detectLinks(text);
+    const emails = detectEmails(text);
+    const open = textActionLabel('openLink');
+    const copyLabel = textActionLabel('copyEmail');
+    return [
+      ...links.map((url) => ({
+        label: links.length === 1 ? open : `${open}: ${linkLabel(url)}`,
+        onSelect: () => openLink(url),
+      })),
+      ...emails.map((email) => ({
+        label: emails.length === 1 ? copyLabel : `${copyLabel}: ${email}`,
+        onSelect: () => copyEmail(email),
+      })),
+      ...(links.length || emails.length ? (['separator'] as GlassMenuEntry[]) : []),
+      { label: textActionLabel('copy'), testID: 'menu-copy', onSelect: copySelection },
+      { label: textActionLabel('selectAll'), testID: 'menu-select-all', onSelect: selectAllText },
+      'separator',
+      {
+        label: textActionLabel('addToGlossary'),
+        testID: 'menu-add-to-glossary',
+        onSelect: () => openQuickGlossary(text),
+      },
+      {
+        label: textActionLabel('searchInDocument'),
+        testID: 'menu-search-document',
+        onSelect: () => searchInDocument(text),
+      },
+      {
+        label: textActionLabel('paraphrase'),
+        testID: 'menu-paraphrase',
+        onSelect: () => void discussWithAI(paraphrasePrompt(text), at),
+      },
+      {
+        label: textActionLabel('aiChat'),
+        testID: 'menu-ai-chat',
+        onSelect: () => void discussWithAI(text, at),
+      },
+      'separator',
+      {
+        label: textActionLabel('lookUp'),
+        testID: 'menu-look-up',
+        onSelect: () => lookUp(text, at),
+      },
+      'separator',
+      {
+        label: textActionLabel('searchOnGoogle'),
+        testID: 'menu-search-google',
+        onSelect: () => searchWeb('google', text),
+      },
+      {
+        label: textActionLabel('searchOnScholar'),
+        testID: 'menu-search-scholar',
+        onSelect: () => searchWeb('scholar', text),
+      },
+    ];
+  };
+
+  /** Select All in the selected-text menu: all the text of the surface the selection is on. */
+  const selectAllText = () => {
+    const current = ownSelection();
+    const text = activeText();
+    if (!current || !text) return;
+    selection.set({ ...current, anchor: 0, focus: text.text.length });
+    openForSelection();
+  };
+
   const onContextMenu = (event: ContextMenuEvent) => {
     const point = {
       x: event.position.x / scale(),
       y: expandY(page(), event.position.y / scale()),
     };
     const hit = annotationsShown() ? highlightAt(point.x, point.y) : undefined;
+    const at = event.pagePosition;
     if (hit) {
       toolbar.set(null);
-      contextMenu.open(
-        [
-          {
-            label: strings().copy,
-            testID: 'menu-copy',
-            onSelect: () => void Clipboard.writeText(hit.text).catch(() => undefined),
-          },
-          'separator',
-          {
-            label: strings().deleteItem,
-            testID: 'menu-delete',
-            onSelect: () => removeAnnotation(hit.id),
-          },
-        ],
-        event.pagePosition,
-      );
-    } else if (selectionUnder(point)) {
+      contextMenu.open(annotationMenu(hit, at), at);
+    } else if (selectionUnder(point) && preferences().interactionMode === 'reading') {
       selection.set(selectionUnder(point));
       toolbar.set(null);
-      contextMenu.open(
-        [
-          { label: strings().copy, testID: 'menu-copy', onSelect: copySelection },
-          {
-            label: tr('addToGlossary'),
-            testID: 'menu-add-to-glossary',
-            onSelect: () => openQuickGlossary(textOfSelection()),
-          },
-        ],
-        event.pagePosition,
-      );
+      contextMenu.open(selectionMenu(textOfSelection(), at), at);
     } else {
       const paragraph = paragraphAt(point);
       if (!paragraph) return;

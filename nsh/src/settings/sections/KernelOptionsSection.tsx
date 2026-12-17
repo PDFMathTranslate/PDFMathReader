@@ -1,8 +1,8 @@
 import { computed, effect, resource, untracked } from 'nsh';
 import { engineAdvancedOptions, errorMessage, type KernelOption } from '../../backend';
 import { activeEngine, engineAvailability } from '../../translation/engines';
-import { kernelChoiceText, kernelOptionText } from '../../translation/kernelOptionStrings';
-import { uiLanguage } from '../../shell/strings';
+import { kernelChoiceTexts, kernelOptionTexts } from '../../translation/kernelOptionStrings';
+import { localize } from '../../i18n/localize';
 import { Button, Muted, PopUp, Row, Toggle, TextField } from '../controls';
 import {
   preferences,
@@ -38,7 +38,10 @@ const words = {
   },
 };
 
-const w = (key: keyof (typeof words)['en']) => words[uiLanguage()][key];
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/KernelOptionsSection', words.zh, words.en);
+
+const w = (key: keyof (typeof words)['en']) => wordsNow()[key];
 
 /** Options edited elsewhere in Electron (service prompt, Performance's GPU switch); the schema
  * list skips them and Restore Defaults keeps them. */
@@ -140,12 +143,12 @@ function sameMap(left: Record<string, unknown>, right: Record<string, unknown>):
 }
 
 function optionText(option: KernelOption, field: 'label' | 'help'): string {
-  return kernelOptionText[option.id]?.[uiLanguage()]?.[field] ?? option[field] ?? '';
+  return kernelOptionTexts()[option.id]?.[field] ?? option[field] ?? '';
 }
 
 function choiceText(option: KernelOption, choice: string | number): string {
   if (!['primary_font_family', 'backend'].includes(option.id)) return String(choice);
-  return kernelChoiceText[String(choice)]?.[uiLanguage()] ?? String(choice);
+  return kernelChoiceTexts()[String(choice)] ?? String(choice);
 }
 
 /** Settings › Advanced › Mode settings: Electron's `AdvancedSettings.vue` for the active Python

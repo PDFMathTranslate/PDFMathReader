@@ -4,7 +4,7 @@ import { pagesPerRow } from '../reader/mode';
 import { activeTab, PAGE_FRAME, pageAreaWidth, pageScale, toolbarHeight } from '../session';
 import { PAGE_GUTTER } from '../shell/theme';
 
-/** A box in the page area's frame (the gallery fills the same area as the reader's pages). */
+/** A box in the gallery's frame: the whole workspace under the toolbar, sidebar included. */
 export interface Frame {
   x: number;
   y: number;
@@ -25,6 +25,14 @@ export function setReaderPageFrames(frames: ReaderPageFrames | null): void {
   readerFrames = frames;
 }
 
+let pageAreaLeft: () => number = () => 0;
+
+/** Tells the gallery where the page area starts: the gallery covers the sidebar as well, as
+ * Electron's `.page-gallery { inset: 0 }`, so the reader's pages sit that far into its frame. */
+export function setPageAreaLeft(left: () => number): void {
+  pageAreaLeft = left;
+}
+
 /** The pages of a row of the reader, and the page's place in it. */
 function rowOf(index: number, count: number) {
   const row = Math.floor(index / count);
@@ -43,7 +51,7 @@ function pageBox(doc: PdfInfo, index: number, top: number): Frame {
   for (let each = 0; each < column; each++) left += widths[each] + PAGE_GUTTER;
   const size = doc.pages[index];
   return {
-    x: left + PAGE_FRAME / 2,
+    x: untracked(pageAreaLeft) + left + PAGE_FRAME / 2,
     y: top + PAGE_FRAME / 2,
     width: size.width * scale,
     height: size.height * scale,

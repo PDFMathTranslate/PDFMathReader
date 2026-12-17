@@ -1,21 +1,20 @@
-import { createMotion, effect, Text, View } from 'nsh';
+import { createMotion, effect, keymap, Text, View } from 'nsh';
 import { annotationsVisible, hasAnnotations } from '../annotations/state';
 import { immersiveHeaderHidden } from '../navigation/immersive';
-import { toggleViewMode, viewMode } from '../reader/mode';
 import {
   currentDocument,
   currentPage,
+  fullScreen,
   searchOpen,
   sidebarVisible,
   TAB_BAR_HEIGHT,
   tabBarVisible,
   toolbarHeight,
 } from '../session';
-import galleryIcon from '../tabs/icons/grid.svg';
-import { tabText } from '../tabs/strings';
 import { CompanionConnectionsButton } from '../companion/CompanionConnections';
 import { KernelToolbarItems } from '../translation/KernelToolbarItems';
 import { toggleSettings } from '../settings/SettingsPanel';
+import { key, type ShortcutId } from '../settings/shortcuts';
 import { TabBar } from '../tabs/TabBar';
 import { TranslationProgressRing, translationProgressLabel } from '../translation/ProgressRing';
 import { translationPercent } from '../translation/scheduler';
@@ -24,15 +23,13 @@ import { ChromeButton } from './ChromeButton';
 import { MOTION_CURVE, MOTION_MS, slow, toggleSidebar } from './motion';
 import { t } from './strings';
 import { symbols } from './symbols';
-import { liquidGlass } from '../settings/preferences';
-import { chrome, colors, glass, solid } from './theme';
+import { liquidGlass, preferences } from '../settings/preferences';
+import { chrome, colors, fills, glass, solid } from './theme';
+import { TITLEBAR_OVERHANG } from './TitlebarWash';
 
 export function documentTitle(title: string): string {
   return title.toLowerCase().endsWith('.pdf') ? title : `${title}.pdf`;
 }
-
-/** How far the titlebar's blur reaches below the bar, as Electron's `inset: 0 0 -28px`. */
-const BLUR_OVERHANG = 28;
 
 /** Electron's seven blur levels (`progressive-titlebar.css`): each layer's radius, and where its
  * mask stays opaque and where it has faded out, in percent from the top. */
@@ -56,7 +53,7 @@ function ProgressiveTitlebar() {
         testID="titlebar-blur"
         class="absolute left-0 right-0 top-0"
         style={{
-          height: toolbarHeight() + BLUR_OVERHANG,
+          height: toolbarHeight() + TITLEBAR_OVERHANG,
           pointerEvents: 'none',
           backgroundImage: glass.titlebarTint,
         }}
@@ -76,8 +73,9 @@ function ProgressiveTitlebar() {
   );
 }
 
-/** The titlebar with Liquid Glass off: Electron's solid `.toolbar` fill (`#fcfcfc` / `#28282b`)
- * with a hairline under it, so the pages no longer show through. */
+/** The titlebar with Liquid Glass off: Electron's `.content-glass .toolbar`, a translucent fill
+ * over a blur of the pages under it; under Reduce transparency opaque (`#fcfcfc` / `#28282b`) with
+ * a hairline. */
 function SolidTitlebar() {
   return (
     <View
@@ -86,12 +84,20 @@ function SolidTitlebar() {
       style={{
         height: toolbarHeight(),
         pointerEvents: 'none',
-        backgroundColor: solid.chrome,
-        borderBottomWidth: 1,
-        borderColor: solid.innerEdge,
+        backgroundColor: fills.toolbar,
+        ...(preferences().reduceTransparency
+          ? { borderBottomWidth: 1, borderColor: solid.innerEdge }
+          : { backdropFilter: 'blur(20px) saturate(125%)' }),
       }}
     />
   );
+}
+
+/** Electron's `toolbarHint`: the tooltip with the command's current shortcut after it, as
+ * "Search original or translated text (⌘F)", or bare when the user removed the shortcut. */
+export function toolbarHint(description: string, id: ShortcutId): string {
+  const keystroke = key(id);
+  return keystroke ? `${description} (${keymap.label(keystroke)})` : description;
 }
 
 /** Show Original / Translation, with Electron's progress ring, filled to the queue's share
@@ -103,15 +109,16 @@ function TranslationButton() {
       lens
       testID="translation-toggle"
       icon={symbols.bookClosed}
-      label={
+      label={t('translationToggle')}
+      tooltip={
         (busy() && translationProgressLabel()) ||
-        (showTranslations() ? t('showOriginal') : t('showTranslated'))
+        toolbarHint(showTranslations() ? t('showOriginal') : t('showTranslated'), 'showTranslation')
       }
       pressed={showTranslations()}
       color={showTranslations() ? colors.accent : colors.secondary}
       onPress={() => showTranslations.update((shown) => !shown)}
     >
-      {busy() ? <TranslationProgressRing size={18} /> : undefined}
+      {busy() ? <TranslationProgressRing size={22} /> : undefined}
     </ChromeButton>
   );
 }
@@ -154,13 +161,14 @@ function Title() {
  * glass lens of its own. */
 export function Toolbar() {
   return (
-    <If when={!immersiveHeaderHidden()}>
+    <If when={!immersiveHeaderHidden() && !fullScreen()}>
       <ToolbarBar />
     </If>
   );
 }
 
-/** The toolbar's row, gone while the immersive header hides it. */
+/** The toolbar's row, gone while the immersive header hides it and in full screen (Electron's
+ * `.is-fullscreen .toolbar`, with the tab bar in it). */
 function ToolbarBar() {
   return (
     <View
@@ -178,18 +186,22 @@ function ToolbarBar() {
       }}
     >
       <ProgressiveTitlebar />
-      <View style={{ width: 38, height: 34 }}>
-        <If when={currentDocument()}>
+      <If when={currentDocument()}>
+        <View style={{ width: 36, height: 34 }}>
           <ChromeButton
             lens
             testID="sidebar-toggle"
             icon={symbols.sidebarLeft}
-            label={sidebarVisible() ? t('hideThumbnails') : t('showThumbnails')}
+            label={t('toggleSidebar')}
+            tooltip={toolbarHint(
+              sidebarVisible() ? t('hideThumbnails') : t('showThumbnails'),
+              'toggleSidebar',
+            )}
             expanded={sidebarVisible()}
             onPress={toggleSidebar}
           />
-        </If>
-      </View>
+        </View>
+      </If>
       <View class="flex-1 justify-center" style={{ minWidth: 0, gap: 1 }}>
         <Title />
         <If when={currentDocument()}>
@@ -204,17 +216,8 @@ function ToolbarBar() {
           )}
         </If>
       </View>
-      <If when={currentDocument()}>
-        <View class="flex-row items-center" style={{ gap: 8 }}>
-          <ChromeButton
-            lens
-            testID="gallery-toggle"
-            icon={galleryIcon}
-            label={tabText('pageGallery')}
-            pressed={viewMode() === 'gallery'}
-            color={viewMode() === 'gallery' ? colors.accent : colors.secondary}
-            onPress={toggleViewMode}
-          />
+      <View class="flex-row items-center" style={{ gap: 8 }}>
+        <If when={currentDocument()}>
           <If when={hasAnnotations()}>
             <ChromeButton
               lens
@@ -225,26 +228,30 @@ function ToolbarBar() {
               onPress={() => annotationsVisible.update((shown) => !shown)}
             />
           </If>
-          <KernelToolbarItems />
+        </If>
+        <KernelToolbarItems />
+        <If when={currentDocument()}>
           <TranslationButton />
           <ChromeButton
             lens
             testID="search-toggle"
             icon={symbols.magnifyingglass}
             label={t('search')}
+            tooltip={toolbarHint(t('searchHint'), 'find')}
             pressed={searchOpen()}
             onPress={() => searchOpen.update((open) => !open)}
           />
-          <CompanionConnectionsButton />
-          <ChromeButton
-            lens
-            testID="settings-toggle"
-            icon={symbols.gearshape}
-            label={t('settings')}
-            onPress={toggleSettings}
-          />
-        </View>
-      </If>
+        </If>
+        <CompanionConnectionsButton />
+        <ChromeButton
+          lens
+          testID="settings-toggle"
+          icon={symbols.gearshape}
+          label={t('settings')}
+          tooltip={toolbarHint(t('settingsHint'), 'settings')}
+          onPress={toggleSettings}
+        />
+      </View>
       <If when={tabBarVisible()}>
         <TabBar />
       </If>

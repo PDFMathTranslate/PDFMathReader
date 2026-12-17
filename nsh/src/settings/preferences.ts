@@ -7,61 +7,63 @@ import {
   type ReadingAidPreferences,
 } from '../aids/options';
 import { DEFAULT_DISPLAY, type DisplayPreferences, parseDisplay } from '../aids/display-options';
+import { SUPPORTED_UI_LANGUAGES } from '../i18n/generated/options';
+import { setOpaqueSource } from '../shell/theme';
 
-/** Translation languages by the names the backend's routes take, each with
- * its own name. The order is the Electron app's (`shared/translation/languages.mjs`). */
+/** Translation languages by the names the backend's routes take
+ * (`languageName` in `language-names.ts` shows them). The order is the Electron app's (`shared/translation/languages.mjs`). */
 export const LANGUAGES = [
-  { name: 'Simplified Chinese', label: '简体中文' },
-  { name: 'Traditional Chinese', label: '繁體中文' },
-  { name: 'English', label: 'English' },
-  { name: 'Japanese', label: '日本語' },
-  { name: 'Korean', label: '한국어' },
-  { name: 'French', label: 'Français' },
-  { name: 'German', label: 'Deutsch' },
-  { name: 'Spanish', label: 'Español' },
-  { name: 'Russian', label: 'Русский' },
-  { name: 'Italian', label: 'Italiano' },
-  { name: 'Portuguese', label: 'Português' },
-  { name: 'Brazilian Portuguese', label: 'Português (Brasil)' },
-  { name: 'Traditional Chinese (Hong Kong)', label: '繁體中文（香港）' },
-  { name: 'Polish', label: 'Polski' },
-  { name: 'Dutch', label: 'Nederlands' },
-  { name: 'Ukrainian', label: 'Українська' },
-  { name: 'Czech', label: 'Čeština' },
-  { name: 'Romanian', label: 'Română' },
-  { name: 'Hungarian', label: 'Magyar' },
-  { name: 'Slovak', label: 'Slovenčina' },
-  { name: 'Croatian', label: 'Hrvatski' },
-  { name: 'Slovenian', label: 'Slovenščina' },
-  { name: 'Bulgarian', label: 'Български' },
-  { name: 'Serbian', label: 'Српски' },
-  { name: 'Greek', label: 'Ελληνικά' },
-  { name: 'Swedish', label: 'Svenska' },
-  { name: 'Danish', label: 'Dansk' },
-  { name: 'Norwegian', label: 'Norsk' },
-  { name: 'Finnish', label: 'Suomi' },
-  { name: 'Icelandic', label: 'Íslenska' },
-  { name: 'Estonian', label: 'Eesti' },
-  { name: 'Latvian', label: 'Latviešu' },
-  { name: 'Lithuanian', label: 'Lietuvių' },
-  { name: 'Turkish', label: 'Türkçe' },
-  { name: 'Vietnamese', label: 'Tiếng Việt' },
-  { name: 'Indonesian', label: 'Bahasa Indonesia' },
-  { name: 'Malay', label: 'Bahasa Melayu' },
-  { name: 'Filipino', label: 'Filipino' },
-  { name: 'Thai', label: 'ไทย' },
-  { name: 'Catalan', label: 'Català' },
-  { name: 'Irish', label: 'Gaeilge' },
-  { name: 'Albanian', label: 'Shqip' },
-  { name: 'Afrikaans', label: 'Afrikaans' },
-  { name: 'Swahili', label: 'Kiswahili' },
-  { name: 'Armenian', label: 'Հայերեն' },
-  { name: 'Georgian', label: 'ქართული' },
-  { name: 'Mongolian', label: 'Монгол' },
-  { name: 'Arabic', label: 'العربية' },
-  { name: 'Hebrew', label: 'עברית' },
-  { name: 'Hindi', label: 'हिन्दी' },
-  { name: 'Persian', label: 'فارسی' },
+  { name: 'Simplified Chinese' },
+  { name: 'Traditional Chinese' },
+  { name: 'English' },
+  { name: 'Japanese' },
+  { name: 'Korean' },
+  { name: 'French' },
+  { name: 'German' },
+  { name: 'Spanish' },
+  { name: 'Russian' },
+  { name: 'Italian' },
+  { name: 'Portuguese' },
+  { name: 'Brazilian Portuguese' },
+  { name: 'Traditional Chinese (Hong Kong)' },
+  { name: 'Polish' },
+  { name: 'Dutch' },
+  { name: 'Ukrainian' },
+  { name: 'Czech' },
+  { name: 'Romanian' },
+  { name: 'Hungarian' },
+  { name: 'Slovak' },
+  { name: 'Croatian' },
+  { name: 'Slovenian' },
+  { name: 'Bulgarian' },
+  { name: 'Serbian' },
+  { name: 'Greek' },
+  { name: 'Swedish' },
+  { name: 'Danish' },
+  { name: 'Norwegian' },
+  { name: 'Finnish' },
+  { name: 'Icelandic' },
+  { name: 'Estonian' },
+  { name: 'Latvian' },
+  { name: 'Lithuanian' },
+  { name: 'Turkish' },
+  { name: 'Vietnamese' },
+  { name: 'Indonesian' },
+  { name: 'Malay' },
+  { name: 'Filipino' },
+  { name: 'Thai' },
+  { name: 'Catalan' },
+  { name: 'Irish' },
+  { name: 'Albanian' },
+  { name: 'Afrikaans' },
+  { name: 'Swahili' },
+  { name: 'Armenian' },
+  { name: 'Georgian' },
+  { name: 'Mongolian' },
+  { name: 'Arabic' },
+  { name: 'Hebrew' },
+  { name: 'Hindi' },
+  { name: 'Persian' },
 ] as const;
 
 /** Translation kernels, as Electron's kernel mode switcher lists them. Fast and Precise are the
@@ -72,8 +74,8 @@ export type Engine = (typeof ENGINES)[number];
 export const SUPPORTED_ENGINES: readonly Engine[] = ENGINES;
 
 /** The services `/api/translate` takes for `pdf_inspector`
- * (`server/translation/provider-runtime.mjs`). ChatGPT Subscription needs the
- * Electron app's sign-in, so it is listed but cannot be chosen. */
+ * (`server/translation/provider-runtime.mjs`). ChatGPT Subscription can be
+ * chosen once its account is signed in and has a model (`serviceSelectable` in `chatgpt.ts`). */
 export const SERVICES = [
   'auto',
   'siliconflow-free',
@@ -87,6 +89,7 @@ export const SUPPORTED_SERVICES: readonly Service[] = [
   'siliconflow-free',
   'apple-local',
   'openai',
+  'chatgpt-subscription',
 ];
 
 export const TRANSLATION_MODES = ['full', 'reading', 'reading-ahead'] as const;
@@ -112,8 +115,9 @@ export type Appearance = (typeof APPEARANCES)[number];
 export const INTERFACE_STYLES = ['default', 'liquid-glass'] as const;
 export type InterfaceStyle = (typeof INTERFACE_STYLES)[number];
 
-/** The interface languages this app has words for; `system` follows the system's locale. */
-export const INTERFACE_LANGUAGES = ['system', 'zh', 'en'] as const;
+/** Electron's interface language choices: `system` follows the system's locale, then its 16
+ * languages in the order of their English names (`shared/i18n/ui-language.mjs`). */
+export const INTERFACE_LANGUAGES = ['system', ...SUPPORTED_UI_LANGUAGES] as const;
 export type InterfaceLanguage = (typeof INTERFACE_LANGUAGES)[number];
 
 /** What the OpenAI-compatible service needs: the backend's `key`, `model`
@@ -156,8 +160,18 @@ export interface Preferences {
   engine: Engine;
   sourceLanguage: string;
   targetLanguage: string;
+  /** The current kernel's service; with `customService`, what `kernelServices` holds for it. */
   service: Service;
+  /** Each kernel's selected service, as Electron's `translationServices[kernel].id`: a built-in
+   * service's id or a custom service's. */
+  kernelServices: Record<Engine, string>;
+  /** The current kernel's OpenAI-compatible settings, as `kernelOpenAI` holds them. */
   openai: OpenAISettings;
+  /** Each kernel's OpenAI-compatible settings, as Electron's `profiles.openai` and service
+   * credentials keep them per kernel. */
+  kernelOpenAI: Record<Engine, OpenAISettings>;
+  /** The model ChatGPT Subscription translates with (`slug`), `''` before one is chosen. */
+  chatGPTModel: string;
   translationMode: TranslationMode;
   pageConcurrency: number;
   concurrency: number;
@@ -168,6 +182,9 @@ export interface Preferences {
   interfaceLanguage: InterfaceLanguage;
   interfaceStyle: InterfaceStyle;
   reduceTransparency: boolean;
+  /** Electron's Performance › Effects › Reduce motion: transitions settle at once, as when the
+   * system asks for less motion. */
+  reduceMotion: boolean;
   glossaries: Glossary[];
   /** Stop translating after the reference list's heading (`/api/references-start`). */
   skipReferences: boolean;
@@ -242,6 +259,9 @@ export interface Preferences {
   companionDiscoveryEnabled: boolean;
   /** Electron's Support EPUB files: EPUB books open as paged documents (`src/epub`). */
   epubEnabled: boolean;
+  /** Electron's `automatic`: off after Stop All Tasks in Progress, and kept off across launches
+   * until translation is asked for again (`translation/scheduler.ts`). */
+  automatic: boolean;
   /** Accent colour, Dock icon, reduced padding, paragraph boundaries and window mode
    * (`src/aids/display.ts`). */
   display: DisplayPreferences;
@@ -255,14 +275,22 @@ export interface RemoteKernelPreferences {
   service: string;
 }
 
-/** Electron's defaults (`preference-state.mjs`), but for `interfaceStyle`: Electron starts on
- * `default`, this app on the Liquid Glass it is drawn for. */
+/** Electron's defaults (`preference-state.mjs`, `services/preferences.mjs`), but for
+ * `interfaceStyle`: Electron starts on `default`, this app on the Liquid Glass it is drawn for.
+ * The interface language starts on English, as Electron's `uiLanguage`. */
 export const DEFAULT_PREFERENCES: Preferences = {
   engine: 'pdf_inspector',
   sourceLanguage: 'English',
   targetLanguage: 'Simplified Chinese',
   service: 'auto',
+  kernelServices: { pdf_inspector: 'auto', pdf_math_fast: 'auto', pdf_math_precise: 'auto' },
+  chatGPTModel: '',
   openai: { key: '', model: '', baseUrl: '' },
+  kernelOpenAI: {
+    pdf_inspector: { key: '', model: '', baseUrl: '' },
+    pdf_math_fast: { key: '', model: '', baseUrl: '' },
+    pdf_math_precise: { key: '', model: '', baseUrl: '' },
+  },
   translationMode: 'reading-ahead',
   pageConcurrency: 2,
   concurrency: 2,
@@ -270,9 +298,10 @@ export const DEFAULT_PREFERENCES: Preferences = {
   interactionMode: 'reading',
   documentOpenMode: 'translation',
   appearance: 'system',
-  interfaceLanguage: 'system',
+  interfaceLanguage: 'en',
   interfaceStyle: 'liquid-glass',
   reduceTransparency: false,
+  reduceMotion: false,
   glossaries: [],
   skipReferences: false,
   documentLanguageDetection: false,
@@ -302,7 +331,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   defaultPageCropY: 0,
   remoteKernel: { enabled: false, url: '', service: '' },
   companionDiscoveryEnabled: false,
-  epubEnabled: false,
+  epubEnabled: true,
+  automatic: true,
   display: DEFAULT_DISPLAY,
 };
 
@@ -316,12 +346,13 @@ const LEGACY_LANGUAGE_KEY = 'targetLanguage';
 
 export const preferences = signal<Preferences>(DEFAULT_PREFERENCES);
 /** Whether surfaces draw Liquid Glass: Settings › Appearance › Liquid Glass is on and Reduce
- * transparency off. Otherwise every glass surface takes a solid fill, as Electron's
- * `[data-reduce-transparency='true']` styles do. NSH reads no system reduce-transparency
+ * transparency off. Otherwise the floating glass surfaces take a solid fill; the window's own
+ * surfaces stay translucent over its material until Reduce transparency is on (`setOpaqueSource`). NSH reads no system reduce-transparency
  * setting, so this is the app's own. */
 export const liquidGlass = computed(
   () => preferences().interfaceStyle === 'liquid-glass' && !preferences().reduceTransparency,
 );
+setOpaqueSource(() => preferences().reduceTransparency);
 /** Why the Keychain did not take the API key last time, shown under the key's field. */
 export const keychainError = signal<string | null>(null);
 
@@ -465,14 +496,20 @@ function record(value: unknown): Record<string, unknown> {
  * it is not one the app supports. */
 export function parsePreferences(saved: unknown): Preferences {
   const value = record(saved);
-  const openai = record(value.openai);
   const defaults = DEFAULT_PREFERENCES;
+  const engine = oneOf(SUPPORTED_ENGINES, value.engine, defaults.engine);
+  const custom = customServices(value.customServices);
+  const kernelServices = parseKernelServices(value, custom);
+  const kernelOpenAI = parseKernelOpenAI(value);
   return {
-    engine: oneOf(SUPPORTED_ENGINES, value.engine, defaults.engine),
+    engine,
     sourceLanguage: language(value.sourceLanguage, defaults.sourceLanguage),
     targetLanguage: language(value.targetLanguage, defaults.targetLanguage),
-    service: oneOf(SUPPORTED_SERVICES, value.service, defaults.service),
-    openai: { key: text(openai.key), model: text(openai.model), baseUrl: text(openai.baseUrl) },
+    ...serviceFields(kernelServices[engine], custom),
+    kernelServices,
+    chatGPTModel: text(value.chatGPTModel).trim(),
+    openai: kernelOpenAI[engine],
+    kernelOpenAI,
     translationMode: oneOf(
       SUPPORTED_TRANSLATION_MODES,
       value.translationMode,
@@ -493,7 +530,7 @@ export function parsePreferences(saved: unknown): Preferences {
     appearance: oneOf(APPEARANCES, value.appearance, defaults.appearance),
     interfaceLanguage: oneOf(
       INTERFACE_LANGUAGES,
-      value.interfaceLanguage,
+      value.interfaceLanguage === 'zh' ? 'zh-CN' : value.interfaceLanguage,
       defaults.interfaceLanguage,
     ),
     interfaceStyle: oneOf(INTERFACE_STYLES, value.interfaceStyle, defaults.interfaceStyle),
@@ -501,6 +538,7 @@ export function parsePreferences(saved: unknown): Preferences {
       typeof value.reduceTransparency === 'boolean'
         ? value.reduceTransparency
         : defaults.reduceTransparency,
+    reduceMotion: flag(value.reduceMotion, defaults.reduceMotion),
     glossaries: glossaries(value.glossaries),
     skipReferences: flag(value.skipReferences, defaults.skipReferences),
     documentLanguageDetection: flag(
@@ -530,12 +568,7 @@ export function parsePreferences(saved: unknown): Preferences {
           .slice(-1000)
       : [],
     autoAlignDocumentWidth: flag(value.autoAlignDocumentWidth, defaults.autoAlignDocumentWidth),
-    customServices: customServices(value.customServices),
-    customService:
-      typeof value.customService === 'string' &&
-      customServices(value.customServices).some((entry) => entry.id === value.customService)
-        ? value.customService
-        : '',
+    customServices: custom,
     readingAids: parseReadingAids(value.readingAids),
     general: parseGeneral(value.general),
     restoreDocuments: flag(value.restoreDocuments, defaults.restoreDocuments),
@@ -560,33 +593,88 @@ export function parsePreferences(saved: unknown): Preferences {
       defaults.companionDiscoveryEnabled,
     ),
     epubEnabled: flag(value.epubEnabled, defaults.epubEnabled),
+    automatic: flag(value.automatic, defaults.automatic),
     display: parseDisplay(value.display),
   };
 }
 
-/** The Keychain account that holds the OpenAI-compatible service's API key. */
-export const OPENAI_KEY_ACCOUNT = 'openai-api-key';
+/** The Keychain account of a kernel's OpenAI-compatible API key. Ultra fast keeps the account
+ * every kernel shared before each had its own. */
+export function openAIKeyAccount(engine: Engine): string {
+  return engine === 'pdf_inspector' ? 'openai-api-key' : `openai-api-key:${engine}`;
+}
 
-/** The preferences as saved in Storage: everything but the API key, which the Keychain keeps. */
+/** The settings of each kernel, `of` each. */
+function perKernel<T>(of: (engine: Engine) => T): Record<Engine, T> {
+  return {
+    pdf_inspector: of('pdf_inspector'),
+    pdf_math_fast: of('pdf_math_fast'),
+    pdf_math_precise: of('pdf_math_precise'),
+  };
+}
+
+/** The saved OpenAI-compatible settings per kernel. Preferences saved before each kernel had its
+ * own give every kernel the shared ones. */
+function parseKernelOpenAI(value: Record<string, unknown>): Record<Engine, OpenAISettings> {
+  const saved = record(value.kernelOpenAI);
+  return perKernel((engine) => {
+    const entry = record(value.kernelOpenAI ? saved[engine] : value.openai);
+    return { key: text(entry.key), model: text(entry.model), baseUrl: text(entry.baseUrl) };
+  });
+}
+
+/** Whether each kernel's API key is in its own Keychain account. While the Keychain refuses the
+ * move it stays false in the saved preferences, and the next launch tries again. */
+let keysPerKernel = true;
+
+/** The preferences as saved in Storage: everything but the API keys, which the Keychain keeps. */
 function stored(prefs: Preferences): string {
-  return JSON.stringify({ ...prefs, openai: { ...prefs.openai, key: '' } });
+  return JSON.stringify({
+    ...prefs,
+    openai: { ...prefs.openai, key: '' },
+    kernelOpenAI: perKernel((engine) => ({ ...prefs.kernelOpenAI[engine], key: '' })),
+    openAIKeysPerKernel: keysPerKernel,
+  });
 }
 
-/** Moves an API key that earlier builds saved in Storage into the Keychain, then rewrites the
- * stored preferences without it. When the Keychain refuses, the key stays where it was. */
-async function migrateKey(loaded: Preferences, storedKey: string): Promise<string> {
+/** `loaded` with each kernel's API key from the Keychain. With `migrate`, a kernel without one
+ * takes the key the kernels shared, or one an earlier build left in Storage; `copy` names those
+ * kernels, for `copySharedKey`. */
+async function withOpenAIKeys(
+  loaded: Preferences,
+  migrate: boolean,
+): Promise<{ prefs: Preferences; copy: Engine[] }> {
+  const left = loaded.openai.key.trim();
+  const found = await Promise.all(
+    ENGINES.map((engine) => Keychain.get(openAIKeyAccount(engine)).catch(() => null)),
+  );
+  const kept = perKernel((engine) => found[ENGINES.indexOf(engine)] ?? '');
+  const shared = migrate ? kept.pdf_inspector || left : '';
+  const kernelOpenAI = perKernel((engine) => ({
+    ...loaded.kernelOpenAI[engine],
+    key: kept[engine] || shared,
+  }));
+  return {
+    prefs: { ...loaded, kernelOpenAI, openai: kernelOpenAI[loaded.engine] },
+    copy: shared ? ENGINES.filter((engine) => !kept[engine]) : [],
+  };
+}
+
+/** Gives each kernel of `copy` the shared key in its own Keychain account, then rewrites the
+ * stored preferences without keys. A key changed meanwhile is left as changed. When the Keychain
+ * refuses, a key earlier builds left in Storage stays there. */
+async function copySharedKey(shared: Record<Engine, OpenAISettings>, copy: Engine[]) {
   try {
-    const kept = await Keychain.get(OPENAI_KEY_ACCOUNT);
-    if (!storedKey) return kept ?? '';
-    if (!kept) await Keychain.set(OPENAI_KEY_ACCOUNT, storedKey);
-    await Storage.setItem(PREFERENCES_KEY, stored(loaded));
-    return kept || storedKey;
-  } catch {
-    return storedKey;
-  }
+    for (const engine of copy)
+      if (preferences().kernelOpenAI[engine].key === shared[engine].key)
+        await Keychain.set(openAIKeyAccount(engine), shared[engine].key);
+    keysPerKernel = true;
+    if (preferences().kernelOpenAI.pdf_inspector.key || copy.length)
+      await Storage.setItem(PREFERENCES_KEY, stored(preferences()));
+  } catch {}
 }
 
-/** Reads the saved preferences into `preferences`, and the API key from the Keychain. */
+/** Reads the saved preferences into `preferences`, and the API keys from the Keychain. */
 export async function loadSavedPreferences(): Promise<void> {
   const saved = await Storage.getItem(PREFERENCES_KEY);
   let parsed: unknown = {};
@@ -601,10 +689,13 @@ export async function loadSavedPreferences(): Promise<void> {
     if (legacy) parsed = { targetLanguage: legacy };
   }
   const loaded = parsePreferences(parsed);
-  const key = await migrateKey(loaded, loaded.openai.key);
-  preferences.set({ ...loaded, openai: { ...loaded.openai, key } });
+  const migrate = record(parsed).openAIKeysPerKernel !== true;
+  keysPerKernel = !migrate;
+  const { prefs, copy } = await withOpenAIKeys(loaded, migrate);
+  preferences.set(prefs);
   setColorScheme(loaded.appearance);
   await loadCustomServiceKeys(loaded.customServices);
+  if (migrate) await copySharedKey(prefs.kernelOpenAI, copy);
 }
 
 /** Reads the custom services' API keys from the Keychain into `customServiceKeys`. */
@@ -625,20 +716,70 @@ export function setCustomServiceKey(id: string, key: string): void {
   );
 }
 
-/** Changes one preference and saves them all. */
+/** A selected service's id: a custom service's own, else the built-in service's. */
+export function selectedServiceId(prefs: Pick<Preferences, 'service' | 'customService'>): string {
+  return prefs.service === 'openai' && prefs.customService ? prefs.customService : prefs.service;
+}
+
+/** What a selected service's id is in `service` and `customService`; one that is neither
+ * built in nor among `custom` falls back to Automatic, as Electron's `translationServiceFor`. */
+function serviceFields(
+  id: unknown,
+  custom: readonly CustomService[],
+): Pick<Preferences, 'service' | 'customService'> {
+  if (typeof id === 'string' && custom.some((entry) => entry.id === id))
+    return { service: 'openai', customService: id };
+  return { service: oneOf(SUPPORTED_SERVICES, id, 'auto'), customService: '' };
+}
+
+/** The saved services per kernel. Preferences saved before each kernel had its own give every
+ * kernel the single service they held. */
+function parseKernelServices(
+  value: Record<string, unknown>,
+  custom: readonly CustomService[],
+): Record<Engine, string> {
+  const saved = record(value.kernelServices);
+  const single =
+    value.service === 'openai' && custom.some((entry) => entry.id === value.customService)
+      ? value.customService
+      : value.service;
+  const of = (engine: Engine) =>
+    selectedServiceId(serviceFields(value.kernelServices ? saved[engine] : single, custom));
+  return perKernel(of);
+}
+
+/** Changes one preference and saves them all. Choosing a kernel brings back its service;
+ * choosing a service sets the current kernel's. */
 export function setPreference<K extends keyof Preferences>(key: K, value: Preferences[K]): void {
   const next = { ...preferences(), [key]: value };
-  if (key === 'service') next.customService = '';
+  if (key === 'service') {
+    next.customService = '';
+    next.kernelServices = { ...next.kernelServices, [next.engine]: next.service };
+  }
+  if (key === 'openai') next.kernelOpenAI = { ...next.kernelOpenAI, [next.engine]: next.openai };
+  if (key === 'engine' || key === 'kernelOpenAI') next.openai = next.kernelOpenAI[next.engine];
+  if (key === 'customServices')
+    next.kernelServices = parseKernelServices({ ...next }, next.customServices);
+  if (key === 'engine' || key === 'customServices' || key === 'kernelServices')
+    Object.assign(next, serviceFields(next.kernelServices[next.engine], next.customServices));
   preferences.set(next);
   if (key === 'appearance') setColorScheme(next.appearance);
   void Storage.setItem(PREFERENCES_KEY, stored(next));
 }
 
-/** Changes one of the OpenAI-compatible service's fields; the API key goes to the Keychain. */
-export function setOpenAI(field: keyof OpenAISettings, value: string): void {
-  setPreference('openai', { ...preferences().openai, [field]: value });
+/** Changes one of a kernel's OpenAI-compatible fields; the API key goes to the Keychain. */
+export function setOpenAI(
+  field: keyof OpenAISettings,
+  value: string,
+  engine: Engine = preferences().engine,
+): void {
+  const { kernelOpenAI } = preferences();
+  setPreference('kernelOpenAI', {
+    ...kernelOpenAI,
+    [engine]: { ...kernelOpenAI[engine], [field]: value },
+  });
   if (field !== 'key') return;
-  Keychain.set(OPENAI_KEY_ACCOUNT, value.trim()).then(
+  Keychain.set(openAIKeyAccount(engine), value.trim()).then(
     () => keychainError.set(null),
     (error: unknown) => keychainError.set(error instanceof Error ? error.message : String(error)),
   );
@@ -691,6 +832,8 @@ function activeCustomService(prefs: Preferences): CustomService | undefined {
 }
 
 function serviceSelection(prefs: Preferences): ServiceSelection {
+  if (prefs.service === 'chatgpt-subscription')
+    return { id: prefs.service, values: { model: prefs.chatGPTModel } };
   if (prefs.service !== 'openai') return { id: prefs.service };
   const custom = activeCustomService(prefs);
   if (custom) {
@@ -719,7 +862,9 @@ export const translationProfile = computed<TranslationProfile>(() => {
     ? `${custom.id}(${custom.model.trim()}@${custom.baseUrl.trim()})`
     : prefs.service === 'openai'
       ? `openai(${prefs.openai.model.trim()}@${prefs.openai.baseUrl.trim()})`
-      : prefs.service;
+      : prefs.service === 'chatgpt-subscription'
+        ? `chatgpt-subscription(${prefs.chatGPTModel})`
+        : prefs.service;
   const glossary = glossaryEntries(prefs.glossaries);
   const terms = glossary.length ? `|g:${JSON.stringify(glossary)}` : '';
   return {
@@ -753,7 +898,13 @@ export function customServiceComplete(service: CustomService, key: string): bool
 /** Translates with custom service `id` (an OpenAI-compatible service of the user's), or with
  * the built-in OpenAI-compatible service (`''`). */
 export function useCustomService(id: string): void {
-  const next = { ...preferences(), service: 'openai' as const, customService: id };
+  const current = preferences();
+  const next = {
+    ...current,
+    service: 'openai' as const,
+    customService: id,
+    kernelServices: { ...current.kernelServices, [current.engine]: id || 'openai' },
+  };
   preferences.set(next);
   void Storage.setItem(PREFERENCES_KEY, stored(next));
 }

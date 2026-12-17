@@ -4,6 +4,7 @@ import {
   annotationExportName,
   annotationSections,
   EMPTY_FILTER,
+  filterCount,
   formatAnnotations,
 } from '../src/annotations/browser';
 import type { Annotation } from '../src/annotations/state';
@@ -94,6 +95,22 @@ describe('annotation browser', () => {
     expect(ids({ color: '#00ff00' })).toEqual(['b']);
     expect(ids({ chapter: '2' })).toEqual(['c', 'b']);
     expect(ids({ chapter: '0' })).toEqual(['a']);
+  });
+
+  test('filters by the days made, From and To each inclusive, and counts the filters set', () => {
+    const items = [
+      note('early', 0, 100, { createdAt: '2026-11-20T12:00:00' }),
+      note('mid', 0, 200, { createdAt: '2026-12-01T12:00:00' }),
+      note('late', 0, 300, { createdAt: '2026-12-10T12:00:00' }),
+    ];
+    const ids = (from: string, to: string) =>
+      annotationSections(items, [], { ...EMPTY_FILTER, from, to })[0]?.items.map(
+        (item) => item.id,
+      ) ?? [];
+    expect(ids('2026-12-01', '')).toEqual(['mid', 'late']);
+    expect(ids('', '2026-12-01')).toEqual(['early', 'mid']);
+    expect(ids('2026-12-01', '2026-12-01')).toEqual(['mid']);
+    expect(filterCount({ ...EMPTY_FILTER, kind: 'comment', from: '2026-12-01' })).toBe(2);
   });
 
   test('groups by kind, chapter and date', () => {

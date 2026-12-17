@@ -1,5 +1,4 @@
-import { computed } from 'nsh';
-import { uiLanguage } from '../shell/strings';
+import { localize, localizePairs } from '../i18n/localize';
 
 /** The translation workflow's words, as Electron's `paragraph`, `pageStatus`, `toolbar` and
  * `recentStatus` strings have them. */
@@ -149,9 +148,10 @@ const zh: typeof en = {
   statusMenu: '翻译状态…',
 };
 
-export type TranslationStringKey = keyof typeof en;
+/** This module's words in the interface language. */
+const table = localize('translation/strings', zh, en);
 
-const table = computed(() => (uiLanguage() === 'zh' ? zh : en));
+export type TranslationStringKey = keyof typeof en;
 
 export function tr(
   key: TranslationStringKey,
@@ -162,14 +162,13 @@ export function tr(
   );
 }
 
-const ENGINE_LABELS: Record<string, { zh: string; en: string }> = {
+const ENGINE_LABELS = localizePairs('translation/strings#engines', {
   pdf_inspector: { zh: '极速', en: 'Ultra Fast' },
   pdf_math_fast: { zh: '快速', en: 'Fast' },
   pdf_math_precise: { zh: '精确', en: 'Precise' },
-};
+} as Record<string, { zh: string; en: string }>);
 
 /** A kernel's name as Electron's kernel switcher shows it. */
 export function engineLabel(engine: string): string {
-  const labels = ENGINE_LABELS[engine];
-  return labels ? (uiLanguage() === 'zh' ? labels.zh : labels.en) : engine;
+  return ENGINE_LABELS()[engine] ?? engine;
 }

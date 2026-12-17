@@ -1,12 +1,14 @@
 import {
   colorScheme,
   Image,
+  keymap,
   pixelRatio,
   resource,
   signal,
   Text,
   untracked,
   View,
+  type ViewRef,
   windowSize,
 } from 'nsh';
 import { Dialog } from 'nsh/base';
@@ -16,6 +18,7 @@ import { navText } from '../navigation/strings';
 import { applyCrop, currentDocument, currentPage, pageCrop } from '../session';
 import { CROP_MAX, NO_CROP, normalizeCrop, type PageCrop } from './crop-geometry';
 import { cropDialogOpen } from './crop';
+import { holdArrowKeys } from '../shell/focus-group';
 
 /** Electron's `.crop-selection` outline and handle colour. */
 const CROP_BLUE = '#1683ff';
@@ -95,11 +98,13 @@ export function CropDialog() {
           return { width: size.width * scale, height: size.height * scale };
         };
         let grab: { edge: Edge; x: number; y: number; value: number } | null = null;
+        const handles: Partial<Record<Edge, ViewRef>> = {};
         const drag = (edge: Edge) => ({
           onStartShouldSetResponder: () => true,
           onResponderTerminationRequest: () => false,
           onResponderGrant: (event: { pageX: number; pageY: number }) => {
             grab = { edge, x: event.pageX, y: event.pageY, value: untracked(draft)[edge] };
+            handles[edge]?.focus();
           },
           onResponderMove: (event: { pageX: number; pageY: number }) => {
             if (!grab) return;
@@ -116,6 +121,45 @@ export function CropDialog() {
           },
           onResponderRelease: () => (grab = null),
         });
+        /** Electron's `key`: the arrows move a focused edge by 1 % of the page, 5 % with Shift,
+         * ← and ↑ toward the left and top, → and ↓ toward the right and bottom. */
+        const nudge = (edge: Edge, direction: 1 | -1, large: boolean) => {
+          const crop = untracked(draft);
+          const sign = edge === 'right' || edge === 'bottom' ? -1 : 1;
+          const limit = CROP_MAX - crop[OPPOSITE[edge]];
+          const value = crop[edge] + direction * sign * (large ? 0.05 : 0.01);
+          draft.set({
+            ...crop,
+            [edge]: Math.round(Math.max(0, Math.min(limit, value)) * 1000) / 1000,
+          });
+        };
+        const edgeKeys = (edge: Edge) => {
+          let unbind: (() => void) | undefined;
+          const moves = { left: -1, up: -1, right: 1, down: 1 } as const;
+          return {
+            onFocus: () => {
+              unbind?.();
+              const release = holdArrowKeys();
+              const unbindKeys = keymap.bind(
+                Object.fromEntries(
+                  Object.entries(moves).flatMap(([key, direction]) => [
+                    [key, () => nudge(edge, direction, false)],
+                    [`shift+${key}`, () => nudge(edge, direction, true)],
+                  ]),
+                ),
+                { when: 'always' },
+              );
+              unbind = () => {
+                unbindKeys();
+                release();
+              };
+            },
+            onBlur: () => {
+              unbind?.();
+              unbind = undefined;
+            },
+          };
+        };
         const handle = (edge: Edge) => {
           const across = edge === 'left' || edge === 'right';
           const box = () => preview();
@@ -144,6 +188,9 @@ export function CropDialog() {
             <View
               testID={`crop-handle-${edge}`}
               role="adjustable"
+              focusable
+              ref={(view: ViewRef) => (handles[edge] = view)}
+              {...edgeKeys(edge)}
               accessibilityLabel={navText(edge)}
               accessibilityValue={{
                 min: 0,

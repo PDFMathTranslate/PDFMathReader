@@ -11,6 +11,7 @@ import {
   useCustomService,
 } from '../src/settings/preferences';
 import { compareLeft, compareOpen, openCompare } from '../src/translation/compare';
+import { CompareView } from '../src/translation/CompareView';
 import { openQuickGlossary, TranslationDialogs } from '../src/translation/TranslationDialogs';
 import { openTranslationStatus } from '../src/translation/status';
 import { TranslationLayer } from '../src/translation/TranslationLayer';
@@ -99,6 +100,7 @@ function Harness() {
           </View>
         )}
       </If>
+      <CompareView />
       <TranslationDialogs />
     </View>
   );

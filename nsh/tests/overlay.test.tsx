@@ -72,13 +72,24 @@ describe('the toolbar stays', () => {
 });
 
 describe('the glass context menu', () => {
-  test('a right click on a highlight offers Copy and Delete; the keys choose', async () => {
+  test('a right click on a highlight offers Electron’s highlight menu; the keys choose', async () => {
     const app = await openPage(`menu-${Date.now()}`);
     await highlightMiddle(app);
     await app.rightClick('id:text-surface-1');
     await app.waitFor('id:glass-menu');
-    expect(app.shows('id:menu-copy')).toBe(true);
-    expect(app.shows('id:menu-delete')).toBe(true);
+    for (const id of [
+      'menu-copy',
+      'menu-share',
+      'menu-search-document',
+      'menu-add-to-glossary',
+      'menu-search-google',
+      'menu-search-scholar',
+      'menu-ai-chat',
+      'menu-paraphrase',
+      'menu-delete',
+    ])
+      expect(app.shows(`id:${id}`)).toBe(true);
+    expect(app.shows('id:menu-edit-comment')).toBe(false);
     expect(app.accessibility('id:menu-copy')?.selected).toBe(true);
 
     await app.keyboard.press('escape');
@@ -87,10 +98,23 @@ describe('the glass context menu', () => {
 
     await app.rightClick('id:text-surface-1');
     await app.waitFor('id:glass-menu');
-    await app.keyboard.press('down');
+    await app.keyboard.press('end');
     expect(app.accessibility('id:menu-delete')?.selected).toBe(true);
+    const asked: string[] = [];
+    app.onDialog((dialog) => {
+      asked.push(dialog.title ?? '');
+      return asked.length === 1 ? 'Cancel' : 'Delete';
+    });
     await app.keyboard.press('enter');
+    await app.waitUntil(() => asked.length === 1);
+    await app.wait(300);
+    expect(asked[0]).toBe('Delete this highlight?');
+    expect(app.count('id:highlight')).toBe(1);
+    await app.rightClick('id:text-surface-1');
+    await app.waitFor('id:glass-menu');
+    await app.press('id:menu-delete');
     await app.waitUntil(() => app.count('id:highlight') === 0);
+    expect(asked.length).toBe(2);
     await app.waitFor('id:glass-menu', { state: 'gone' });
   });
 
@@ -108,9 +132,33 @@ describe('the glass context menu', () => {
     expect(app.shows('id:highlight-toolbar')).toBe(false);
     expect(app.shows('id:menu-delete')).toBe(false);
     expect(app.count('id:selection-rect')).toBe(word);
+    for (const id of [
+      'menu-select-all',
+      'menu-add-to-glossary',
+      'menu-search-document',
+      'menu-paraphrase',
+      'menu-ai-chat',
+      'menu-look-up',
+      'menu-search-google',
+      'menu-search-scholar',
+    ])
+      expect(app.shows(`id:${id}`)).toBe(true);
+    expect(app.shows('id:menu-share')).toBe(false);
     await app.press('id:menu-copy');
     await app.waitFor('id:glass-menu', { state: 'gone' });
     expect((app.clipboard() ?? '').length).toBeGreaterThan(1);
+  });
+
+  test('Select All in the selection menu selects the page’s text', async () => {
+    const app = await openPage(`menu-select-all-${Date.now()}`);
+    await app.press('id:text-surface-1');
+    await app.press('id:text-surface-1');
+    await app.waitFor('id:highlight-toolbar');
+    const word = app.count('id:selection-rect');
+    await app.rightClick('id:text-surface-1');
+    await app.waitFor('id:glass-menu');
+    await app.press('id:menu-select-all');
+    await app.waitUntil(() => app.count('id:selection-rect') > word);
   });
 });
 

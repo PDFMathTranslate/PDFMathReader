@@ -6,7 +6,7 @@ import { preferences, setPreference } from '../preferences';
  * toolbar shows a kernel pop-up (`KernelToolbarItems`). */
 export function KernelShortcutSection() {
   return (
-    <Row label={kernelFailureText('shortcut')}>
+    <Row label={kernelFailureText('shortcut')} divided={false}>
       <Toggle
         testID="setting-kernel-toolbar-shortcut"
         label={kernelFailureText('shortcut')}

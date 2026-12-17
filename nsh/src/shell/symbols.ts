@@ -8,7 +8,10 @@ import eyeSlash from '../../assets/symbols/eye-slash.svg';
 import gearshape from '../../assets/symbols/gearshape@2x.png';
 import magnifyingglass from '../../assets/symbols/magnifyingglass@2x.png';
 import minusMagnifyingglass from '../../assets/symbols/minus-magnifyingglass@2x.png';
+import pinFill from '../../assets/symbols/pin-fill@2x.png';
 import plusMagnifyingglass from '../../assets/symbols/plus-magnifyingglass@2x.png';
+import searchNext from '../../assets/symbols/search-next.svg';
+import searchPrevious from '../../assets/symbols/search-previous.svg';
 import sidebarLeft from '../../assets/symbols/sidebar-left@2x.png';
 import xmark from '../../assets/symbols/xmark@2x.png';
 
@@ -24,7 +27,10 @@ export const symbols = {
   gearshape,
   magnifyingglass,
   minusMagnifyingglass,
+  pinFill,
   plusMagnifyingglass,
+  searchNext,
+  searchPrevious,
   sidebarLeft,
   xmark,
 };

@@ -1,10 +1,14 @@
 import { Muted, Row, Section, Toggle } from '../controls';
 import { general, setGeneral } from '../general-actions';
+import { ChatGPTSubscriptionSection } from '../sections/ChatGPTSubscriptionSection';
 import { CompanionSection } from '../sections/CompanionSection';
-import { EpubSection } from '../sections/EpubSection';
 import { FormulaOcrSection } from '../sections/FormulaOcrSection';
 import { RemoteKernelSection } from '../sections/RemoteKernelSection';
 import { TocSection } from '../sections/TocSection';
+import {
+  DocumentLanguageRows,
+  ParagraphContinuationRows,
+} from '../sections/TranslationScopeSection';
 import { TopicSentenceSection } from '../sections/TopicSentenceSection';
 import { TranslationCompareSection } from '../sections/TranslationCompareSection';
 import { WatermarkSection } from '../sections/WatermarkSection';
@@ -30,9 +34,10 @@ function RecentMagicZoomRows() {
 
 /** Settings › Experimental Features, grouped as Electron's `ExperimentalSettings` follows the
  * sidebar: General (formula OCR, contents generation and outline topic sentences, watermark
- * removal, remote kernel, companion discovery, EPUB, recents magic zoom, Jev topic sentences) and
- * Translation Behavior
- * (Compare translations). */
+ * removal, recents magic zoom, Jev topic sentences), Translation Behavior (document language check
+ * with the shared Jev token, interrupted paragraphs, Compare translations), Providers (the ChatGPT
+ * Subscription account) and Advanced Settings
+ * (companion discovery, remote Precise kernel). */
 export function ExperimentalPage() {
   return (
     <>
@@ -40,14 +45,20 @@ export function ExperimentalPage() {
         <FormulaOcrSection />
         <TocSection />
         <WatermarkSection />
-        <RemoteKernelSection />
-        <CompanionSection />
-        <EpubSection />
         <RecentMagicZoomRows />
         <TopicSentenceSection />
       </Section>
       <Section title={st('translationBehavior')}>
+        <DocumentLanguageRows />
+        <ParagraphContinuationRows />
         <TranslationCompareSection />
+      </Section>
+      <Section title={st('providers')}>
+        <ChatGPTSubscriptionSection />
+      </Section>
+      <Section title={st('advancedCategory')}>
+        <CompanionSection />
+        <RemoteKernelSection />
       </Section>
     </>
   );

@@ -119,8 +119,8 @@ test('zooming keeps the current page top where it was and steps by e^0.1', async
   await app.keyboard.press('mod+minus');
   await app.waitUntil(() => status(app).includes('fit none'));
   await app.wait(600);
-  expect(Math.abs(scale(app) - Math.round(fitted * Math.exp(-0.1) * 100) / 100)).toBeLessThan(
-    0.006,
+  expect(Math.abs(scale(app) - Math.round(fitted * Math.exp(-0.1) * 10000) / 10000)).toBeLessThan(
+    0.0002,
   );
   expect(page(app)).toBe(current);
   expect(Math.abs(box(app, current).y - before.y)).toBeLessThan(3);

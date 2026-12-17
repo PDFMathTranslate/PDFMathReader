@@ -26,13 +26,17 @@ test('Rotate Current Page and Align Page Widths and Heights, each undone in the 
   const sameWidths = () => near(frame(1).width, frame(2).width);
   const sameHeights = () => near(frame(1).height, frame(2).height);
 
+  /** Opens the gallery with a double press on the first thumbnail, once it shows: just after an
+   * edit the thumbnail list lays its resized thumbnails out again and shows none for a moment. */
   const undoInGallery = async () => {
-    await app.press('id:gallery-toggle');
+    await app.waitFor('id:thumbnail-1', { timeout: 10000 });
+    await app.press('id:thumbnail-1');
+    await app.press('id:thumbnail-1');
     await app.waitFor('id:gallery-status', { state: 'gone', timeout: 10000 });
     await app.waitFor('id:gallery-page-1', { timeout: 10000 });
     await app.keyboard.press('mod+z');
     await app.waitUntil(() => app.texts().includes('Page Edit Undone'), { timeout: 20000 });
-    await app.press('id:gallery-toggle');
+    await app.keyboard.press('escape');
     await app.waitFor('id:page-1', { timeout: 10000 });
   };
 

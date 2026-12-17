@@ -1,4 +1,4 @@
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { Muted, Row, Toggle } from '../controls';
 import { preferences, setPreference } from '../preferences';
 
@@ -13,11 +13,14 @@ const words = {
   ],
 };
 
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/TopicSentenceSection', words.zh, words.en);
+
 /** Settings › Experimental: Electron's `TopicSentenceSettings.vue`. On, topic-sentence emphasis
  * and outline topic sentences keep only paragraphs whose first sentence Jev
  * (`/api/topic-sentence`) finds states the paragraph's main idea. */
 export function TopicSentenceSection() {
-  const text = () => words[uiLanguage()];
+  const text = () => wordsNow();
   return (
     <>
       <Row label={text()[0]}>

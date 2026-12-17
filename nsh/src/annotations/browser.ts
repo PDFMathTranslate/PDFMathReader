@@ -129,6 +129,10 @@ export interface BrowserFilter {
   color: string;
   /** The index of an outline entry, as a string, or `''`; `'unknown'` for no chapter. */
   chapter: string;
+  /** Electron's From and To: ISO days (`2026-12-18`) the annotation was made on or after, and on
+   * or before; `''` for no bound. */
+  from: string;
+  to: string;
   group: BrowserGroup;
 }
 
@@ -137,8 +141,23 @@ export const EMPTY_FILTER: BrowserFilter = {
   kind: '',
   color: '',
   chapter: '',
+  from: '',
+  to: '',
   group: 'none',
 };
+
+/** How many of the filters are set, as Electron's `filterCount` (shown on the Filter button). */
+export function filterCount(filter: BrowserFilter): number {
+  return [filter.kind, filter.color, filter.chapter, filter.from, filter.to].filter(Boolean).length;
+}
+
+/** An ISO day (`2026-12-18`) as `localDay` counts it, or null for none. */
+function boundDay(value: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value);
+  return match
+    ? Math.floor(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])) / 86400000)
+    : null;
+}
 
 export interface BrowserSection {
   /** `all`, `kind:highlight`, `date:today`, `color:#ffff00`, `chapter:3`, `chapter:unknown`… */
@@ -190,6 +209,13 @@ export function annotationSections(
 ): BrowserSection[] {
   const query = folded(filter.query).trim();
   const today = localDay(now);
+  const from = boundDay(filter.from ?? '');
+  const to = boundDay(filter.to ?? '');
+  const inRange = (createdAt: string) => {
+    if (from === null && to === null) return true;
+    const day = localDay(createdAt);
+    return day !== null && (from === null || day >= from) && (to === null || day <= to);
+  };
   const records = orderedAnnotations(items)
     .map((item) => {
       const chapter = chapterOf(outline, item.page);
@@ -207,7 +233,8 @@ export function annotationSections(
           folded(record.item.comment).includes(query)) &&
         (!filter.kind || record.item.kind === filter.kind) &&
         (!filter.color || record.color === filter.color.toLowerCase()) &&
-        (!filter.chapter || record.chapter === filter.chapter),
+        (!filter.chapter || record.chapter === filter.chapter) &&
+        inRange(record.item.createdAt),
     );
   if (!records.length) return [];
   if (filter.group === 'none')

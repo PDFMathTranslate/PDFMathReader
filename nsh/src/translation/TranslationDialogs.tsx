@@ -1,10 +1,10 @@
 import { colorScheme, type JSX, signal, Text, untracked, View, windowSize } from 'nsh';
 import { Dialog, Input } from 'nsh/base';
 import { PopUp } from '../settings/controls';
+import { languageName } from '../settings/language-names';
 import { LANGUAGES, preferences } from '../settings/preferences';
 import { addGlossaryTerm, normalizeGlossaryTerm } from '../settings/sections/GlossarySection';
 import { colors } from '../shell/theme';
-import { CompareView } from './CompareView';
 import { statusDialog, translationStatuses } from './status';
 import { engineLabel, tr } from './strings';
 
@@ -26,12 +26,15 @@ const palette = () =>
         control: '#ffffff',
       };
 
+/** A dialog's push button: Electron's Quick Glossary buttons (at least 72 × 30, 10-point corners),
+ * or, `small`, the Translation Status button (at least 68 × 24, 6-point corners). */
 function DialogButton(props: {
   testID: string;
   label: string;
   onPress: () => void;
   prominent?: boolean;
   disabled?: boolean;
+  small?: boolean;
 }) {
   return (
     <View
@@ -44,10 +47,10 @@ function DialogButton(props: {
       class="items-center justify-center"
       hoverStyle={{ opacity: 0.88 }}
       style={{
-        minHeight: 28,
-        minWidth: 72,
+        minHeight: props.small ? 24 : 30,
+        minWidth: props.small ? 68 : 72,
         paddingHorizontal: 14,
-        borderRadius: 7,
+        borderRadius: props.small ? 6 : 10,
         borderWidth: props.prominent ? 0 : 1,
         borderColor: palette().edge,
         backgroundColor: props.prominent ? colors.accent : palette().control,
@@ -67,39 +70,49 @@ function DialogButton(props: {
   );
 }
 
-/** A centred dialog card of `width` points over a dimmed window. */
+/** A dialog card as Electron's macOS `<dialog>` shows it: `width` points wide at most and 20 from
+ * each window edge, centred both ways over a backdrop dimmed by 15 %, with the dialog's own inset,
+ * corners and surface. */
 function Card(props: {
   testID: string;
   label: string;
   width: number;
+  padding: number;
+  radius: number;
+  gap: number;
+  surface?: string;
   onClose: () => void;
   children: JSX.Element;
 }) {
+  const height = signal(0);
+  const width = () => Math.min(props.width, windowSize().width - 40);
   return (
     <Dialog
       open
       animation="none"
       onOpenChange={({ open }) => !open && props.onClose()}
       accessibilityLabel={props.label}
-      backdropStyle={{ backgroundColor: 'rgba(0,0,0,0.3)' }}
+      backdropStyle={{ backgroundColor: 'rgba(0,0,0,0.15)' }}
       style={{
         position: 'absolute',
-        left: Math.max(12, (windowSize().width - props.width) / 2),
-        top: Math.max(40, windowSize().height * 0.22),
-        width: props.width,
+        left: (windowSize().width - width()) / 2,
+        top: Math.max(20, (windowSize().height - height()) / 2),
+        width: width(),
+        maxHeight: windowSize().height - 40,
         backgroundColor: 'transparent',
       }}
     >
       <View
         testID={props.testID}
+        onLayout={(event) => height.set(event.bounds.size.height)}
         style={{
-          gap: 12,
-          paddingHorizontal: 22,
-          paddingVertical: 20,
-          borderRadius: 16,
+          gap: props.gap,
+          padding: props.padding,
+          borderRadius: props.radius,
+          borderCurve: 'continuous',
           borderWidth: 1,
           borderColor: palette().edge,
-          backgroundColor: palette().card,
+          backgroundColor: props.surface ?? palette().card,
           boxShadow: '0 24px 72px rgba(0,0,0,0.27), 0 4px 16px rgba(0,0,0,0.13)',
         }}
       >
@@ -181,7 +194,15 @@ function QuickGlossaryDialog(props: { source: string }) {
     </View>
   );
   return (
-    <Card testID="quick-glossary" label={tr('glossaryTitle')} width={400} onClose={close}>
+    <Card
+      testID="quick-glossary"
+      label={tr('glossaryTitle')}
+      width={420}
+      padding={24}
+      radius={24}
+      gap={20}
+      onClose={close}
+    >
       <Text role="header" style={{ fontSize: 15, fontWeight: '600', color: palette().text }}>
         {tr('glossaryTitle')}
       </Text>
@@ -193,7 +214,7 @@ function QuickGlossaryDialog(props: { source: string }) {
         <PopUp
           testID="glossary-library"
           label={tr('glossary')}
-          width={356}
+          width={Math.min(420, windowSize().width - 40) - 50}
           value={libraryId()}
           items={[
             ...libraries().map((library) => ({
@@ -229,10 +250,6 @@ function QuickGlossaryDialog(props: { source: string }) {
   );
 }
 
-function languageLabel(name: string): string {
-  return LANGUAGES.find((entry) => entry.name === name)?.label ?? name;
-}
-
 /** Electron's `RecentTranslationStatus.vue`: the document's last recorded translation
  * snapshot, or that none was recorded. */
 function StatusDialog(props: { docId: string; name: string }) {
@@ -247,7 +264,16 @@ function StatusDialog(props: { docId: string; name: string }) {
     </View>
   );
   return (
-    <Card testID="translation-status" label={tr('recentTitle')} width={420} onClose={close}>
+    <Card
+      testID="translation-status"
+      label={tr('recentTitle')}
+      width={360}
+      padding={20}
+      radius={14}
+      gap={12}
+      surface={colorScheme() === 'dark' ? '#2c2c2e' : '#f4f4f4'}
+      onClose={close}
+    >
       <Text role="header" style={{ fontSize: 15, fontWeight: '600', color: palette().text }}>
         {tr('recentTitle')}
       </Text>
@@ -277,24 +303,23 @@ function StatusDialog(props: { docId: string; name: string }) {
             )}
             {row(tr('failed'), value().failedPages, 'status-failed')}
             {row(tr('engine'), engineLabel(value().engine), 'status-engine')}
-            {row(tr('language'), languageLabel(value().language), 'status-language')}
+            {row(tr('language'), languageName(value().language), 'status-language')}
             {row(tr('updated'), new Date(value().updatedAt).toLocaleString(), 'status-updated')}
           </View>
         )}
       </If>
       <View class="flex-row justify-end">
-        <DialogButton testID="status-close" label={tr('close')} prominent onPress={close} />
+        <DialogButton testID="status-close" label={tr('close')} prominent small onPress={close} />
       </View>
     </Card>
   );
 }
 
-/** The translation workflow's window-level dialogs: Compare Translations, Quick Glossary and
- * a document's Translation Status. Mount once in the window, over everything else. */
+/** The translation workflow's window-level dialogs: Quick Glossary and a document's Translation
+ * Status (Compare Translations is the reader's, `CompareView`). Mount once in the window, over everything else. */
 export function TranslationDialogs() {
   return (
     <>
-      <CompareView />
       <If when={quickGlossaryRequest()}>{(source) => <QuickGlossaryDialog source={source()} />}</If>
       <If when={statusDialog()}>
         {(request) => <StatusDialog docId={request().docId} name={request().name} />}

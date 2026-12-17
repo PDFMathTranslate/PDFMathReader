@@ -1,4 +1,5 @@
 import {
+  cleanup,
   colorScheme,
   createMotion,
   effect,
@@ -11,6 +12,7 @@ import {
   Text,
   untracked,
   View,
+  type ViewRef,
 } from 'nsh';
 import {
   activeTab,
@@ -38,6 +40,7 @@ import { t } from '../shell/strings';
 import { moveTabToWindow } from '../shell/windows';
 import { documentTitle } from '../shell/Toolbar';
 import { TOOLBAR_HEIGHT } from '../shell/theme';
+import { createFocusGroup, HORIZONTAL_WRAP } from '../shell/focus-group';
 import closeIcon from './icons/close.svg';
 import plusIcon from './icons/plus.svg';
 import { tabText } from './strings';
@@ -193,20 +196,38 @@ function CloseButton(props: { tab: () => Tab; index: () => number; active: () =>
 
 /** A tab, timed as Electron's `.window-tab`: its fill and text change over 140 ms, and while
  * another tab is dragged it slides aside over 180 ms; the dragged one follows the pointer. */
+/** ← and → between the focused tab and its neighbours, as Electron's `keySelect`. */
+const tabArrows = createFocusGroup(HORIZONTAL_WRAP);
+
 function TabItem(props: { tab: () => Tab; index: () => number; width: () => number }) {
   const hovered = signal(false);
   const active = () => activeTab() === props.tab();
   const dragging = () => tabDrag()?.id === props.tab().id;
   const sliding = () => tabDrag() !== null && !dragging();
+  let node: ViewRef | undefined;
+  cleanup(() => tabArrows.release(untracked(props.index), node));
+  effect(() => {
+    const index = props.index();
+    if (node) untracked(() => tabArrows.register(index, node!));
+  });
   return (
     <View
       {...dragHandlers(props.tab, props.index, props.width)}
       testID={`tab-${props.index() + 1}`}
       role="tab"
+      focusable
+      ref={(view: ViewRef) => {
+        node = view;
+        tabArrows.register(untracked(props.index), view);
+      }}
+      {...tabArrows.focusHandlers(props.index, () => tabs().length)}
       accessibilityLabel={tabTitle(props.tab())}
       accessibilityState={{ selected: active() }}
       tooltip={tabTitle(props.tab())}
-      onPress={() => selectTab(props.tab())}
+      onPress={() => {
+        node?.focus();
+        selectTab(props.tab());
+      }}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
       onAuxClick={(event) => event.button === 'middle' && changeTabs(() => closeTab(props.tab()))}

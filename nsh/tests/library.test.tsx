@@ -34,3 +34,17 @@ describe('general preferences', () => {
     expect(parsed.shortcutBindings).toEqual({ newTab: 'mod+shift+n' });
   });
 });
+
+test('the recents keep every pinned document and the ten newest unpinned ones', async () => {
+  const { library, MAX_UNPINNED, remember, setPinned } = await import('../src/library');
+  const info = (id: string) => ({ id, title: id, pages: [{ width: 612, height: 792 }] }) as never;
+  await remember(info('pinned'));
+  await setPinned('pinned', true);
+  for (let index = 0; index < 12; index++) await remember(info(`doc${index}`));
+  const ids = library().map((entry) => entry.id);
+  expect(MAX_UNPINNED).toBe(10);
+  expect(ids[0]).toBe('pinned');
+  expect(ids.length).toBe(11);
+  expect(ids[1]).toBe('doc11');
+  expect(ids).not.toContain('doc1');
+});

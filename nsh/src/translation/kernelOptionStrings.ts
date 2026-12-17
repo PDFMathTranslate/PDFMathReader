@@ -1,3 +1,5 @@
+import { localizePairs } from '../i18n/localize';
+
 /** Electron's `advanced.options` and `advanced.choices` labels (en, zh-CN) for Python kernel
  * options; options missing here keep the kernel's own text. */
 export const kernelOptionText: Record<
@@ -169,3 +171,15 @@ export const kernelChoiceText: Record<string, { en: string; zh: string }> = {
   cuda: { en: 'CUDA', zh: 'CUDA' },
   auto: { en: 'Auto', zh: 'Auto' },
 };
+
+/** `kernelOptionText` in the interface language, by option id. */
+export const kernelOptionTexts = localizePairs(
+  'translation/kernelOptionStrings#options',
+  kernelOptionText,
+);
+
+/** `kernelChoiceText` in the interface language, by choice. */
+export const kernelChoiceTexts = localizePairs(
+  'translation/kernelOptionStrings#choices',
+  kernelChoiceText,
+);

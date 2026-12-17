@@ -1,5 +1,4 @@
-import { computed, locale } from 'nsh';
-import { preferences } from '../settings/preferences';
+import { localize } from '../i18n/localize';
 
 const zh = {
   appName: 'PDFMathReader',
@@ -8,6 +7,9 @@ const zh = {
   toggleSidebar: '切换缩略图',
   showThumbnails: '显示页面缩略图',
   hideThumbnails: '隐藏页面缩略图',
+  resizeSidebar: '调整侧边栏宽度',
+  expandChapter: '展开 {title}',
+  collapseChapter: '折叠 {title}',
   showAnnotations: '显示高亮和批注',
   hideAnnotations: '隐藏高亮和批注',
   showOriginal: '显示原文',
@@ -15,6 +17,10 @@ const zh = {
   translating: '正在翻译…',
   search: '搜索文档',
   settings: '翻译设置',
+  translationToggle: '翻译',
+  searchHint: '搜索原文或译文',
+  settingsHint: '打开翻译设置',
+  chooseZoomPercentage: '选择缩放比例',
   sidebarView: '侧边栏视图',
   thumbnails: '缩略图',
   outline: '目录',
@@ -30,6 +36,9 @@ const zh = {
   pageNumber: '页码',
   openPdf: '打开 PDF…',
   description: '打开或拖入 PDF，用您的语言阅读',
+  sample: '试读示例文档',
+  openingPdf: '正在打开 PDF…',
+  clearRecents: '清除',
   recent: '最近文档',
   recentGallery: '画廊',
   recentList: '列表',
@@ -71,6 +80,9 @@ const en: Record<StringKey, string> = {
   toggleSidebar: 'Toggle thumbnails',
   showThumbnails: 'Show page thumbnails',
   hideThumbnails: 'Hide page thumbnails',
+  resizeSidebar: 'Resize sidebar',
+  expandChapter: 'Expand {title}',
+  collapseChapter: 'Collapse {title}',
   showAnnotations: 'Show highlights and comments',
   hideAnnotations: 'Hide highlights and comments',
   showOriginal: 'Show original text',
@@ -78,6 +90,10 @@ const en: Record<StringKey, string> = {
   translating: 'Translating…',
   search: 'Search document',
   settings: 'Translation settings',
+  translationToggle: 'Translation',
+  searchHint: 'Search original or translated text',
+  settingsHint: 'Open translation settings',
+  chooseZoomPercentage: 'Choose zoom percentage',
   sidebarView: 'Sidebar view',
   thumbnails: 'Thumbnails',
   outline: 'Contents',
@@ -92,7 +108,10 @@ const en: Record<StringKey, string> = {
   nextPage: 'Next page',
   pageNumber: 'Page number',
   openPdf: 'Open PDF…',
-  description: 'Open or drop a PDF to read it in your language',
+  description: 'Open or drop a PDF and read in your language',
+  sample: 'Try a sample document',
+  openingPdf: 'Opening PDF…',
+  clearRecents: 'Clear',
   recent: 'Recent documents',
   recentGallery: 'Gallery',
   recentList: 'List',
@@ -125,15 +144,12 @@ const en: Record<StringKey, string> = {
   selectAll: 'Select All',
 };
 
-/** The interface language: the one chosen in Settings › Appearance, or with "System language"
- * Chinese when the system locale is Chinese, else English. */
-export const uiLanguage = computed<'zh' | 'en'>(() => {
-  const chosen = preferences().interfaceLanguage;
-  if (chosen !== 'system') return chosen;
-  return locale().toLowerCase().startsWith('zh') ? 'zh' : 'en';
-});
+export { uiLanguage } from '../i18n/languages';
+
+/** This module's words in the interface language. */
+const table = localize('shell/strings', zh, en);
 
 export function t(key: StringKey, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

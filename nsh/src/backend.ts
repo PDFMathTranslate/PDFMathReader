@@ -1,6 +1,8 @@
 import process from 'process';
 import { signal, Storage } from 'nsh';
-import { Pdf } from 'pdf-native';
+import { AlertDialog } from 'nsh/base';
+import { Keychain, Pdf } from 'pdf-native';
+import { at } from './aids/strings';
 
 export type BackendState =
   | { status: 'starting' }
@@ -49,8 +51,37 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Starts the checkout's Node backend (`backend/serve.mjs`), or connects to
- * the one named under `BACKEND_OVERRIDE_KEY`. */
+/** The Keychain account holding the key the backend encrypts the ChatGPT Subscription account
+ * with (as Electron's `safeStorage` key lives in the Keychain). */
+const ACCOUNT_KEY_ACCOUNT = 'chatgpt-subscription-storage-key';
+
+/** That key, base64, made at first use; null when the Keychain refuses. */
+async function accountStorageKey(): Promise<string | null> {
+  try {
+    const kept = await Keychain.get(ACCOUNT_KEY_ACCOUNT);
+    if (kept) return kept;
+    const bytes = new Uint8Array(32);
+    crypto.getRandomValues(bytes);
+    const key = btoa(String.fromCharCode(...bytes));
+    await Keychain.set(ACCOUNT_KEY_ACCOUNT, key);
+    return key;
+  } catch {
+    return null;
+  }
+}
+
+/** Says that the backend did not start, and why: without it nothing is translated. */
+function backendDidNotStart(message: string): void {
+  backendState.set({ status: 'failed', message });
+  void AlertDialog.show({
+    title: at('backendFailed'),
+    description: message,
+    actions: [{ label: at('companionOk'), id: 'ok' }],
+  });
+}
+
+/** Starts the Node backend (`backend/serve.mjs`, the packaged app's own or the checkout's), or
+ * connects to the one named under `BACKEND_OVERRIDE_KEY`. */
 export async function startBackend(): Promise<void> {
   const saved = await Storage.getItem(BACKEND_OVERRIDE_KEY);
   if (saved) {
@@ -68,6 +99,9 @@ export async function startBackend(): Promise<void> {
   const stderr: string[] = [];
   try {
     const child = spawnNode([Pdf.backendScript(), '--token', token, '--data-dir', dataDir]);
+    void accountStorageKey().then((key) => {
+      if (key) child.write(`PMR_KEY ${key}\n`);
+    });
     child.on('stdout', (line) => {
       if (!line.startsWith('PMR_READY ')) return;
       const { origin } = JSON.parse(line.slice('PMR_READY '.length)) as { origin: string };
@@ -79,13 +113,12 @@ export async function startBackend(): Promise<void> {
     });
     child.on('exit', (result) => {
       const detail = result.error ?? stderr.slice(-3).join('\n');
-      backendState.set({
-        status: 'failed',
-        message: detail || `The backend exited (${result.code ?? result.signal}).`,
-      });
+      const message = detail || `The backend exited (${result.code ?? result.signal}).`;
+      if (backendState().status === 'starting') backendDidNotStart(message);
+      else backendState.set({ status: 'failed', message });
     });
   } catch (error) {
-    backendState.set({ status: 'failed', message: `Could not start Node: ${errorMessage(error)}` });
+    backendDidNotStart(errorMessage(error));
   }
 }
 
@@ -93,18 +126,18 @@ export async function startBackend(): Promise<void> {
  * (`/usr/bin:/bin:/usr/sbin:/sbin`) holds no Node; each is granted in nsh.json. */
 const NODE_FALLBACKS = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
 
-/** Starts Node from `PATH`, or from the usual install locations when `PATH` has none. */
+/** Starts the packaged app's own Node; in a checkout, Node from `PATH`, or from the usual install
+ * locations when `PATH` has none. */
 export function spawnNode(args: string[]): ReturnType<typeof process.spawn> {
-  let lastError: unknown;
+  Pdf.usePackagedNode();
   for (const command of ['node', ...NODE_FALLBACKS]) {
     try {
       return process.spawn(command, args, { lines: true, stdin: 'pipe' });
     } catch (error) {
       if ((error as { code?: string }).code !== 'ENOENT') throw error;
-      lastError = error;
     }
   }
-  throw lastError;
+  throw new Error('Node.js was not found. Install Node.js 22 or later, then open the app again.');
 }
 
 /** Sends one request (POST unless `method` says otherwise) to the backend.
@@ -198,6 +231,9 @@ export interface TranslateOptions {
   glossary?: { source: string; target: string }[];
   /** Ask the service again even when the cache has the paragraph; the new one replaces it. */
   forceRetranslation?: boolean;
+  /** Called when the cache had no translation and the service is asked (Electron's
+   * `translationActivity = 'translating'`); not sent. */
+  onRequest?: () => void;
 }
 
 /** A paragraph's translation and where it came from: the backend's model, whether the cache
@@ -232,9 +268,11 @@ export async function translateParagraph(
   signal?: AbortSignal,
   options: TranslateOptions = {},
 ): Promise<ParagraphTranslation> {
+  const { onRequest, ...sent } = options;
   for (const cacheOnly of options.forceRetranslation ? [false] : [true, false]) {
+    if (!cacheOnly) onRequest?.();
     const response = await request('/api/translate', {
-      body: JSON.stringify({ ...options, documentId, text, language, cacheOnly }),
+      body: JSON.stringify({ ...sent, documentId, text, language, cacheOnly }),
       signal,
     });
     if (!response) continue;
@@ -408,8 +446,11 @@ export function installUvRuntime(): Promise<EnginesReport['uv']> {
 
 /** Installs a Python kernel with uv (`/api/engines/:id/install`); resolves
  * with its state afterwards. Takes minutes on a first install. */
-export function installEngineRuntime(id: EngineId): Promise<EngineState> {
-  return postJson(`/api/engines/${id}/install`, {}, 65 * 60_000);
+export function installEngineRuntime(
+  id: EngineId,
+  options: { reinstall?: boolean; source?: 'release' | 'git' } = {},
+): Promise<EngineState> {
+  return postJson(`/api/engines/${id}/install`, options, 65 * 60_000);
 }
 
 /** A field of a kernel's translation service, as `/api/engines/:id/services`
@@ -475,6 +516,10 @@ export interface MathPageOptions {
   remoteKernel?: { url: string; service: string };
   /** The kernel's advanced options the user changed (Settings › Kernel options). */
   advancedOptions?: Record<string, string | number | boolean>;
+  /** Fast joins paragraph fragments Jev confirms as continuations before typesetting. */
+  paragraphContinuationDetection?: boolean;
+  /** The Jev token for that check; empty uses the backend's own key. */
+  jevApiToken?: string;
 }
 
 /** Translates page `page` (one-based) of a registered document with a
@@ -600,4 +645,63 @@ export function clearDocumentCache(id: string): Promise<CacheStats> {
 export function connectBackend(origin: string, backendToken: string): void {
   token = backendToken;
   backendState.set({ status: 'ready', origin });
+}
+
+/** A ChatGPT Subscription account (Electron's `chatgptSubscription:status`). */
+export interface ChatGPTAccount {
+  clientId: string;
+  email: string;
+  subject: string;
+  signedIn: boolean;
+}
+
+/** The ChatGPT Subscription sign-in state: the accounts, the active one, whether a sign-in is
+ * waiting for the browser (with the page it opened), and the last error. */
+export interface ChatGPTStatus {
+  available: boolean;
+  signedIn: boolean;
+  accounts: ChatGPTAccount[];
+  activeClientId: string | null;
+  pending: boolean;
+  storageAvailable: boolean;
+  error: string;
+  authUrl?: string | null;
+  lastError?: string;
+  url?: string | null;
+}
+
+export function chatGPTStatus(): Promise<ChatGPTStatus> {
+  return getJson<ChatGPTStatus>('/api/chatgpt-subscription/status');
+}
+
+/** Starts signing in (a new account with `clientId` `''`, the given one to reauthorize, the
+ * active one without); resolves with the authorization page to open in the browser (`url`). */
+export function chatGPTSignIn(clientId?: string): Promise<ChatGPTStatus> {
+  return postJson<ChatGPTStatus>(
+    '/api/chatgpt-subscription/sign-in',
+    clientId === undefined ? {} : { clientId },
+    60_000,
+  );
+}
+
+export function chatGPTCancel(): Promise<ChatGPTStatus> {
+  return postJson<ChatGPTStatus>('/api/chatgpt-subscription/cancel', {}, 30_000);
+}
+
+export function chatGPTSelect(clientId: string): Promise<ChatGPTStatus> {
+  return postJson<ChatGPTStatus>('/api/chatgpt-subscription/select', { clientId }, 30_000);
+}
+
+/** A model the ChatGPT Subscription account can use. */
+export interface ChatGPTModel {
+  slug: string;
+  display_name?: string;
+}
+
+export function chatGPTModels(): Promise<ChatGPTModel[]> {
+  return getJson<ChatGPTModel[]>('/api/chatgpt-subscription/models');
+}
+
+export function chatGPTSignOut(clientId: string): Promise<ChatGPTStatus> {
+  return postJson<ChatGPTStatus>('/api/chatgpt-subscription/sign-out', { clientId }, 30_000);
 }

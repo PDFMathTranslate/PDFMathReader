@@ -45,8 +45,8 @@ export interface DisplayPreferences {
   reducePadding: boolean;
   /** Show paragraph boundaries: every paragraph the translation reads is outlined on the page. */
   layoutVisible: boolean;
-  /** Open documents in tabs of one window or in windows of their own. Electron opens windows by
-   * default; this app was built around its tab bar, so tabs stay its default. */
+  /** Open documents in tabs of one window or in windows of their own; windows by default, as
+   * Electron's `windowMode`. */
   windowMode: WindowMode;
 }
 
@@ -55,7 +55,7 @@ export const DEFAULT_DISPLAY: DisplayPreferences = {
   appIcon: DEFAULT_APP_ICON,
   reducePadding: false,
   layoutVisible: false,
-  windowMode: 'tabs',
+  windowMode: 'window',
 };
 
 const HEX = /^#[0-9a-f]{6}$/i;

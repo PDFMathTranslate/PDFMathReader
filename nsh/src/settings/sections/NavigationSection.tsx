@@ -5,7 +5,7 @@ import { preferences, setPreference } from '../preferences';
 /** Electron's General › Restore documents on startup (`data-setting="restore-documents"`). */
 export function RestoreDocumentsRow() {
   return (
-    <Row label={navText('restoreDocuments')}>
+    <Row label={navText('restoreDocuments')} divided>
       <Toggle
         testID="restore-documents"
         label={navText('restoreDocuments')}
@@ -16,9 +16,23 @@ export function RestoreDocumentsRow() {
   );
 }
 
-/** Electron's General › Reading behavior rows: Force smooth scrolling (with Only for mouse),
- * Auto-hide header and Restore documents on startup. */
-export function ReadingBehaviorRows() {
+/** Electron's General › Interaction › Auto-hide header (`data-setting="auto-hide-header"`). */
+export function AutoHideHeaderRow() {
+  return (
+    <Row label={navText('autoHideHeader')} divided>
+      <Toggle
+        testID="auto-hide-header"
+        label={navText('autoHideHeader')}
+        checked={preferences().autoHideHeader}
+        onChange={(checked) => setPreference('autoHideHeader', checked)}
+      />
+    </Row>
+  );
+}
+
+/** Electron's `SmoothScrollingSettings.vue`: Force smooth scrolling, its hint, and Only for mouse
+ * while it is on. */
+export function SmoothScrollingRows() {
   return (
     <>
       <Row label={navText('forceSmoothScrolling')}>
@@ -42,21 +56,24 @@ export function ReadingBehaviorRows() {
           </Row>
         </If>
       </SubOption>
-      <Row label={navText('autoHideHeader')}>
-        <Toggle
-          testID="auto-hide-header"
-          label={navText('autoHideHeader')}
-          checked={preferences().autoHideHeader}
-          onChange={(checked) => setPreference('autoHideHeader', checked)}
-        />
-      </Row>
+    </>
+  );
+}
+
+/** The navigation rows together: Force smooth scrolling (with Only for mouse), Auto-hide header
+ * and Restore documents on startup. */
+export function ReadingBehaviorRows() {
+  return (
+    <>
+      <SmoothScrollingRows />
+      <AutoHideHeaderRow />
       <RestoreDocumentsRow />
     </>
   );
 }
 
 /** Electron's General › Document processing rows: Default page crop with its horizontal and
- * vertical shares (0–50 %). */
+ * vertical shares (0–50 %), the sliders dimmed and inert while the crop is off. */
 export function DocumentProcessingRows() {
   const percent = (value: number) => `${Math.round(value)}%`;
   return (
@@ -71,26 +88,26 @@ export function DocumentProcessingRows() {
       </Row>
       <SubOption>
         <Muted>{navText('defaultPageCropHint')}</Muted>
-        <If when={preferences().defaultPageCropEnabled}>
-          <SettingsSlider
-            testID="default-page-crop-x"
-            label={navText('cropHorizontal')}
-            value={Math.round(preferences().defaultPageCropX * 100)}
-            min={0}
-            max={50}
-            format={percent}
-            onChange={(value) => setPreference('defaultPageCropX', value / 100)}
-          />
-          <SettingsSlider
-            testID="default-page-crop-y"
-            label={navText('cropVertical')}
-            value={Math.round(preferences().defaultPageCropY * 100)}
-            min={0}
-            max={50}
-            format={percent}
-            onChange={(value) => setPreference('defaultPageCropY', value / 100)}
-          />
-        </If>
+        <SettingsSlider
+          testID="default-page-crop-x"
+          label={navText('cropHorizontal')}
+          value={Math.round(preferences().defaultPageCropX * 100)}
+          min={0}
+          max={50}
+          format={percent}
+          disabled={!preferences().defaultPageCropEnabled}
+          onChange={(value) => setPreference('defaultPageCropX', value / 100)}
+        />
+        <SettingsSlider
+          testID="default-page-crop-y"
+          label={navText('cropVertical')}
+          value={Math.round(preferences().defaultPageCropY * 100)}
+          min={0}
+          max={50}
+          format={percent}
+          disabled={!preferences().defaultPageCropEnabled}
+          onChange={(value) => setPreference('defaultPageCropY', value / 100)}
+        />
       </SubOption>
     </>
   );

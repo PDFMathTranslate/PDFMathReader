@@ -21,9 +21,12 @@ const NETWORK = {
   [`GET ${ORIGIN}/*`]: { body: {} },
 };
 
-async function openPaper(locale = 'en-US') {
+/** Documents open in tabs, as these tests were written for; Electron's default is windows. */
+const TABS = JSON.stringify({ display: { windowMode: 'tabs' } });
+
+async function openPaper(locale = 'en-US', preferences?: string) {
   const app = await open('./App.tsx', {
-    storage: { backend: BACKEND },
+    storage: { backend: BACKEND, ...(preferences ? { preferences } : {}) },
     network: NETWORK as never,
     width: WIDTH,
     height: 860,
@@ -47,17 +50,18 @@ test('starts on the empty start page', async () => {
     platform: 'macos',
   });
   expect(app.texts()).toContain('Open PDF…');
-  expect(app.texts()).toContain('Open or drop a PDF to read it in your language');
+  expect(app.texts()).toContain('Open or drop a PDF and read in your language');
+  expect(app.shows('id:sample-document')).toBe(true);
   expect(app.texts()).not.toContain('Recent documents');
   expect(app.shows('id:sidebar-toggle')).toBe(false);
   expect(app.layout('id:toolbar')!.height).toBe(64);
 });
 
-test('shows the document in the toolbar, in the system language', async () => {
-  const app = await openPaper('zh-CN');
+test('shows the document in the toolbar, in the system language when it is chosen', async () => {
+  const app = await openPaper('zh-CN', JSON.stringify({ interfaceLanguage: 'system' }));
   expect(app.texts()).toContain('paper.pdf');
   expect(app.texts()).toContain('第 1 页，共 2 页');
-  expect(app.shows('label:隐藏页面缩略图')).toBe(true);
+  expect(app.shows('label:切换缩略图')).toBe(true);
   expect(app.shows('label:搜索文档')).toBe(true);
   expect(app.shows('label:翻译设置')).toBe(true);
 });
@@ -68,7 +72,7 @@ test('lays the chrome out as the Electron reader does', async () => {
   expect(toolbar.y).toBe(0);
   expect(toolbar.width).toBe(WIDTH);
   expect(app.layout('id:sidebar-toggle')!.x).toBe(88);
-  expect(app.layout('id:settings-toggle')!.x + 38).toBe(WIDTH - 14);
+  expect(app.layout('id:settings-toggle')!.x + 36).toBe(WIDTH - 14);
   expect(app.layout('id:sidebar')!.width).toBe(210);
   const page = app.layout('id:page-1')!;
   expect(page.y).toBe(64 + 24);
@@ -113,7 +117,7 @@ test('switches between translated and original text', async () => {
   expect(app.accessibility('id:translation-toggle')!.pressed).toBe('true');
   await app.keyboard.press('mod+r');
   expect(app.accessibility('id:translation-toggle')!.pressed).toBe('false');
-  expect(app.shows('label:Show translated text')).toBe(true);
+  expect(app.accessibility('id:translation-toggle')!.label).toBe('Translation');
 });
 
 test('remembers opened documents on the start page', async () => {
@@ -137,10 +141,19 @@ test('a recent cover’s secondary click offers Electron’s document actions', 
   expect(cover).not.toBeNull();
   await app.rightClick('label:Open paper');
   const labels = (app.menu() ?? []).map((entry) => entry.label);
-  expect(labels).toContain('Open in New Tab');
-  expect(labels).toContain('Continue Reading in Another App > Default App');
-  expect(labels).toContain('View Original File in Finder');
-  expect(labels).toContain('Remove from Recents');
+  expect(labels).toEqual([
+    'Open',
+    'Open in New Window',
+    'Pin',
+    'Remove from Recents',
+    'Copy File Location',
+    'Reveal in Finder',
+    'View Translation Status',
+    'Clear Translation Cache',
+  ]);
+  await app.chooseMenuItem('Pin');
+  await app.rightClick('label:Open paper');
+  expect((app.menu() ?? []).map((entry) => entry.label)).toContain('Unpin');
   await app.chooseMenuItem('Remove from Recents');
   await app.waitUntil(() => !app.texts().includes('Recent documents'));
 });
@@ -183,7 +196,7 @@ test('the search bar and the toolbar follow the dark appearance', async () => {
 });
 
 test('a tab moves to a window of its own, which takes the reader; closing it hands it back', async () => {
-  const app = await openPaper();
+  const app = await openPaper('en-US', TABS);
   await app.keyboard.press('mod+t');
   await app.waitFor('id:tab-2');
   await app.rightClick('id:tab-1');
@@ -196,11 +209,45 @@ test('a tab moves to a window of its own, which takes the reader; closing it han
   await app.waitUntil(() => app.windowIds().length === 1);
   await app.waitFor('id:parked-window-main', { state: 'gone' });
   await app.keyboard.press('mod+n');
+  await app.waitFor('id:tab-2');
+  expect(app.windowIds().length).toBe(1);
+});
+
+test('a tab moved to a window of its own opens 28 points down and right of its window', async () => {
+  const app = await openPaper('en-US', TABS);
+  await app.keyboard.press('mod+t');
+  await app.waitFor('id:tab-2');
+  const from = app.window('main').state()!;
+  await app.rightClick('id:tab-1');
+  await app.press('id:tab-menu-move-to-window');
   await app.waitUntil(() => app.windowIds().length === 2);
+  const [, moved] = app.windowIds();
+  await app.waitUntil(() => app.window(moved).state() !== null);
+  const to = app.window(moved).state()!;
+  expect(to.bounds.origin.x - from.bounds.origin.x).toBe(28);
+  expect(to.bounds.origin.y - from.bounds.origin.y).toBe(28);
+  expect(to.contentBounds.size).toEqual(from.contentBounds.size);
+});
+
+test('the sidebar’s edge resizes it with the arrow keys, Home and End, as in Electron', async () => {
+  const app = await openPaper();
+  expect(app.layout('id:sidebar')!.width).toBe(210);
+  await app.drag('id:sidebar-resize-handle', { x: 0, y: 0 });
+  await app.keyboard.press('arrowright');
+  expect(app.layout('id:sidebar')!.width).toBe(230);
+  await app.keyboard.press('arrowleft');
+  await app.keyboard.press('arrowleft');
+  expect(app.layout('id:sidebar')!.width).toBe(200);
+  await app.keyboard.press('end');
+  await app.keyboard.press('home');
+  expect(app.layout('id:sidebar')!.width).toBe(200);
+  await app.keyboard.press('end');
+  expect(app.layout('id:sidebar')!.width).toBe(WIDTH / 2);
+  expect(app.layout('id:sidebar-resize-handle')!.x).toBe(WIDTH / 2 - 6);
 });
 
 test('each window’s documents come back in a window of their own at the next launch', async () => {
-  const app = await openPaper();
+  const app = await openPaper('en-US', TABS);
   await app.keyboard.press('mod+t');
   await app.waitFor('id:tab-2');
   await app.rightClick('id:tab-2');
@@ -264,12 +311,13 @@ test('Rotate Current Page and Align Page Widths and Heights edit the pages; the 
   await app.waitUntil(() => app.texts().includes('Page Changes Saved'));
 
   const undoInGallery = async () => {
-    await app.press('id:gallery-toggle');
+    await app.press('id:thumbnail-1');
+    await app.press('id:thumbnail-1');
     await app.waitFor('id:gallery-status', { state: 'gone', timeout: 10000 });
     await app.waitFor('id:gallery-page-1');
     await app.keyboard.press('mod+z');
     await app.waitUntil(() => app.texts().includes('Page Edit Undone'), { timeout: 10000 });
-    await app.press('id:gallery-toggle');
+    await app.keyboard.press('escape');
     await app.waitFor('id:page-1');
   };
   await undoInGallery();

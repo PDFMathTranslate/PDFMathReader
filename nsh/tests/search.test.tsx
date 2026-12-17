@@ -55,41 +55,47 @@ describe('the search bar', () => {
     const app = await openHarness();
     expect(app.shows('text:Search original')).toBe(true);
     await app.type('id:search-field', 'unit');
-    await showsCount(app, '1 of 4 · on 2 pages');
-    expect(app.count('id:search-match')).toBe(3);
+    await showsCount(app, 'Found on 2 pages');
+    expect(app.count('id:search-match')).toBe(0);
     expect(app.count('id:search-current')).toBe(1);
+    const at = () => {
+      const box = app.layout('id:search-current');
+      return box ? `${Math.round(box.x)},${Math.round(box.y)}` : '';
+    };
+    const first = at();
 
     await app.press('id:search-next');
-    await showsCount(app, '2 of 4 · on 2 pages');
+    await app.waitUntil(() => at() !== '' && at() !== first);
     await app.keyboard.press('shift+enter');
-    await showsCount(app, '1 of 4 · on 2 pages');
+    await app.waitUntil(() => at() === first);
     await app.keyboard.press('shift+enter');
-    await showsCount(app, '4 of 4 · on 2 pages');
+    await app.waitUntil(() => at() !== '' && at() !== first);
     const current = app.layout('id:search-current');
     const second = app.layout('id:page-2');
     expect(current!.x).toBeGreaterThan(second!.x);
     await app.type('id:search-field', '\n');
-    await showsCount(app, '1 of 4 · on 2 pages');
+    await app.waitUntil(() => at() === first);
+    expect(app.texts()).toContain('Found on 2 pages');
   });
 
   test('exact mode joins a hyphenated line end, regex reports bad patterns', async () => {
     const app = await openHarness();
     await app.press('id:search-mode-exact');
     await app.type('id:search-field', 'combination');
-    await showsCount(app, '1 of 1 · on 1 pages');
+    await showsCount(app, 'Found on 1 pages');
     expect(app.count('id:search-current')).toBe(2);
 
     await app.press('id:search-clear');
     await app.press('id:search-mode-regex');
     await app.type('id:search-field', 'plac\\w+');
-    await showsCount(app, '1 of 1 · on 1 pages');
+    await showsCount(app, 'Found on 1 pages');
     await app.type('id:search-field', '(');
     await showsCount(app, 'Invalid regular expression');
 
     await app.press('id:search-clear');
     await app.press('id:search-mode-fuzzy');
     await app.type('id:search-field', 'weighted treated');
-    await showsCount(app, '1 of 1 · on 1 pages');
+    await showsCount(app, 'Found on 1 pages');
     await app.type('id:search-field', 'zzz');
     await showsCount(app, 'No matches');
   });

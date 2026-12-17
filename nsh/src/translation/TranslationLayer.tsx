@@ -26,7 +26,9 @@ import { type CompareLane, laneJobSettings } from './compare';
 import { decorateParagraph } from './decorators';
 import { PageStatus } from './PageStatus';
 import { ParagraphDetails } from './ParagraphDetails';
-import { acquire, pageJob, release, retranslateParagraph } from './scheduler';
+import { Halo } from './Halo';
+import { registerOverflowing } from './paragraphWheel';
+import { acquire, pageJob, release, retranslateParagraph, translationQueue } from './scheduler';
 import {
   flippedParagraphs,
   hoveredParagraph,
@@ -69,9 +71,11 @@ function glyphRise(lineHeight: number): MotionSpec {
   };
 }
 
-/** Comparison mode's paragraph outline on hover (Electron's `.paragraph:hover` in comparison):
- * the accent at a low alpha. */
-const COMPARISON_HOVER = 'rgba(0,122,255,0.08)';
+/** A paragraph still waiting for its translation (`.paragraph.pending`): the accent at 3%,
+ * cleared under the pointer (`controls.css` `.paragraph:hover { background: transparent }`,
+ * which also keeps the layered hover and pressed washes from showing; the `Halo` is the
+ * hover). */
+const PENDING_WASH = 'rgba(0,122,255,0.03)';
 
 /** Whether paragraphs are buttons that switch between translation and original. */
 export const comparisonMode = computed(() => preferences().interactionMode === 'comparison');
@@ -147,11 +151,21 @@ function TranslatedParagraph(props: {
     return untracked(baseSize);
   });
   const shrinkToFit = (textHeight: number) => {
+    laidOutHeight.set(textHeight);
     const size = fontSize();
     if (textHeight <= height() + 0.5 || size <= minSize()) return;
     const estimate = Math.floor((size * Math.sqrt(height() / textHeight)) / FONT_STEP) * FONT_STEP;
     fontSize.set(Math.max(minSize(), Math.min(size - FONT_STEP, estimate)));
   };
+  /** The text's laid-out height, and how far it is scrolled up in its box when it still
+   * overflows at the smallest font (Electron's `.paragraph-text { overflow: auto }`). */
+  const laidOutHeight = signal(0);
+  const textOffset = linkedSignal(() => {
+    fitKey();
+    return 0;
+  });
+  const overflow = () => Math.max(0, laidOutHeight() - drawnCover().text);
+  const clip = signal<ViewRef | null>(null);
   const { docId, index } = untracked(props.page);
   const id = untracked(paragraph).id;
   const ref = { docId, index, id };
@@ -159,6 +173,25 @@ function TranslatedParagraph(props: {
   /** Whether it shows its translation: always in reading mode; in comparison mode unless its
    * click switched it to the original. */
   const translated = () => !props.interactive() || !flippedParagraphs().has(key);
+  effect(() => {
+    const view = clip();
+    if (!view || !translated() || overflow() <= 0.5) return;
+    return registerOverflowing({
+      ref: view,
+      size: () => ({ width: width(), height: drawnCover().text }),
+      scroll: (deltaY) => {
+        const from = untracked(textOffset);
+        const to = Math.max(0, Math.min(untracked(overflow), from + deltaY));
+        if (to !== from) textOffset.set(to);
+        return deltaY - (to - from);
+      },
+    });
+  });
+  /** Whether the pointer is over it in comparison mode. */
+  const hovered = () => {
+    const over = hoveredParagraph();
+    return props.interactive() && !!over && paragraphKey(over) === key;
+  };
   const detail = (anchor?: { x: number; y: number }): ParagraphDetail => ({
     ...ref,
     original: paragraph().text,
@@ -228,10 +261,17 @@ function TranslatedParagraph(props: {
     if (untracked(hoveredParagraph) && paragraphKey(untracked(hoveredParagraph)!) === key)
       hoveredParagraph.set(null);
   });
+  let laidOutLines: TextLayoutLine[] = [];
   const publish = (lines: TextLayoutLine[]) => {
+    laidOutLines = lines;
     if (props.compare) return;
     const factor = scale();
-    const shown = lines.filter((line) => line.bounds.origin.y < height() - 0.5);
+    const offset = untracked(textOffset);
+    const shown = lines.filter(
+      (line) =>
+        line.bounds.origin.y - offset < height() - 0.5 &&
+        line.bounds.origin.y + line.bounds.size.height - offset > 0.5,
+    );
     setShownParagraph(docId, index, id, {
       id,
       language: props.placed().language,
@@ -246,7 +286,7 @@ function TranslatedParagraph(props: {
         text: line.text,
         box: {
           x: (left() + line.bounds.origin.x) / factor,
-          y: (fullTop() + line.bounds.origin.y) / factor,
+          y: (fullTop() + line.bounds.origin.y - offset) / factor,
           width: line.bounds.size.width / factor,
           height: line.bounds.size.height / factor,
         },
@@ -257,6 +297,10 @@ function TranslatedParagraph(props: {
   };
   cleanup(() => {
     if (!props.compare) queueMicrotask(() => setShownParagraph(docId, index, id, null));
+  });
+  effect(() => {
+    textOffset();
+    if (laidOutLines.length) untracked(() => publish(laidOutLines));
   });
   const cover = createMotion();
   const rise = createMotion();
@@ -288,13 +332,12 @@ function TranslatedParagraph(props: {
           }}
           style={{
             position: 'absolute',
-            left: left() - margin(),
-            top: top() - margin(),
-            width: width() + 2 * margin(),
-            height: height() + 2 * margin(),
-            borderRadius: 4,
+            left: translated() ? left() - margin() : left(),
+            top: translated() ? top() - margin() : top(),
+            width: translated() ? width() + 2 * margin() : width(),
+            height: translated() ? height() + 2 * margin() : drawnCover().text,
+            cursor: 'pointer',
           }}
-          hoverStyle={{ backgroundColor: pageColor(COMPARISON_HOVER) }}
         />
       </If>
       <View
@@ -325,6 +368,8 @@ function TranslatedParagraph(props: {
         }}
       />
       <View
+        testID={`translation-box-${paragraph().id}`}
+        ref={(value) => clip.set(value)}
         style={{
           pointerEvents: 'none',
           position: 'absolute',
@@ -346,7 +391,7 @@ function TranslatedParagraph(props: {
           style={{
             position: 'absolute',
             left: 0,
-            top: 0,
+            top: -textOffset(),
             flexShrink: 0,
             width: width(),
             fontSize: fontSize(),
@@ -377,6 +422,55 @@ function TranslatedParagraph(props: {
               ))}
         </Text>
       </View>
+      <If when={props.interactive()}>
+        <Halo
+          box={() => ({
+            left: left(),
+            top: top(),
+            width: width(),
+            height: translated() ? height() : drawnCover().text,
+          })}
+          shown={hovered}
+        />
+      </If>
+    </>
+  );
+}
+
+/** A paragraph without a translation yet, as comparison mode's buttons show it in Electron:
+ * the halo under the pointer (a press does nothing until it has a translation), and a faint
+ * wash while its page is being translated. */
+function OriginalParagraph(props: {
+  paragraph: () => LayoutParagraph;
+  page: () => PageGeometry;
+  pending: () => boolean;
+}) {
+  const scale = () => props.page().scale;
+  const box = () => {
+    const p = props.paragraph();
+    const top = compactY(props.page(), p.y);
+    const bottom = compactY(props.page(), p.y + Math.max(p.height, p.fontSize * 1.1));
+    return { left: p.x * scale(), top: top * scale(), height: (bottom - top) * scale() };
+  };
+  const over = signal(false);
+  return (
+    <>
+      <View
+        testID={`original-paragraph-${props.page().index + 1}-${props.paragraph().id}`}
+        accessibilityLabel={props.paragraph().text}
+        onMouseEnter={() => over.set(true)}
+        onMouseLeave={() => over.set(false)}
+        style={{
+          position: 'absolute',
+          left: box().left,
+          top: box().top,
+          width: props.paragraph().width * scale(),
+          height: box().height,
+          backgroundColor: props.pending() && !over() ? pageColor(PENDING_WASH) : 'transparent',
+          cursor: props.pending() ? 'progress' : 'pointer',
+        }}
+      />
+      <Halo box={() => ({ ...box(), width: props.paragraph().width * scale() })} shown={over} />
     </>
   );
 }
@@ -420,6 +514,17 @@ export function TranslationLayer(props: PageLayerProps & { lane?: () => CompareL
         : [{ paragraph, translation, language: job()!.language }];
     });
   });
+  /** Comparison mode's paragraphs that have no translation yet, and whether the page is being
+   * translated (their pending wash). */
+  const originals = computed(() => {
+    const state = job()?.state();
+    if (!interactive() || !state) return [];
+    return state.paragraphs.filter((paragraph) => state.translations[paragraph.id] === undefined);
+  });
+  const translating = () =>
+    translationQueue().some(
+      (entry) => entry.index === props.page().index && entry.status === 'translating',
+    );
   const menu = createGlassMenu();
   const bodyFontSizePt = computed(() => {
     const weights = new Map<number, number>();
@@ -444,6 +549,11 @@ export function TranslationLayer(props: PageLayerProps & { lane?: () => CompareL
         bottom: 0,
       }}
     >
+      <Each of={originals()} key={(paragraph) => paragraph.id}>
+        {(paragraph) => (
+          <OriginalParagraph paragraph={paragraph} page={props.page} pending={translating} />
+        )}
+      </Each>
       <Each of={placed()} key={(item) => item.paragraph.id}>
         {(item) => (
           <TranslatedParagraph
@@ -456,7 +566,7 @@ export function TranslationLayer(props: PageLayerProps & { lane?: () => CompareL
           />
         )}
       </Each>
-      <If when={job() && job()!.engine === 'pdf_inspector'}>
+      <If when={job() && (!props.lane || job()!.engine === 'pdf_inspector')}>
         <PageStatus page={props.page} state={() => job()?.state()} />
       </If>
       <GlassMenu menu={menu} />

@@ -13,7 +13,9 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
 import { parseArgs } from 'node:util';
-import { startServer } from '../../server/index.mjs';
+import { startServer } from '../../server/app.mjs';
+import { packagedResources } from './packaged-resources.mjs';
+import { createChatGPTAccount } from './chatgpt-account.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -43,7 +45,44 @@ const uvCacheDir =
   process.env.PMR_UV_CACHE_DIR ||
   (existsSync(electronUvCache) ? electronUvCache : join(enginesRoot, 'uv-cache'));
 
+// The app writes `PMR_KEY <base64>` first on standard input: the key the ChatGPT Subscription
+// account file is encrypted with. Without it (an older app, a test) the account cannot be saved.
+const storageKey = new Promise((resolve) => {
+  let text = '';
+  const timer = setTimeout(() => finish(null), 3000);
+  function finish(key) {
+    clearTimeout(timer);
+    process.stdin.off('data', read);
+    resolve(key);
+  }
+  function read(chunk) {
+    text += chunk;
+    const end = text.indexOf('\n');
+    if (end < 0) return;
+    const line = text.slice(0, end).trim();
+    finish(line.startsWith('PMR_KEY ') ? Buffer.from(line.slice(8), 'base64') : null);
+  }
+  process.stdin.setEncoding('utf8');
+  process.stdin.on('data', read);
+});
+const account = storageKey.then((key) =>
+  createChatGPTAccount({ path: join(values['data-dir'], 'chatgpt-subscription.enc'), key }),
+);
+const later =
+  (method) =>
+  async (...args) =>
+    (await account)[method](...args);
+const chatGPTAccount = Object.fromEntries(
+  ['status', 'signIn', 'cancel', 'select', 'signOut', 'models'].map((name) => [name, later(name)]),
+);
+const chatGPTSubscription = {
+  status: async () => (await account).service.status(),
+  complete: async (...args) => (await account).service.complete(...args),
+};
+
 const backend = await startServer({
+  chatGPTAccount,
+  chatGPTSubscription,
   port: 0,
   development: false,
   token: values.token,
@@ -51,6 +90,7 @@ const backend = await startServer({
   enginesRoot,
   uvCacheDir,
   appVersion: 'nsh-pilot',
+  pythonResourcesPath: packagedResources,
 });
 
 process.stdout.write(`PMR_READY ${JSON.stringify({ origin: backend.origin })}\n`);

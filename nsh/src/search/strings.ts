@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 const zh = {
   searchOriginal: '搜索原文',
@@ -8,11 +8,11 @@ const zh = {
   fuzzy: '模糊',
   exact: '精确',
   regex: '正则',
-  invalidRegex: '正则表达式无效',
+  invalidRegex: '无效的正则表达式',
   searchFailed: '无法搜索此文档。',
   searching: '正在搜索…',
-  noMatches: '无匹配项',
-  found: '第 {current} / {total} 处，共 {pages} 页',
+  noMatches: '没有匹配项',
+  foundPages: '在 {count} 页找到结果',
   previousMatch: '上一个匹配项',
   nextMatch: '下一个匹配项',
   clear: '清除',
@@ -32,7 +32,7 @@ const en: typeof zh = {
   searchFailed: 'Search could not read this document.',
   searching: 'Searching…',
   noMatches: 'No matches',
-  found: '{current} of {total} · on {pages} pages',
+  foundPages: 'Found on {count} pages',
   previousMatch: 'Previous match',
   nextMatch: 'Next match',
   clear: 'Clear',
@@ -40,8 +40,11 @@ const en: typeof zh = {
   close: 'Close search',
 };
 
+/** This module's words in the interface language. */
+const table = localize('search/strings', zh, en);
+
 /** The search bar's text in the interface language, `{name}` filled from `values`. */
 export function s(key: keyof typeof zh, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

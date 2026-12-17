@@ -1,14 +1,17 @@
 import { Canvas, View } from 'nsh';
-import { chrome, colors } from '../shell/theme';
+import { colors } from '../shell/theme';
 import { tr } from './strings';
-import { translationPercent } from './scheduler';
+import { translationCacheOnly, translationPercent } from './scheduler';
 
 /** Electron's toolbar translation ring (`ReaderToolbar.vue`, `.translation-progress`): a track
- * circle and an accent arc filled to the queue's percent, drawn in place of the book icon while
- * pages translate. `size` is the ring's width in points. */
+ * circle (18% accent) and an accent arc filled to the queue's percent, drawn in place of the
+ * book icon while pages translate; the arc is grey while only the cache is read
+ * (`.cache-reading`). Radius 9 and stroke 2.2 of a 24-unit box. `size` is the ring's width in
+ * points. */
 export function TranslationProgressRing(props: { size?: number }) {
   const size = () => props.size ?? 18;
   const percent = () => translationPercent() ?? 0;
+  const cacheOnly = () => translationCacheOnly();
   return (
     <View
       testID="translation-progress"
@@ -21,16 +24,18 @@ export function TranslationProgressRing(props: { size?: number }) {
         testID={`translation-progress-${percent()}`}
         style={{ width: size(), height: size() }}
         draw={(cx, { width, height }) => {
-          const lineWidth = Math.max(2, width / 9);
-          const radius = width / 2 - lineWidth / 2 - 0.5;
+          const lineWidth = (width * 2.2) / 24;
+          const radius = (width * 9) / 24;
           cx.lineWidth = lineWidth;
           cx.lineCap = 'round';
-          cx.strokeStyle = chrome.border;
+          cx.globalAlpha = 0.18;
+          cx.strokeStyle = colors.accent;
           cx.beginPath();
           cx.arc(width / 2, height / 2, radius, 0, Math.PI * 2);
           cx.stroke();
+          cx.globalAlpha = 1;
           const fraction = Math.max(0.02, percent() / 100);
-          cx.strokeStyle = colors.accent;
+          cx.strokeStyle = cacheOnly() ? colors.secondary : colors.accent;
           cx.beginPath();
           cx.arc(
             width / 2,

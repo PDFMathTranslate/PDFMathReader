@@ -103,7 +103,7 @@ test('a quick link joins a search result with where the search began, both ways'
   await app.waitFor('id:search-field', { timeout: 5000 });
   await app.press('text:Exact');
   await app.type('id:search-field', 'Page 4 line 20.');
-  await app.waitFor('text:1 of 1 · on 1 pages', { timeout: 8000 });
+  await app.waitFor('text:Found on 1 pages', { timeout: 8000 });
   await app.waitUntil(() => (app.layout('id:page-4')?.y ?? 1e9) < 400, { timeout: 8000 });
   await app.waitFor('text:Return to page 1', { timeout: 5000 });
   await app.waitUntil(() => app.viewStyle('id:quick-link-create')?.opacity === 1, {
@@ -155,7 +155,7 @@ test("a quick link snaps to the translation layout's paragraphs and keeps their 
   await app.waitFor('id:search-field', { timeout: 5000 });
   await app.press('text:Exact');
   await app.type('id:search-field', 'Body 4.2');
-  await app.waitFor('text:1 of 1 · on 1 pages', { timeout: 8000 });
+  await app.waitFor('text:Found on 1 pages', { timeout: 8000 });
   await app.waitUntil(() => app.viewStyle('id:quick-link-create')?.opacity === 1, {
     timeout: 5000,
   });

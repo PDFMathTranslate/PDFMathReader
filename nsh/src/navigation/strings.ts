@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 const zh = {
   followReference: '跳转到 PDF 引用',
@@ -112,11 +112,14 @@ const en: Record<NavigationStringKey, string> = {
   cropVertical: 'Vertical',
 };
 
+/** This module's words in the interface language. */
+const table = localize('navigation/strings', zh, en);
+
 /** The navigation commands' and controls' labels in the interface language, as the Electron app
  * words them (`navigator.*`, the Go menu, `settings.restoreDocuments`); `{name}` placeholders are
  * filled from `values`. */
 export function navText(key: NavigationStringKey, values: Record<string, string | number> = {}) {
-  const text: string = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text: string = table()[key];
   return text.replace(/\{(\w+)\}/g, (match, name: string) =>
     name in values ? String(values[name]) : match,
   );

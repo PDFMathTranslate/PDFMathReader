@@ -1,7 +1,9 @@
 import {
   colorScheme,
   computed,
+  effect,
   Image,
+  keymap,
   pixelRatio,
   resource,
   Scroll,
@@ -11,11 +13,10 @@ import {
   View,
   windowSize,
 } from 'nsh';
-import { Dialog } from 'nsh/base';
 import { Pdf } from 'pdf-native';
 import type { EngineId } from '../backend';
 import type { PageGeometry } from '../reader/types';
-import { currentDocument, currentPage } from '../session';
+import { currentDocument, currentPage, toolbarHeight } from '../session';
 import { PopUp } from '../settings/controls';
 import { colors } from '../shell/theme';
 import {
@@ -158,7 +159,10 @@ function ComparePage(props: {
 /** Translation › Compare…: Electron's experimental Compare Translations. The document twice,
  * side by side, page by page: the left side starts on the reader's kernel and service, the
  * right on one chosen in its picker. Each side translates on its own (its own jobs, keyed by
- * its kernel and service) without changing the reader's settings. Esc or Close leaves. */
+ * its kernel and service) without changing the reader's settings. Esc or Close leaves. As
+ * Electron's `.translation-compare` it covers the reader and its sidebar, under the toolbar, which
+ * stays usable: its header band reaches up under the toolbar, the two columns centred below it.
+ * Mount it in the reader, under the toolbar. */
 export function CompareView() {
   return (
     <If when={compareOpen() ? currentDocument() : null}>
@@ -179,7 +183,11 @@ export function CompareView() {
             return row;
           });
         });
-        const viewport = () => windowSize().height - HEADER;
+        const viewport = () => windowSize().height - toolbarHeight() - HEADER;
+        /** Where each row's two pages start: the pair centred in the window, as Electron's
+         * `.compare-row` centres them. */
+        const rowLeft = () => Math.max(PADDING, (windowSize().width - 2 * columnWidth() - GAP) / 2);
+        const pickerHeight = signal(0);
         const near = (index: number) => {
           const row = rows()[index];
           if (!row) return false;
@@ -212,6 +220,7 @@ export function CompareView() {
           setCurrentPage(untracked(currentPage));
           closeCompare();
         };
+        effect(() => keymap.bind('escape', close, { when: 'always' }));
         const geometry = (index: number): PageGeometry => ({
           docId: doc().id,
           index,
@@ -220,25 +229,18 @@ export function CompareView() {
           scale: rows()[index].scale,
         });
         return (
-          <Dialog
-            open
-            animation="none"
-            onOpenChange={({ open }) => !open && close()}
+          <View
+            testID="translation-compare"
             accessibilityLabel={tr('compareTitle')}
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              width: windowSize().width,
-              height: windowSize().height,
-              backgroundColor: palette().backdrop,
-            }}
+            class="absolute inset-0"
+            style={{ backgroundColor: palette().backdrop }}
           >
-            <View testID="translation-compare" class="flex-1">
+            <View class="flex-1">
               <View
-                class="flex-row items-center"
+                class="flex-row items-center justify-center"
                 style={{
-                  height: HEADER,
+                  height: toolbarHeight() + HEADER,
+                  paddingTop: toolbarHeight(),
                   paddingHorizontal: PADDING,
                   gap: GAP,
                   backgroundColor: palette().header,
@@ -253,7 +255,10 @@ export function CompareView() {
                     setDraft={(lane) => compareLeft.set(lane)}
                   />
                 </View>
-                <View class="flex-1 flex-row items-center justify-between">
+                <View
+                  class="flex-row items-center justify-between"
+                  style={{ width: columnWidth() }}
+                >
                   <If
                     when={compareRight()}
                     else={
@@ -302,7 +307,7 @@ export function CompareView() {
                     {(row) => (
                       <View
                         class="absolute flex-row"
-                        style={{ left: PADDING, top: row().top, gap: GAP }}
+                        style={{ left: rowLeft(), top: row().top, gap: GAP }}
                       >
                         <ComparePage
                           side="left"
@@ -324,14 +329,21 @@ export function CompareView() {
               <If when={!compareRight()}>
                 <View
                   testID="compare-picker"
+                  onLayout={(event) => pickerHeight.set(event.bounds.size.height)}
                   class="absolute"
                   style={{
-                    left: PADDING + columnWidth() + GAP + Math.max(0, (columnWidth() - 340) / 2),
-                    top: HEADER + 80,
+                    left: rowLeft() + columnWidth() + GAP + Math.max(0, (columnWidth() - 340) / 2),
+                    top:
+                      toolbarHeight() +
+                      HEADER +
+                      Math.max(
+                        24,
+                        (windowSize().height - toolbarHeight() - HEADER - pickerHeight()) / 2,
+                      ),
                     width: Math.min(340, columnWidth()),
                     gap: 12,
                     padding: 20,
-                    borderRadius: 16,
+                    borderRadius: 14,
                     borderWidth: 1,
                     borderColor: palette().edge,
                     backgroundColor: palette().header,
@@ -376,7 +388,7 @@ export function CompareView() {
                 </View>
               </If>
             </View>
-          </Dialog>
+          </View>
         );
       }}
     </If>

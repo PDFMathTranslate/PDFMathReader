@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 const zh = {
   colors: ['黄色', '绿色', '青色', '红色', '紫色'],
@@ -32,8 +32,13 @@ const zh = {
     noChapter: '无章节',
     all: '全部',
     reset: '重置筛选',
+    from: '开始日期',
+    to: '结束日期',
     empty: '没有匹配的批注',
     page: '第 {page} 页',
+    pageMeta: '第 {page} 页',
+    source: '原文',
+    translation: '译文',
     copied: '已拷贝',
   },
 };
@@ -70,13 +75,21 @@ const en: typeof zh = {
     noChapter: 'No chapter',
     all: 'All',
     reset: 'Reset filters',
+    from: 'From',
+    to: 'To',
     empty: 'No matching annotations',
     page: 'p. {page}',
+    pageMeta: 'Page {page}',
+    source: 'Original',
+    translation: 'Translation',
     copied: 'Copied',
   },
 };
 
+/** This module's words in the interface language. */
+const table = localize('annotations/strings', zh, en);
+
 /** The annotation layer's strings in the interface language. */
 export function strings() {
-  return uiLanguage() === 'zh' ? zh : en;
+  return table();
 }

@@ -1,10 +1,13 @@
 import {
+  cleanup,
   computed,
   createMotion,
   effect,
   Image,
+  keymap,
   List,
   type ListRef,
+  PanResponder,
   pixelRatio,
   resource,
   signal,
@@ -12,6 +15,8 @@ import {
   Text,
   untracked,
   View,
+  type ViewRef,
+  windowSize,
 } from 'nsh';
 import { Pdf, type OutlineItem, type PdfInfo } from 'pdf-native';
 import { contentsOutline, tocGeneration, useOutlineTopicSentences } from '../aids/contents';
@@ -21,8 +26,9 @@ import type { OutlineTopicSentence } from '../aids/outlineTopics';
 import { AnnotationBrowser } from '../annotations/AnnotationBrowser';
 import { annotations } from '../annotations/state';
 import { strings as annotationStrings } from '../annotations/strings';
+import { viewMode } from '../reader/mode';
 import { pageFilter, paperColor } from '../reader/PageView';
-import { currentPage, goToPage, toolbarHeight } from '../session';
+import { currentPage, goToPage, sidebarTab, toolbarHeight } from '../session';
 import {
   DOCUMENT_CURVE,
   DOCUMENT_OPEN_MS,
@@ -36,13 +42,136 @@ import {
   takeSidebarEntrance,
 } from './motion';
 import { t } from './strings';
+import { Icon } from '../ui';
+import outlineChevron from '../../assets/symbols/outline-chevron.svg';
+import { createFocusGroup, holdArrowKeys } from './focus-group';
 import { liquidGlass } from '../settings/preferences';
 import { chrome, colors, fills, glass, solid } from './theme';
+import { TitlebarWash } from './TitlebarWash';
 
+/** The box a thumbnail fits at the sidebar's default width (Electron's `thumbnailScale`). */
 const THUMB_BOX = { width: 128, height: 160 };
 const RENDER_STEP = 128;
 
+/** Electron's macOS sidebar, `.desktop .sidebar { flex-basis: 210px }`, which overrides the
+ * 238-point `--sidebar-width` column there, and 190 in a window 900 points wide or less. */
+const SIDEBAR_WIDTH = 210;
+const NARROW_SIDEBAR_WIDTH = 190;
+const NARROW_WINDOW = 900;
+/** Electron's `setSidebarWidth`: a dragged sidebar stays 200 to 640 points wide and at most half
+ * the window; the arrow keys move its edge 20 points. */
+const MIN_SIDEBAR_WIDTH = 200;
+const MAX_SIDEBAR_WIDTH = 640;
+const SIDEBAR_KEY_STEP = 20;
+/** The width of the drag band on the sidebar's right edge (`.sidebar-resize-handle`). */
+const RESIZE_HANDLE_WIDTH = 6;
+
+/** The width the user gave the sidebar and the default width it had then, which thumbnails scale
+ * against (Electron's `sidebarWidth` and `sidebarDefaultWidth`); `null` until it is resized. */
+const resizedSidebar = signal<{ width: number; base: number } | null>(null);
+
+/** The sidebar's width in a window `windowWidth` points wide: the width the user gave it, else
+ * Electron's default for that width. */
+export function sidebarWidthIn(windowWidth: number): number {
+  const resized = resizedSidebar();
+  if (resized) return resized.width;
+  return windowWidth > 0 && windowWidth <= NARROW_WINDOW ? NARROW_SIDEBAR_WIDTH : SIDEBAR_WIDTH;
+}
+
+/** Gives the sidebar `width`, inside Electron's limits for the window's width now. */
+function resizeSidebar(width: number, current: number): void {
+  const limit = Math.min(MAX_SIDEBAR_WIDTH, untracked(windowSize).width * 0.5);
+  resizedSidebar.update((resized) => ({
+    width: Math.round(Math.max(MIN_SIDEBAR_WIDTH, Math.min(limit, width))),
+    base: resized?.base ?? current,
+  }));
+}
+
+/** How much larger thumbnails are than at the default width (Electron's `thumbnailFactor`). */
+const thumbnailFactor = () => {
+  const resized = resizedSidebar();
+  return resized ? resized.width / resized.base : 1;
+};
+
+/** The band on the sidebar's right edge, below the toolbar, that resizes it: dragged, or with the
+ * arrow keys, Home and End once a click focused it (bound over the reader's own arrows while it has
+ * the focus), as Electron's `.sidebar-resize-handle`, tinted
+ * with the accent while hovered or focused. */
+function ResizeHandle(props: { width: () => number }) {
+  const hovered = signal(false);
+  const focused = signal(false);
+  let handle: ViewRef | undefined;
+  let unbindKeys: (() => void) | undefined;
+  cleanup(() => unbindKeys?.());
+  const step = (delta: number) => {
+    const width = untracked(props.width);
+    resizeSidebar(width + delta, width);
+  };
+  let start = 0;
+  const handlers = PanResponder.create({
+    onStartShouldSetPanResponder: () => true,
+    onPanResponderTerminationRequest: () => false,
+    onPanResponderGrant: () => {
+      start = untracked(props.width);
+    },
+    onPanResponderMove: (_, gesture) => resizeSidebar(start + gesture.dx, start),
+    onPanResponderRelease: (_, gesture) => {
+      if (Math.abs(gesture.dx) < 3 && Math.abs(gesture.dy) < 3) handle?.focus();
+    },
+  }).panHandlers;
+  return (
+    <View
+      testID="sidebar-resize-handle"
+      role="adjustable"
+      focusable
+      accessibilityLabel={t('resizeSidebar')}
+      accessibilityValue={{
+        min: MIN_SIDEBAR_WIDTH,
+        max: MAX_SIDEBAR_WIDTH,
+        now: Math.round(props.width()),
+      }}
+      ref={(node: ViewRef) => (handle = node)}
+      {...handlers}
+      onFocus={() => {
+        focused.set(true);
+        const release = holdArrowKeys();
+        const unbind = keymap.bind(
+          {
+            left: () => step(-SIDEBAR_KEY_STEP),
+            right: () => step(SIDEBAR_KEY_STEP),
+            home: () => resizeSidebar(MIN_SIDEBAR_WIDTH, untracked(props.width)),
+            end: () => resizeSidebar(MAX_SIDEBAR_WIDTH, untracked(props.width)),
+          },
+          { when: 'always' },
+        );
+        unbindKeys = () => {
+          unbind();
+          release();
+        };
+      }}
+      onBlur={() => {
+        focused.set(false);
+        unbindKeys?.();
+        unbindKeys = undefined;
+      }}
+      onMouseEnter={() => hovered.set(true)}
+      onMouseLeave={() => hovered.set(false)}
+      class="absolute right-0 bottom-0"
+      style={{
+        top: toolbarHeight(),
+        width: RESIZE_HANDLE_WIDTH,
+        zIndex: 5,
+        cursor: 'col-resize',
+        backgroundColor: hovered() || focused() ? `${colors.accent}59` : 'transparent',
+      }}
+    />
+  );
+}
+
 interface ThumbRow {
+  /** The page's number, as Electron keys its thumbnails (`:key="item.number"`): a page edit,
+   * which makes a new document, redraws the thumbnails in place instead of building them anew,
+   * so a press or a double press that spans the edit stays on one view. */
   key: string;
   id: string;
   index: number;
@@ -50,8 +179,18 @@ interface ThumbRow {
   height: number;
 }
 
-function Thumbnail(props: { row: () => ThumbRow }) {
+/** ↑ and ↓ between the focused thumbnail and its neighbours. */
+const thumbnailArrows = createFocusGroup();
+/** ↑ and ↓ between the focused outline entry and its neighbours. */
+const outlineArrows = createFocusGroup();
+
+/** A page's thumbnail: a press goes to the page and a double press opens the gallery, as Electron's
+ * `@dblclick`. Only even click counts are double presses: the count goes on over presses that
+ * follow, so an odd one starts the next pair, and its second press would land in the gallery. */
+function Thumbnail(props: { row: () => ThumbRow; count: () => number }) {
   const selected = () => currentPage() === props.row().index;
+  let node: ViewRef | undefined;
+  cleanup(() => thumbnailArrows.release(untracked(props.row).index, node));
   const pixels = () => Math.ceil((props.row().width * pixelRatio()) / RENDER_STEP) * RENDER_STEP;
   const image = resource(
     () => ({
@@ -66,14 +205,24 @@ function Thumbnail(props: { row: () => ThumbRow }) {
     <View
       role="button"
       testID={`thumbnail-${props.row().index + 1}`}
+      focusable
+      ref={(view: ViewRef) => {
+        node = view;
+        thumbnailArrows.register(untracked(props.row).index, view);
+      }}
+      {...thumbnailArrows.focusHandlers(() => props.row().index, props.count, goToPage)}
       accessibilityLabel={t('goToPage', { page: props.row().index + 1 })}
       accessibilityState={{ selected: selected() }}
-      onPress={() => goToPage(props.row().index)}
+      onPress={(event) => {
+        node?.focus();
+        goToPage(props.row().index);
+        if (event.clickCount % 2 === 0) viewMode.set('gallery');
+      }}
       class="items-center"
       style={{
         width: props.row().width + 16,
         padding: 8,
-        gap: 6,
+        gap: 10,
         borderRadius: 7,
         backgroundColor: selected() ? fills.selectedThumbnail : 'transparent',
         transitionProperty: 'colors',
@@ -113,7 +262,9 @@ function Thumbnail(props: { row: () => ThumbRow }) {
 }
 
 /** Keeps the current page's thumbnail in view as the reader moves, scrolling as little as it
- * takes, as Electron's `scrollThumbnailTo` does. */
+ * takes, as Electron's `scrollThumbnailTo` does; the first page scrolls to the list's top, so its
+ * 24-point inset under the toolbar (`.sidebar .thumbnail-list { padding: 24px 12px 22px }`)
+ * shows. */
 function Thumbnails(props: { doc: () => PdfInfo; bottomInset: number }) {
   let list: ListRef | undefined;
   const whole = new Set<number>();
@@ -122,18 +273,24 @@ function Thumbnails(props: { doc: () => PdfInfo; bottomInset: number }) {
     if (whole.has(page)) return;
     const above = whole.size > 0 && page < Math.min(...whole);
     queueMicrotask(() =>
-      list?.scrollToIndex({
-        index: page,
-        viewPosition: above || !whole.size ? 0 : 1,
-        animated: false,
-      }),
+      page === 0
+        ? list?.scrollToOffset({ offset: 0, animated: false })
+        : list?.scrollToIndex({
+            index: page,
+            viewPosition: above || !whole.size ? 0 : 1,
+            animated: false,
+          }),
     );
   });
   const rows = computed<ThumbRow[]>(() =>
     props.doc().pages.map((size, index) => {
-      const scale = Math.min(THUMB_BOX.width / size.width, THUMB_BOX.height / size.height);
+      const factor = thumbnailFactor();
+      const scale = Math.min(
+        (THUMB_BOX.width * factor) / size.width,
+        (THUMB_BOX.height * factor) / size.height,
+      );
       return {
-        key: `${props.doc().id}:${index}`,
+        key: String(index),
         id: props.doc().id,
         index,
         width: Math.round(size.width * scale),
@@ -157,48 +314,99 @@ function Thumbnails(props: { doc: () => PdfInfo; bottomInset: number }) {
       estimatedItemSize={THUMB_BOX.height + 50}
       contentStyle={{
         paddingTop: 24,
-        paddingHorizontal: 14,
+        paddingHorizontal: 13,
         paddingBottom: props.bottomInset,
         gap: 14,
         alignItems: 'center',
       }}
     >
-      {(row) => <Thumbnail row={row} />}
+      {(row) => <Thumbnail row={row} count={() => rows().length} />}
     </List>
   );
 }
 
-/** An outline entry: a chapter the reader has been in is greyed, as Electron's
- * `.sidebar-outline-read`. */
-function OutlineRow(props: { item: () => OutlineItem; nested: boolean; read: boolean }) {
+/** An outline entry, as Electron's `.sidebar-outline-row`: a 20-point slot with the arrow that
+ * folds an entry with others under it (a double click folds it too), its title, and its page
+ * number on the first line. A chapter the reader has been in is greyed
+ * (`.sidebar-outline-read`). */
+function OutlineRow(props: {
+  item: () => OutlineItem;
+  nested: boolean;
+  read: boolean;
+  index: () => number;
+  count: () => number;
+  pageAt: (index: number) => number;
+  expandable: boolean;
+  collapsed: boolean;
+  onToggle: () => void;
+}) {
   const strong = () => props.nested && props.item().depth === 0;
+  let node: ViewRef | undefined;
+  cleanup(() => outlineArrows.release(untracked(props.index), node));
   return (
     <View
-      role="button"
-      accessibilityLabel={props.item().label}
-      onPress={() => goToPage(props.item().page)}
-      class="flex-row items-center rounded-[14px]"
+      class="flex-row items-start rounded-[14px]"
       hoverStyle={{ backgroundColor: chrome.pressed }}
-      style={{
-        minHeight: 36,
-        paddingVertical: 6,
-        paddingLeft: 6 + Math.min(props.item().depth, 8) * 12,
-        paddingRight: 8,
-        gap: 8,
-      }}
+      style={{ paddingLeft: 6 + Math.min(props.item().depth, 8) * 12 }}
     >
-      <Text
-        class="flex-1"
-        style={{
-          fontSize: 13,
-          lineHeight: 18.2,
-          fontWeight: strong() ? '700' : '400',
-          color: props.read ? colors.secondary : colors.text,
+      <If when={props.expandable} else={<View style={{ width: 20 }} />}>
+        <View
+          role="button"
+          testID={`outline-toggle-${props.index()}`}
+          accessibilityLabel={t(props.collapsed ? 'expandChapter' : 'collapseChapter', {
+            title: props.item().label,
+          })}
+          accessibilityState={{ expanded: !props.collapsed }}
+          onPress={props.onToggle}
+          class="items-center justify-center"
+          style={{ width: 20, height: 18, marginTop: 9 }}
+        >
+          <View
+            style={{
+              transform: [{ rotate: props.collapsed ? '0deg' : '90deg' }],
+              transitionProperty: 'transform',
+              transitionDuration: ms(180),
+            }}
+          >
+            <Icon src={outlineChevron} size={12} color={colors.text} />
+          </View>
+        </View>
+      </If>
+      <View
+        role="button"
+        focusable
+        ref={(view: ViewRef) => {
+          node = view;
+          outlineArrows.register(untracked(props.index), view);
         }}
+        {...outlineArrows.focusHandlers(props.index, props.count, (target) =>
+          goToPage(props.pageAt(target)),
+        )}
+        accessibilityLabel={props.item().label}
+        onPress={(event) => {
+          node?.focus();
+          if (event.clickCount % 2 === 0) {
+            if (props.expandable) props.onToggle();
+          } else goToPage(props.item().page);
+        }}
+        class="flex-1 flex-row items-start rounded-[14px]"
+        style={{ paddingVertical: 9, paddingLeft: 2, paddingRight: 8, gap: 8 }}
       >
-        {props.item().label}
-      </Text>
-      <Text style={{ fontSize: 11, color: colors.secondary }}>{String(props.item().page + 1)}</Text>
+        <Text
+          class="flex-1"
+          style={{
+            fontSize: 13,
+            lineHeight: 18.2,
+            fontWeight: strong() ? '700' : '400',
+            color: props.read ? colors.secondary : colors.text,
+          }}
+        >
+          {props.item().label}
+        </Text>
+        <Text style={{ fontSize: 11, lineHeight: 15.4, color: colors.secondary }}>
+          {String(props.item().page + 1)}
+        </Text>
+      </View>
     </View>
   );
 }
@@ -210,9 +418,33 @@ function Outline(props: {
   bottomInset: number;
 }) {
   const nested = () => props.items().some((item) => item.depth > 0);
-  const rows = computed(() =>
-    props.items().map((item, index) => ({ ...item, index, key: chapterKey(item, index) })),
-  );
+  const folded = signal<ReadonlySet<string>>(new Set());
+  const rows = computed(() => {
+    const items = props.items();
+    const shut = folded();
+    let under = Infinity;
+    return items
+      .map((item, index) => ({
+        ...item,
+        index,
+        key: chapterKey(item, index),
+        expandable:
+          (items[index + 1]?.depth ?? -1) > item.depth ||
+          (props.topics().get(index)?.length ?? 0) > 0,
+      }))
+      .filter((row) => {
+        if (row.depth > under) return false;
+        under = shut.has(row.key) ? row.depth : Infinity;
+        return true;
+      })
+      .map((row, position) => ({ ...row, position }));
+  });
+  const toggle = (key: string) =>
+    folded.update((keys) => {
+      const next = new Set(keys);
+      if (!next.delete(key)) next.add(key);
+      return next;
+    });
   return (
     <List
       testID="outline"
@@ -224,11 +456,23 @@ function Outline(props: {
     >
       {(row) => (
         <View>
-          <OutlineRow item={row} nested={nested()} read={props.read().has(row().key)} />
-          <OutlineTopicRows
-            sentences={() => props.topics().get(row().index) ?? []}
-            depth={() => row().depth}
+          <OutlineRow
+            item={row}
+            nested={nested()}
+            read={props.read().has(row().key)}
+            index={() => row().position}
+            count={() => rows().length}
+            pageAt={(index) => rows()[index].page}
+            expandable={row().expandable}
+            collapsed={folded().has(row().key)}
+            onToggle={() => toggle(row().key)}
           />
+          <If when={!folded().has(row().key)}>
+            <OutlineTopicRows
+              sentences={() => props.topics().get(row().index) ?? []}
+              depth={() => row().depth}
+            />
+          </If>
         </View>
       )}
     </List>
@@ -302,7 +546,7 @@ function readChapters(doc: () => PdfInfo, outline: () => OutlineItem[]) {
 
 type SidebarTab = 'thumbnails' | 'outline' | 'annotations';
 
-const SWITCH_HEIGHT = 28;
+const SWITCH_HEIGHT = 30;
 const SWITCH_MARGIN = 10;
 
 /** 缩略图 / 目录 / 批注: Electron's Liquid Glass sidebar switch, a glass capsule floating over the
@@ -328,8 +572,7 @@ function SegmentedSwitch(props: {
       <Text
         style={{
           fontSize: 11,
-          fontWeight: props.tab() === tab ? '600' : '400',
-          color: props.tab() === tab ? colors.text : colors.secondary,
+          color: colors.text,
         }}
       >
         {tab === 'annotations' ? annotationStrings().browser.title : t(tab)}
@@ -422,9 +665,10 @@ function entranceMotion(width: number) {
 
 /** The thumbnails and outline rail. As in Electron's Liquid Glass look it has no fill of its own:
  * the window's sidebar material shows through it, and only its switch is glass. With
- * `liquidGlass()` off it takes Electron's solid sidebar fill (`#edeceb` / `#28282b`). */
+ * `liquidGlass()` off it tints that material with Electron's sidebar fill, opaque under Reduce
+ * transparency (`#edeceb` / `#28282b`). */
 export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
-  const tab = signal<SidebarTab>('thumbnails');
+  const tab = sidebarTab;
   const outline = resource(
     () => props.doc().id,
     (id) => Pdf.outline(id),
@@ -452,7 +696,9 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
     shownDone = marker;
     tab.set('outline');
   });
-  const bottomInset = () => (tabs().length > 1 ? SWITCH_HEIGHT + 2 * SWITCH_MARGIN + 8 : 20);
+  /** The lists end 8 points over the switch, as Electron's, rather than under it. */
+  const switchRoom = () => (tabs().length > 1 ? SWITCH_HEIGHT + SWITCH_MARGIN + 8 : 0);
+  const bottomInset = () => 22;
   const motion = entranceMotion(untracked(props.width));
   return (
     <View
@@ -460,10 +706,12 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
       style={{
         width: props.width(),
         paddingTop: toolbarHeight(),
-        backgroundColor: liquidGlass() ? 'transparent' : solid.sidebar,
+        paddingBottom: switchRoom(),
+        backgroundColor: liquidGlass() ? 'transparent' : fills.sidebar,
         ...motion.style,
       }}
     >
+      <TitlebarWash surface="sidebar" />
       <TocGenerationBanner />
       <If when={shownTab() === 'thumbnails'}>
         <Thumbnails doc={props.doc} bottomInset={bottomInset()} />
@@ -477,6 +725,7 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
       <If when={tabs().length > 1}>
         <SegmentedSwitch tabs={tabs} tab={shownTab} onChange={(next) => tab.set(next)} />
       </If>
+      <ResizeHandle width={props.width} />
     </View>
   );
 }

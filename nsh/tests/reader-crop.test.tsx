@@ -71,6 +71,20 @@ test('Cancel leaves the crop as it was', async () => {
   expect(crop(app).every((side) => side === 0)).toBe(true);
 });
 
+test('a grabbed crop edge moves 1 % per arrow and 5 % with Shift, as Electron’s handles', async () => {
+  const app = await openReader();
+  await app.keyboard.press('mod+shift+k');
+  await app.waitFor('id:crop-handle-top', { timeout: 10000 });
+  await app.drag('id:crop-handle-top', { x: 0, y: 0 });
+  await app.keyboard.press('down');
+  await app.keyboard.press('down');
+  await app.keyboard.press('shift+down');
+  await app.keyboard.press('up');
+  await app.press('id:crop-apply');
+  await app.waitUntil(() => !app.layout('id:crop-dialog'), { timeout: 5000 });
+  expect(crop(app)[2]).toBe(0.06);
+});
+
 test('the horizontal layout sets pages side by side and steps one page at a time', async () => {
   const app = await openReader();
   await app.keyboard.press('mod+shift+h');

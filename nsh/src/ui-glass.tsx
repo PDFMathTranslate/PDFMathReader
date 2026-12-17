@@ -5,7 +5,6 @@ import {
   type MotionSpec,
   Overlay,
   type Point,
-  reduceMotion,
   signal,
   Text,
   untracked,
@@ -13,11 +12,26 @@ import {
   type ViewStyle,
   createMotion,
 } from 'nsh';
+import { reducedMotion as reduceMotion } from './shell/motion';
 import { MOTION_CURVE, slow } from './shell/motion';
 import { chrome, colors, glass, overlayGlass, solid } from './shell/theme';
-import { liquidGlass } from './settings/preferences';
+import { liquidGlass, preferences } from './settings/preferences';
 
 export { liquidGlass };
+
+/** A window root's `macos` props: the sidebar material showing the desktop, drawn as in an active
+ * window at all times (Electron's `vibrancy: 'sidebar'` with `visualEffectState: 'active'`; the
+ * window's own `backdrop` turns grey when it loses the focus). None under Reduce transparency. */
+export const windowMaterial = () =>
+  preferences().reduceTransparency
+    ? undefined
+    : ({
+        backdrop: { material: 'sidebar', blending: 'behindWindow', state: 'active' },
+      } as const);
+
+/** A window root's fill: nothing over the material, Electron's opaque one under Reduce
+ * transparency. */
+export const windowFill = () => (preferences().reduceTransparency ? solid.chrome : 'transparent');
 
 /** The overlays that take Liquid Glass, as the Electron app's macOS Liquid Glass style draws them:
  * - `palette`: the highlight toolbar (`.annotation-toolbar`, a capsule);
@@ -155,9 +169,17 @@ export function presence<T>(source: () => T | null | undefined, exitMs: number) 
   return { value, closing };
 }
 
-/** A row of a glass context menu, or a line between groups of rows. */
+/** A row of a glass context menu, or a line between groups of rows. `shortcut` is the key shown
+ * at the row's end (a `keymap` keystroke), as Electron's menus show keys they do not bind. */
 export type GlassMenuEntry =
-  { label: string; onSelect: () => void; disabled?: boolean; testID?: string } | 'separator';
+  | {
+      label: string;
+      onSelect: () => void;
+      disabled?: boolean;
+      testID?: string;
+      shortcut?: string;
+    }
+  | 'separator';
 
 interface GlassMenuState {
   entries: GlassMenuEntry[];
@@ -281,7 +303,10 @@ function MenuPopup(props: {
               onMouseEnter={() => !entry.disabled && active.set(index)}
               style={{
                 minHeight: 28,
-                justifyContent: 'center',
+                flexDirection: 'row',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 18,
                 paddingHorizontal: 11,
                 paddingVertical: 5,
                 borderRadius: 14,
@@ -293,6 +318,16 @@ function MenuPopup(props: {
               <Text style={{ fontSize: 13, color: active() === index ? '#ffffff' : colors.text }}>
                 {entry.label}
               </Text>
+              {entry.shortcut ? (
+                <Text
+                  style={{
+                    fontSize: 13,
+                    color: active() === index ? 'rgb(255 255 255 / 0.8)' : colors.secondary,
+                  }}
+                >
+                  {keymap.label(entry.shortcut)}
+                </Text>
+              ) : null}
             </View>
           ),
         )}

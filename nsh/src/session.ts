@@ -1,4 +1,4 @@
-import { batch, computed, Picker, signal, type Signal, untracked } from 'nsh';
+import { batch, computed, Picker, signal, type Signal, Storage, untracked } from 'nsh';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
 import { remember } from './library';
@@ -9,6 +9,8 @@ import { importEpubPath, isEpub, openableExtensions, openablePath } from './epub
 import { preferences } from './settings/preferences';
 import { opensWindows, pageFrame, pageGutter, pageTopInset } from './aids/display';
 import { TOOLBAR_HEIGHT } from './shell/theme';
+import { showToast } from './shell/Toast';
+import { menuText } from './shell/menu-strings';
 import { setCurrentPage } from './translation/scheduler';
 
 export const MIN_SCALE = 0.1;
@@ -44,7 +46,14 @@ export interface Tab {
   /** Where the reader opens the tab the next time it shows it, before `scrollPosition`: a place a
    * restored session or a returned-to reference left. Consumed by the reader. */
   pendingView: ReadingView | null;
+  /** Whether the tab shows the sidebar, and which of its views: as each Electron window keeps
+   * `sidebar` and `sidebarMode`. */
+  sidebarVisible: Signal<boolean>;
+  sidebarTab: Signal<SidebarTab>;
 }
+
+/** The sidebar's views (Electron's `sidebarMode`). */
+export type SidebarTab = 'thumbnails' | 'outline' | 'annotations';
 
 /** A place in the page list that holds while rows are measured: row `index`, `offset` points in. */
 export interface ScrollPosition {
@@ -74,11 +83,129 @@ interface ClosedTab {
 
 let nextTabId = 1;
 /** The layout last chosen in any tab, which new tabs start with, as Electron's saved view. */
-const lastLayout: { pagesPerRow: PagesPerRow; fit: FitMode; direction: ReadingDirection } = {
+const lastLayout: {
+  pagesPerRow: PagesPerRow;
+  fit: FitMode;
+  direction: ReadingDirection;
+  zoom: number | null;
+} = {
   pagesPerRow: 1,
   fit: 'width',
   direction: 'vertical',
+  zoom: null,
 };
+
+/** The layout new tabs start with, as Electron keeps `fit`, `zoom` (with a manual fit),
+ * `direction` and `columns` in its preferences across launches. */
+export type LastLayout = typeof lastLayout;
+
+/** Where the last layout is kept between launches. */
+export const LAST_LAYOUT_KEY = 'last-layout';
+
+function saveLastLayout(): void {
+  void Storage.setItem(LAST_LAYOUT_KEY, JSON.stringify(lastLayout)).catch(() => {});
+}
+
+/** Takes `value` (a manual zoom, or `null` for a fit) as the zoom new documents open with, at
+ * once, as Electron writes `readerZoom` and `readerFit` the moment either changes. */
+export function noteZoom(value: number | null): void {
+  if (lastLayout.zoom === value) return;
+  lastLayout.zoom = value;
+  saveLastLayout();
+}
+
+/** Takes the active tab's layout as the one new tabs start with, and saves it when it changed:
+ * Electron saves the window's fit, zoom, direction and columns with every view change. */
+export function rememberLayout(): void {
+  const tab = untracked(activeTab);
+  if (!untracked(tab.document)) return;
+  const next: LastLayout = {
+    pagesPerRow: untracked(tab.pagesPerRow),
+    fit: untracked(tab.fit),
+    direction: untracked(tab.direction),
+    zoom: untracked(tab.zoom),
+  };
+  if (JSON.stringify(next) === JSON.stringify(lastLayout)) return;
+  Object.assign(lastLayout, next);
+  saveLastLayout();
+}
+
+/** Reads the layout saved at the last launch into the one new tabs start with; the start page
+ * shown before it is read takes it too. */
+export async function loadLastLayout(): Promise<void> {
+  let value: Record<string, unknown> = {};
+  try {
+    value = JSON.parse((await Storage.getItem(LAST_LAYOUT_KEY)) ?? '{}') ?? {};
+  } catch {}
+  if ([1, 2, 4].includes(value.pagesPerRow as number))
+    lastLayout.pagesPerRow = value.pagesPerRow as PagesPerRow;
+  if (value.fit === 'width' || value.fit === 'height') lastLayout.fit = value.fit;
+  if (value.direction === 'vertical' || value.direction === 'horizontal')
+    lastLayout.direction = value.direction;
+  lastLayout.zoom =
+    typeof value.zoom === 'number' && value.zoom >= MIN_SCALE && value.zoom <= MAX_SCALE
+      ? value.zoom
+      : null;
+  for (const tab of untracked(tabs))
+    if (!untracked(tab.document))
+      batch(() => {
+        tab.pagesPerRow.set(lastLayout.pagesPerRow);
+        tab.fit.set(lastLayout.fit);
+        tab.direction.set(lastLayout.direction);
+      });
+}
+
+/** How a document was last being read, as Electron's recents keep it (`recents.setView`): its
+ * reopening puts it back there. */
+export interface SavedDocumentView {
+  view: ReadingView;
+  zoom: number | null;
+  fit: FitMode;
+  pagesPerRow: PagesPerRow;
+  crop: PageCrop;
+  direction: ReadingDirection;
+  /** The sidebar as it was, when known. */
+  sidebar?: boolean;
+  sidebarTab?: SidebarTab;
+}
+
+/** Where documents' last views are kept (`navigation/restore.ts`). */
+export interface DocumentViews {
+  saved(id: string): SavedDocumentView | null;
+  /** Notes how `tab` is being read, before its document leaves it. */
+  note(tab: Tab): void;
+  /** Whether document `id` showed its translation when last read; `null` if never read here. */
+  showedTranslations(id: string): boolean | null;
+}
+
+let documentViews: DocumentViews | null = null;
+
+export function setDocumentViews(views: DocumentViews | null): void {
+  documentViews = views;
+}
+
+/** Whether document `id` showed its translation when it was last read; `null` when unknown. */
+export function savedShowTranslations(id: string): boolean | null {
+  return documentViews?.showedTranslations(id) ?? null;
+}
+
+/** Puts a tab that just took document `info` where that document was last read, if it was. */
+function applySavedView(tab: Tab, info: PdfInfo): void {
+  const saved = documentViews?.saved(info.id);
+  if (!saved) return;
+  const page = Math.min(info.pages.length - 1, Math.max(0, saved.view.page));
+  batch(() => {
+    tab.page.set(page);
+    tab.zoom.set(saved.zoom === null ? null : clampScale(saved.zoom));
+    tab.fit.set(saved.fit);
+    tab.pagesPerRow.set(saved.pagesPerRow);
+    tab.crop.set(saved.crop);
+    tab.direction.set(saved.direction);
+    tab.pendingView = { ...saved.view, page };
+    if (saved.sidebar !== undefined) tab.sidebarVisible.set(saved.sidebar);
+    if (saved.sidebarTab) tab.sidebarTab.set(saved.sidebarTab);
+  });
+}
 
 /** The crop a document opens with: Electron's Default page crop when it is on, else none. */
 export function defaultCrop(): PageCrop {
@@ -93,7 +220,7 @@ function createTab(document: PdfInfo | null = null): Tab {
     id: nextTabId++,
     document: signal(document),
     page: signal(0),
-    zoom: signal<number | null>(null),
+    zoom: signal<number | null>(document ? lastLayout.zoom : null),
     searchOpen: signal(false),
     viewMode: signal<ViewMode>('pages'),
     pagesPerRow: signal<PagesPerRow>(lastLayout.pagesPerRow),
@@ -102,6 +229,8 @@ function createTab(document: PdfInfo | null = null): Tab {
     direction: signal<ReadingDirection>(lastLayout.direction),
     scrollPosition: null,
     pendingView: null,
+    sidebarVisible: signal(true),
+    sidebarTab: signal<SidebarTab>('thumbnails'),
   };
 }
 
@@ -116,9 +245,13 @@ export const activeTab = computed(() => {
 });
 /** Whether the tab bar shows: as in the Electron app, only while two or more tabs are open. */
 export const tabBarVisible = computed(() => tabs().length > 1);
-/** The toolbar's height: 64 points, and 36 more for the tab bar while it shows. */
-export const toolbarHeight = computed(
-  () => TOOLBAR_HEIGHT + (tabBarVisible() ? TAB_BAR_HEIGHT : 0),
+/** Whether the live window is in full screen, where Electron hides the toolbar, the tab bar and
+ * the floating tools (`.is-fullscreen`, `--toolbar-height: 0px`). */
+export const fullScreen = signal(false);
+/** The toolbar's height: 64 points, and 36 more for the tab bar while it shows; none in full
+ * screen. */
+export const toolbarHeight = computed(() =>
+  fullScreen() ? 0 : TOOLBAR_HEIGHT + (tabBarVisible() ? TAB_BAR_HEIGHT : 0),
 );
 const closedTabs: ClosedTab[] = [];
 
@@ -146,33 +279,43 @@ const pagesPerRow = activeTabSignal((tab) => tab.pagesPerRow);
 export const pageCrop = activeTabSignal((tab) => tab.crop);
 /** The active tab's reading direction (View › Layout); change it with `setReadingDirection`. */
 export const readingDirection = activeTabSignal((tab) => tab.direction);
+/** Counts Fit Width / Fit Height commands, so choosing the fit in use again refits it to the page
+ * now current, as Electron's `chooseFit` reruns `applyFit`. */
+const fitTick = signal(0);
 /** The scale of Fit Width or Fit Height, as Electron's `applyFit`: Fit Width shares the page
  * area's width, inside its gutters, among the pages of a row (a gutter between them) and fits the
- * widest page to its share; Fit Height fits the tallest page between the toolbar and the bottom,
+ * current page to its share; Fit Height fits the current page between the toolbar and the bottom,
  * inside a gutter at each end. Each page keeps its 1-point frame. Pages are measured cropped,
- * and the horizontal layout fits one page across. */
+ * and the horizontal layout fits one page across. The current page is the one when the fit is
+ * chosen or the page area, crop or layout last changed: scrolling to a page of another size keeps
+ * the scale, as in Electron. */
 export const fitScale = computed(() => {
   const doc = currentDocument();
   if (!doc) return 1;
+  fitTick();
   const crop = pageCrop();
-  const pages = doc.pages.map((page) => croppedSize(page, crop));
+  const index = Math.min(doc.pages.length - 1, Math.max(0, untracked(currentPage)));
+  const page = doc.pages[index] ? croppedSize(doc.pages[index], crop) : { width: 1, height: 1 };
   let available: number;
   let extent: number;
   if (fitMode() === 'height') {
     available = pageAreaHeight() - toolbarHeight() - pageTopInset() - pageGutter() - pageFrame();
-    extent = Math.max(...pages.map((page) => page.height), 1);
+    extent = Math.max(page.height, 1);
   } else {
     const perRow = readingDirection() === 'horizontal' ? 1 : pagesPerRow();
     const count = Math.min(perRow, doc.pages.length) || 1;
     available =
       (pageAreaWidth() - 2 * pageGutter() - (count - 1) * pageGutter()) / count - pageFrame();
-    extent = Math.max(...pages.map((page) => page.width), 1);
+    extent = Math.max(page.width, 1);
   }
   if (available <= 0) return 1;
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / extent));
 });
 export const currentPage = activeTabSignal((tab) => tab.page);
-export const sidebarVisible = signal(true);
+/** Whether the active tab shows the sidebar (⌘B), as Electron keeps it per window. */
+export const sidebarVisible = activeTabSignal((tab) => tab.sidebarVisible);
+/** The sidebar view the active tab shows: Thumbnails, Contents or Annotations. */
+export const sidebarTab = activeTabSignal((tab) => tab.sidebarTab);
 export const searchOpen = activeTabSignal((tab) => tab.searchOpen);
 export const settingsOpen = signal(false);
 
@@ -206,7 +349,7 @@ export type LayoutChange = 'zoom' | 'fit' | 'rows';
 
 /** How the reader applies a layout change: it notes where the current page is, calls `apply`,
  * then keeps the page in place and animates the change, as Electron's reader does. */
-export type LayoutChanger = (kind: LayoutChange, apply: () => void) => void;
+export type LayoutChanger = (kind: LayoutChange, apply: () => void, animate?: boolean) => void;
 
 let layoutChanger: LayoutChanger | null = null;
 
@@ -220,21 +363,29 @@ export function pageScale(): number {
 }
 
 export function clampScale(value: number): number {
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(value * 100) / 100));
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(value * 10000) / 10000));
 }
 
 /** Applies a change to the pages' layout through the reader, which keeps the current page in
  * place and animates it; without a reader showing, it just applies it. */
-export function changeLayout(kind: LayoutChange, apply: () => void): void {
-  if (layoutChanger && untracked(currentDocument)) layoutChanger(kind, apply);
+export function changeLayout(kind: LayoutChange, apply: () => void, animate = true): void {
+  if (layoutChanger && untracked(currentDocument)) layoutChanger(kind, apply, animate);
   else batch(apply);
 }
 
-/** Zooms to `value` view points per PDF point (10–400%), animated about the current page's top. */
-export function zoomTo(value: number): void {
+/** Zooms to `value` view points per PDF point (10–400%) about the current page's top, animated
+ * unless `animate` is false (Electron's `requestZoom(value, { animate: false })`, as a scrub). */
+export function zoomTo(value: number, animate = true): void {
   const target = clampScale(value);
   if (Math.abs(target - untracked(pageScale)) < 0.00001 && untracked(zoom) !== null) return;
-  changeLayout('zoom', () => zoom.set(target));
+  changeLayout(
+    'zoom',
+    () => {
+      zoom.set(target);
+      noteZoom(target);
+    },
+    animate,
+  );
 }
 
 /** Zooms in (`delta` > 0) or out by a step that feels the same at every scale, as Electron's
@@ -246,10 +397,15 @@ export function zoomBy(delta: number): void {
 
 function fit(mode: FitMode): void {
   lastLayout.fit = mode;
-  if (untracked(zoom) === null && untracked(fitMode) === mode) return;
+  noteZoom(null);
+  if (untracked(zoom) === null && untracked(fitMode) === mode) {
+    changeLayout('fit', () => fitTick.update((count) => count + 1));
+    return;
+  }
   changeLayout('fit', () => {
     fitMode.set(mode);
     zoom.set(null);
+    fitTick.update((count) => count + 1);
   });
 }
 
@@ -267,14 +423,18 @@ export function setPagesPerRow(count: PagesPerRow): void {
   });
 }
 
-/** Fit Width (⌘0): the widest page, a row's share of the page area's width, fills it. */
+/** Fit Width (⌘0): the current page fills a row's share of the page area's width; a toast names
+ * the command, as Electron's `fit-width` command does. */
 export function fitWidth(): void {
   fit('width');
+  if (untracked(currentDocument)) showToast(menuText('fitWidth'));
 }
 
-/** Fit Height (⌘9): the tallest page fills the page area's height below the toolbar. */
+/** Fit Height (⌘9): the current page fills the page area's height below the toolbar; a toast
+ * names the command. */
 export function fitHeight(): void {
   fit('height');
+  if (untracked(currentDocument)) showToast(menuText('fitHeight'));
 }
 
 /** The reader registers how it scrolls to a page; the sidebar and pager call `goToPage`. */
@@ -356,6 +516,34 @@ export function setEdgeScroller(scroll: EdgeScroller | null): void {
  * every frame, as the Electron app does, and calls `onScroll` with how far the pages moved. */
 export function dragNearEdge(pageY: number | null, onScroll?: (deltaY: number) => void): void {
   edgeScroller?.(pageY, onScroll);
+}
+
+/** How the reader scrolls its pages by a wheel's points, down and across. */
+export type PageWheelScroller = (deltaY: number, deltaX: number) => void;
+
+let pageWheelScroller: PageWheelScroller | null = null;
+
+/** The reader registers how a wheel that a translated paragraph does not use scrolls the pages
+ * (`null` where it cannot, as the horizontal layout). */
+export function setPageWheelScroller(scroll: PageWheelScroller | null): void {
+  pageWheelScroller = scroll;
+}
+
+/** A reader going away gives up `scroll`, unless another reader has registered since. */
+export function releasePageWheelScroller(scroll: PageWheelScroller): void {
+  if (pageWheelScroller === scroll) pageWheelScroller = null;
+}
+
+/** Scrolls the pages by what a wheel over a translated paragraph left; false when no reader
+ * registered a way to. */
+export function scrollPagesByWheel(deltaY: number, deltaX: number): boolean {
+  if (!pageWheelScroller) return false;
+  pageWheelScroller(deltaY, deltaX);
+  return true;
+}
+
+export function canScrollPagesByWheel(): boolean {
+  return pageWheelScroller !== null;
 }
 
 /** Records the page the reader shows and tells the translation scheduler. */
@@ -453,6 +641,7 @@ function rememberClosed(tab: Tab): void {
 function rememberClosedTab(tab: Tab, index = 0): void {
   const document = untracked(tab.document);
   if (!document) return;
+  documentViews?.note(tab);
   closedTabs.push({
     document,
     page: untracked(tab.page),
@@ -506,6 +695,9 @@ export function reopenClosedTab(): void {
     return;
   }
   const tab = createTab(entry.document);
+  const saved = documentViews?.saved(entry.document.id);
+  if (saved?.sidebar !== undefined) tab.sidebarVisible.set(saved.sidebar);
+  if (saved?.sidebarTab) tab.sidebarTab.set(saved.sidebarTab);
   tab.page.set(entry.page);
   tab.zoom.set(entry.zoom);
   tab.pagesPerRow.set(entry.pagesPerRow);
@@ -537,29 +729,40 @@ function deliver(info: PdfInfo): void {
         return;
       }
     if (untracked(active.document)) {
-      windowControls.open(addWindow([createTab(info)]));
+      const tab = createTab(info);
+      applySavedView(tab, info);
+      windowControls.open(addWindow([tab]));
       return;
     }
   }
   const blank = [active, ...all].find((tab) => !untracked(tab.document));
+  let shown: Tab;
   batch(() => {
     if (blank) {
       blank.page.set(0);
-      blank.zoom.set(null);
+      blank.zoom.set(lastLayout.zoom);
       blank.viewMode.set('pages');
       blank.scrollPosition = null;
       blank.pendingView = null;
       blank.crop.set(defaultCrop());
+      blank.sidebarTab.set('thumbnails');
       blank.document.set(info);
+      applySavedView(blank, info);
       selectTab(blank);
+      shown = blank;
     } else {
-      newTab(info);
+      shown = newTab(info);
+      applySavedView(shown, info);
     }
   });
-  setCurrentPage(0);
+  setCurrentPage(untracked(shown!.page));
 }
 
+/** Whether a document is being opened: the start page shows Electron's Opening PDF… meanwhile. */
+export const opening = signal(false);
+
 async function show(load: () => Promise<PdfInfo>, sourcePath?: string): Promise<void> {
+  opening.set(true);
   try {
     const info = await load();
     await remember(info, sourcePath);
@@ -568,6 +771,8 @@ async function show(load: () => Promise<PdfInfo>, sourcePath?: string): Promise<
     for (const listener of openedListeners) listener(info);
   } catch (error) {
     notice.set(errorMessage(error));
+  } finally {
+    opening.set(false);
   }
 }
 
@@ -582,6 +787,11 @@ export function onDocumentOpened(listener: (info: PdfInfo) => void): () => void 
 
 export function openFromLibrary(id: string): Promise<void> {
   return show(() => Pdf.open(id));
+}
+
+/** The start page's Try a sample document: Electron's bundled sample, opened as a picked file. */
+export function openSample(): Promise<void> {
+  return show(() => Pdf.importSample());
 }
 
 export async function openFromPicker(): Promise<void> {
@@ -637,6 +847,7 @@ export function closeDocument(): void {
     tab.viewMode.set('pages');
     tab.scrollPosition = null;
     tab.pendingView = null;
+    tab.sidebarTab.set('thumbnails');
   });
 }
 
@@ -649,6 +860,8 @@ export interface RestoredTab {
   zoom: number | null;
   fit: FitMode;
   pagesPerRow: PagesPerRow;
+  sidebar?: boolean;
+  sidebarTab?: SidebarTab;
 }
 
 /** A tab for a saved session's document, at its page, place, zoom, fit, pages per row, crop and
@@ -664,6 +877,8 @@ function restoredTab(entry: RestoredTab): Tab {
   tab.crop.set(entry.crop);
   tab.direction.set(entry.direction);
   tab.pendingView = { ...entry.view, page };
+  if (entry.sidebar !== undefined) tab.sidebarVisible.set(entry.sidebar);
+  if (entry.sidebarTab) tab.sidebarTab.set(entry.sidebarTab);
   return tab;
 }
 
@@ -722,9 +937,12 @@ export function applyCrop(crop: PageCrop): void {
   if (view) showReadingView(view);
 }
 
-/** The Library command: a new start-page tab while a document is open, as Electron's Recents does. */
+/** The Library command: a new start-page tab while a document is open, as Electron's Recents does;
+ * while documents open in windows, a new window on its start page. */
 export function showLibrary(): void {
-  if (untracked(currentDocument)) newTab();
+  if (!untracked(currentDocument)) return;
+  if (untracked(opensWindows) && windowControls) windowControls.open(addWindow());
+  else newTab();
 }
 
 /** A window's tabs while another window is the live one: its tabs in tab bar order and the id of

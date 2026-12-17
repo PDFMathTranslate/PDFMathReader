@@ -1,4 +1,4 @@
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { Muted, Row, Section, Toggle } from '../controls';
 import { preferences, setPreference } from '../preferences';
 
@@ -17,7 +17,10 @@ const en: typeof zh = {
   reduceBackgroundFrameRate: 'Reduce rendering frame rate in background',
 };
 
-const text = (key: keyof typeof zh) => (uiLanguage() === 'zh' ? zh[key] : en[key]);
+/** This module's words in the interface language. */
+const table = localize('settings/sections/ResourcesSection', zh, en);
+
+const text = (key: keyof typeof zh) => table()[key];
 
 /** Electron's Settings › Performance › Resources (`PerformanceResources`): Reduce resource usage
  * with its hint, and Reduce rendering frame rate in background. */

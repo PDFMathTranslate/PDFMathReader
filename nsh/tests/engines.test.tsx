@@ -104,9 +104,12 @@ function backend(recorded: Recorded) {
   };
 }
 
-async function openHarness(recorded: Recorded) {
+async function openHarness(
+  recorded: Recorded,
+  extra: { storage?: Record<string, string>; modules?: Record<string, unknown> } = {},
+) {
   return open('./engines-harness.tsx', {
-    storage: { backend: JSON.stringify({ origin: ORIGIN, token: TOKEN }) },
+    storage: { backend: JSON.stringify({ origin: ORIGIN, token: TOKEN }), ...extra.storage },
     network: backend(recorded) as never,
     modules: {
       'pdf-native': {
@@ -122,6 +125,7 @@ async function openHarness(recorded: Recorded) {
           recorded.imported++;
           return { id: 'translated012345', title: '', pages: [{ width: 612, height: 792 }] };
         },
+        ...extra.modules,
       },
     },
     width: 760,
@@ -190,4 +194,29 @@ test('going back to PDF Inspector stops drawing the kernel page', async () => {
   await app.press('engine-fast');
   await app.waitUntil(() => app.texts().includes('math:1:miss'));
   expect(recorded.math.filter((item) => !item.cacheOnly)).toHaveLength(1);
+});
+
+test('Show translations over the original draws the covered copy of the kernel page', async () => {
+  const recorded = fresh();
+  const renders: string[] = [];
+  const covers: { id: string; boxes: number[] }[] = [];
+  const app = await openHarness(recorded, {
+    storage: { preferences: JSON.stringify({ coverOriginalText: true }) },
+    modules: {
+      'Pdf.renderPage': (id: string) => {
+        renders.push(id);
+        return `/tmp/${id}.png`;
+      },
+      'Pdf.coverTranslatedPage': (id: string, boxes: number[]) => {
+        covers.push({ id, boxes });
+        return 'covered012345678';
+      },
+    },
+  });
+  await app.waitUntil(() => app.texts().some((text) => text.includes('pdf_math_fast=yes')));
+  await app.press('service-stub');
+  await app.press('engine-fast');
+  await app.waitUntil(() => renders.includes('covered012345678'), { timeout: 8000 });
+  expect(covers[0]).toEqual({ id: 'translated012345', boxes: [72, 52, 300, 14, 0, 0, 0, 0, 12] });
+  expect(renders).not.toContain('translated012345');
 });

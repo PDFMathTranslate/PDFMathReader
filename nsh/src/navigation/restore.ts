@@ -13,22 +13,33 @@ import { parsePreferences, PREFERENCES_KEY } from '../settings/preferences';
 import {
   activeTab,
   defaultCrop,
+  loadLastLayout,
   measuredView,
   parkedWindows,
   type ReadingView,
+  rememberLayout,
   restoreTabs,
   restoreWindow,
   type RestoredTab,
+  type SavedDocumentView,
+  type SidebarTab,
   scrollTick,
+  setDocumentViews,
   sidebarVisible,
   type Tab,
   tabs,
 } from '../session';
 import { openParkedWindows } from '../shell/windows';
+import { showTranslations } from '../translation/state';
 
 /** Where the open documents are kept between launches, as Electron's `document-session.json`. */
 export const SESSION_KEY = 'document-session';
+/** Where each recent document's last reading view is kept, as Electron's recents keep `view`. */
+export const DOCUMENT_VIEWS_KEY = 'document-views';
+/** As many views as the library keeps recent documents. */
+const VIEWS_KEPT = 50;
 const SAVE_DELAY_MS = 400;
+const SIDEBAR_TABS: readonly SidebarTab[] = ['thumbnails', 'outline', 'annotations'];
 
 /** One open document as the session keeps it: the library id and Electron's reading view. */
 export interface SessionDocument {
@@ -39,6 +50,9 @@ export interface SessionDocument {
   pagesPerRow: PagesPerRow;
   crop: PageCrop;
   direction: ReadingDirection;
+  /** Whether the sidebar showed, and which view; absent in sessions saved before they were kept. */
+  sidebar?: boolean;
+  sidebarTab?: SidebarTab;
 }
 
 /** One window's documents: its tabs with a document, in tab bar order, and the one it showed. */
@@ -85,6 +99,10 @@ function sessionDocument(value: unknown): SessionDocument | null {
       : 1,
     crop: 'crop' in entry ? normalizeCrop(entry.crop) : defaultCrop(),
     direction: entry.direction === 'horizontal' ? 'horizontal' : 'vertical',
+    ...(typeof entry.sidebar === 'boolean' ? { sidebar: entry.sidebar } : {}),
+    ...(SIDEBAR_TABS.includes(entry.sidebarTab as SidebarTab)
+      ? { sidebarTab: entry.sidebarTab as SidebarTab }
+      : {}),
   };
 }
 
@@ -133,20 +151,86 @@ function viewOf(tab: Tab): ReadingView {
   );
 }
 
+function tabDocument(tab: Tab): SessionDocument {
+  return {
+    id: untracked(tab.document)!.id,
+    view: viewOf(tab),
+    zoom: untracked(tab.zoom),
+    fit: untracked(tab.fit),
+    pagesPerRow: untracked(tab.pagesPerRow),
+    crop: untracked(tab.crop),
+    direction: untracked(tab.direction),
+    sidebar: untracked(tab.sidebarVisible),
+    sidebarTab: untracked(tab.sidebarTab),
+  };
+}
+
 function windowSession(windowTabs: readonly Tab[], shown: Tab): SavedWindow {
   const all = windowTabs.filter((tab) => untracked(tab.document));
   return {
-    documents: all.map((tab) => ({
-      id: untracked(tab.document)!.id,
-      view: viewOf(tab),
-      zoom: untracked(tab.zoom),
-      fit: untracked(tab.fit),
-      pagesPerRow: untracked(tab.pagesPerRow),
-      crop: untracked(tab.crop),
-      direction: untracked(tab.direction),
-    })),
+    documents: all.map(tabDocument),
     active: Math.max(0, all.indexOf(shown)),
   };
+}
+
+/** A document's last view and whether it showed its translation then. */
+type DocumentView = SavedDocumentView & { showTranslations: boolean };
+
+/** The recent documents' last views, the most recently noted last. */
+const documentViews = new Map<string, DocumentView>();
+let savedViews: string | null = null;
+
+function noteDocument(entry: SessionDocument): void {
+  const { id, ...view } = entry;
+  documentViews.delete(id);
+  documentViews.set(id, { ...view, showTranslations: untracked(showTranslations) });
+  while (documentViews.size > VIEWS_KEPT)
+    documentViews.delete(documentViews.keys().next().value as string);
+}
+
+async function saveDocumentViews(): Promise<void> {
+  const text = JSON.stringify(Object.fromEntries(documentViews));
+  if (text === savedViews) return;
+  savedViews = text;
+  try {
+    await Storage.setItem(DOCUMENT_VIEWS_KEY, text);
+  } catch {
+    savedViews = null;
+  }
+}
+
+/** Saved document views, each checked as a session's documents are; unreadable ones dropped. */
+export function parseDocumentViews(text: string | null): Map<string, DocumentView> {
+  const views = new Map<string, DocumentView>();
+  try {
+    const value = JSON.parse(text ?? '') as Record<string, unknown>;
+    for (const [id, entry] of Object.entries(value ?? {})) {
+      const parsed = sessionDocument({ ...(entry as object), id });
+      if (!parsed) continue;
+      const { id: _, ...view } = parsed;
+      const shown = (entry as Record<string, unknown>).showTranslations;
+      views.set(id, { ...view, showTranslations: typeof shown === 'boolean' ? shown : true });
+    }
+  } catch {}
+  return views;
+}
+
+/** Reads the recent documents' last views and the last layout, and lets opened documents take
+ * them (`deliver` in `session.ts`). */
+async function loadDocumentViews(): Promise<void> {
+  const text = await Storage.getItem(DOCUMENT_VIEWS_KEY).catch(() => null);
+  for (const [id, view] of parseDocumentViews(text)) documentViews.set(id, view);
+  savedViews = text;
+  setDocumentViews({
+    saved: (id) => documentViews.get(id) ?? null,
+    note(tab) {
+      if (!untracked(tab.document)) return;
+      noteDocument(tabDocument(tab));
+      void saveDocumentViews();
+    },
+    showedTranslations: (id) => documentViews.get(id)?.showTranslations ?? null,
+  });
+  await loadLastLayout();
 }
 
 /** The session as it is now: each window's tabs with a document, in the tab bar's order, the
@@ -169,7 +253,12 @@ let saving = false;
 export async function saveSession(): Promise<void> {
   if (timer) clearTimeout(timer);
   timer = undefined;
-  const text = JSON.stringify(currentSession());
+  const session = currentSession();
+  rememberLayout();
+  for (const entry of [session, ...session.windows].flatMap((saved) => saved.documents))
+    noteDocument(entry);
+  void saveDocumentViews();
+  const text = JSON.stringify(session);
   if (text === saved) return;
   saved = text;
   try {
@@ -207,6 +296,8 @@ export function startSessionSaver(): void {
       tab.pagesPerRow();
       tab.crop();
       tab.direction();
+      tab.sidebarVisible();
+      tab.sidebarTab();
     }
     untracked(scheduleSave);
   });
@@ -256,13 +347,15 @@ async function restoreEnabled(): Promise<boolean> {
  * skipped. Then keeps the session saved from here on. Call it once, at launch. */
 export async function restoreSession(): Promise<void> {
   try {
+    await loadDocumentViews();
     if (!(await restoreEnabled())) return;
     const session = parseSession(await Storage.getItem(SESSION_KEY));
     const { entries, active } = await openWindowDocuments(session);
-    if (entries.length) {
-      sidebarVisible.set(session.sidebar);
-      restoreTabs(entries, active);
-    }
+    if (entries.length)
+      restoreTabs(
+        entries.map((entry) => ({ ...entry, sidebar: entry.sidebar ?? session.sidebar })),
+        active,
+      );
     const parked: string[] = [];
     for (const saved of session.windows) {
       const opened = await openWindowDocuments(saved);

@@ -11,7 +11,6 @@ import {
   type ListRef,
   pixelRatio,
   type PressEvent,
-  reduceMotion,
   resource,
   signal,
   Text,
@@ -19,6 +18,7 @@ import {
   View,
   type ViewRef,
 } from 'nsh';
+import { reducedMotion as reduceMotion } from '../shell/motion';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { viewMode } from '../reader/mode';
 import { activeTab, currentPage, showPage, type Tab, toolbarHeight } from '../session';
@@ -801,16 +801,6 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     void arrange(fromOrder(order), [after < 0 ? order.length - 1 : after]);
   };
 
-  /** Turns the selected pages clockwise (`turns` 1) or counterclockwise (3). */
-  const rotate = (turns: number) => {
-    const pages = markedPages();
-    if (busy() || !pages.length) return;
-    const order = fromOrder(span(0, count() - 1)).map((page) =>
-      pages.includes(page.page) ? { ...page, turns } : page,
-    );
-    void arrange(order, pages);
-  };
-
   const undo = async () => {
     if (busy()) return;
     finish(await undoEdit(tab, untracked(props.doc)));
@@ -893,7 +883,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     pulse,
     press(event, index) {
       if (busy()) return;
-      if (event.clickCount >= 2) {
+      if (event.clickCount % 2 === 0) {
         mark([index]);
         choose(index);
       } else if (event.modifiers.platform || event.modifiers.control) {
@@ -918,15 +908,12 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
       const several = pages.length > 1;
       popupGlassMenu(
         [
-          { label: gt(several ? 'copyPages' : 'copyPage'), onSelect: copy },
+          { label: gt(several ? 'copyPages' : 'copyPage'), shortcut: 'mod+c', onSelect: copy },
           {
             label: gt(clipboard > 1 ? 'pastePages' : 'pastePage'),
+            shortcut: 'mod+v',
             disabled: clipboard === 0,
             onSelect: () => void paste(),
-          },
-          {
-            label: gt('duplicate'),
-            onSelect: () => void paste({ duplicate: true }),
           },
           'separator',
           {
@@ -950,11 +937,9 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
             onSelect: () => moveBy('move-last'),
           },
           'separator',
-          { label: gt('rotateRight'), onSelect: () => rotate(1) },
-          { label: gt('rotateLeft'), onSelect: () => rotate(3) },
-          'separator',
           {
             label: gt(several ? 'deletePages' : 'deletePage'),
+            shortcut: 'backspace',
             disabled: !deletePages(total, pages),
             onSelect: remove,
           },
@@ -1024,7 +1009,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
       role="listbox"
       accessibilityLabel={gt('gallery')}
       class="flex-1"
-      style={{ backgroundColor: fills.pageArea, ...rootMotion.style }}
+      style={{ backgroundColor: fills.gallery, ...rootMotion.style }}
       onLayout={(event) =>
         viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height })
       }

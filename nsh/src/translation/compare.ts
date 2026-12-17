@@ -6,10 +6,12 @@ import {
   ENGINES,
   glossaryEntries,
   preferences,
+  selectedServiceId,
   SUPPORTED_SERVICES,
   type ServiceSelection,
   type TranslationProfile,
 } from '../settings/preferences';
+import { serviceSelectable } from '../settings/chatgpt';
 import { activeEngine, engineSelectable } from './engines';
 
 /** One side of Compare Translations: the kernel and the service that translate it. `service`
@@ -26,8 +28,7 @@ export const compareRight = signal<CompareLane | null>(null);
 
 /** The service the reader uses now, as a compare side names it. */
 function currentService(): string {
-  const prefs = untracked(preferences);
-  return prefs.service === 'openai' && prefs.customService ? prefs.customService : prefs.service;
+  return selectedServiceId(untracked(preferences));
 }
 
 /** Translation › Compare…: opens the comparison with the left side on the current kernel and
@@ -75,6 +76,7 @@ const BUILT_IN_LABELS: Record<string, string> = {
   'siliconflow-free': 'SiliconFlow free',
   'apple-local': 'Apple Translation',
   openai: 'OpenAI-compatible',
+  'chatgpt-subscription': 'ChatGPT Subscription',
 };
 
 /** The services a side can pick for `engine`, as Electron's `compareServiceOptions`: those that
@@ -83,19 +85,25 @@ const BUILT_IN_LABELS: Record<string, string> = {
 export function compareServiceOptions(engine: EngineId): { value: string; title: string }[] | null {
   const prefs = preferences();
   const keys = customServiceKeys();
+  const hasKey = prefs.kernelOpenAI[engine].key.trim() !== '';
   const custom = prefs.customServices
     .filter((entry) => customServiceComplete(entry, keys[entry.id] ?? ''))
     .map((entry) => ({ value: entry.id, title: entry.name || entry.id }));
   if (engine === 'pdf_inspector') {
-    const ids = SUPPORTED_SERVICES.filter((id) => id !== 'openai' || prefs.openai.key.trim());
+    const ids = SUPPORTED_SERVICES.filter(
+      (id) => serviceSelectable(id) && (id !== 'openai' || hasKey),
+    );
     return [...ids.map((id) => ({ value: id, title: BUILT_IN_LABELS[id] ?? id })), ...custom];
   }
   const list = catalog(engine)();
   if (!list) return null;
   const options = list.flatMap((service) => {
-    if (service.id === 'chatgpt-subscription') return [];
+    if (service.id === 'chatgpt-subscription')
+      return serviceSelectable(service.id)
+        ? [{ value: service.id, title: BUILT_IN_LABELS[service.id] }]
+        : [];
     if (service.id === 'openai')
-      return prefs.openai.key.trim() ? [{ value: 'openai', title: BUILT_IN_LABELS.openai }] : [];
+      return hasKey ? [{ value: 'openai', title: BUILT_IN_LABELS.openai }] : [];
     if ((service.fields ?? []).some((field) => field.required)) return [];
     const label = (service as { label?: string }).label;
     return [{ value: service.id, title: BUILT_IN_LABELS[service.id] ?? label ?? service.id }];
@@ -104,9 +112,14 @@ export function compareServiceOptions(engine: EngineId): { value: string; title:
   return [...options, ...(list.some((service) => service.id === backend) ? custom : [])];
 }
 
-/** The first service a side offers for `engine`. */
+/** Electron's `defaultService`: the service selected for `engine`, or the first a side offers
+ * when that one is not among them. */
 export function compareDefaultService(engine: EngineId): string {
-  return compareServiceOptions(engine)?.[0]?.value ?? 'auto';
+  const options = compareServiceOptions(engine);
+  const preferred = preferences().kernelServices[engine];
+  return !options?.length || options.some((option) => option.value === preferred)
+    ? preferred
+    : options[0].value;
 }
 
 /** Whether a side can translate with `engine` now (`pdf_inspector`, or an installed kernel). */
@@ -114,7 +127,7 @@ export function compareKernelReady(engine: EngineId): boolean {
   return engineSelectable(engine);
 }
 
-function selection(service: string): ServiceSelection {
+function selection({ engine, service }: CompareLane): ServiceSelection {
   const prefs = untracked(preferences);
   const custom = prefs.customServices.find((entry) => entry.id === service);
   if (custom) {
@@ -127,12 +140,14 @@ function selection(service: string): ServiceSelection {
   }
   if (service === 'openai') {
     const values: Record<string, string> = {};
-    const { key, model, baseUrl } = prefs.openai;
+    const { key, model, baseUrl } = prefs.kernelOpenAI[engine];
     if (key.trim()) values.key = key.trim();
     if (model.trim()) values.model = model.trim();
     if (baseUrl.trim()) values.base_url = baseUrl.trim();
     return { id: 'openai', values };
   }
+  if (service === 'chatgpt-subscription')
+    return { id: service, values: { model: prefs.chatGPTModel } };
   return { id: service as ServiceSelection['id'] };
 }
 
@@ -144,11 +159,14 @@ export function laneJobSettings(lane: CompareLane): {
 } {
   const prefs = preferences();
   const custom = prefs.customServices.find((entry) => entry.id === lane.service);
+  const openai = prefs.kernelOpenAI[lane.engine];
   const service = custom
     ? `${custom.id}(${custom.model.trim()}@${custom.baseUrl.trim()})`
     : lane.service === 'openai'
-      ? `openai(${prefs.openai.model.trim()}@${prefs.openai.baseUrl.trim()})`
-      : lane.service;
+      ? `openai(${openai.model.trim()}@${openai.baseUrl.trim()})`
+      : lane.service === 'chatgpt-subscription'
+        ? `chatgpt-subscription(${prefs.chatGPTModel})`
+        : lane.service;
   const glossary = glossaryEntries(prefs.glossaries);
   const terms = glossary.length ? `|g:${JSON.stringify(glossary)}` : '';
   return {
@@ -157,7 +175,7 @@ export function laneJobSettings(lane: CompareLane): {
       key: `${prefs.sourceLanguage}>${prefs.targetLanguage}|${service}${terms}`,
       language: prefs.targetLanguage,
       sourceLanguage: prefs.sourceLanguage,
-      translationService: selection(lane.service),
+      translationService: selection(lane),
       reuseTranslations: prefs.reuseTranslations,
       concurrency: prefs.concurrency,
       glossary,

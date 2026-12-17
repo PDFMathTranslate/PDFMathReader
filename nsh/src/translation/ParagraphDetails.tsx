@@ -9,10 +9,13 @@ import {
   Text,
   untracked,
   View,
+  windowSize,
 } from 'nsh';
 import type { ViewRef } from 'nsh';
 import { errorMessage, translationVersions } from '../backend';
+import { languageName } from '../settings/language-names';
 import { LANGUAGES, preferences, setPreference } from '../settings/preferences';
+import { CORNER_MARGIN, cornerAnchor } from '../shell/corner-anchor';
 import { colors, overlayGlass } from '../shell/theme';
 import { glassStyle, popoverIn } from '../ui-glass';
 import { engineSelectable } from './engines';
@@ -24,10 +27,6 @@ import {
 } from './scheduler';
 import { selectedParagraph, serviceHistory, type ParagraphDetail } from './state';
 import { engineLabel, tr } from './strings';
-
-function languageLabel(name: string): string {
-  return LANGUAGES.find((entry) => entry.name === name)?.label ?? name;
-}
 
 function SmallButton(props: {
   testID: string;
@@ -70,8 +69,9 @@ function Heading(props: { children: string }) {
  * details: the original and the translation side by side in a column, the translations the
  * paragraph had this session (service, model, cache) to switch between, the service's last
  * outcome, the document's other cached versions (kernel and language) to switch to, and Copy
- * and Retranslate. It opens next to the paragraph `anchor` and closes on Escape or a press
- * outside. */
+ * and Retranslate. It opens where Electron pins `.paragraph-detail` (10 points under the toolbar,
+ * 14 from the window's right edge, up to 360 points wide), next to the paragraph `anchor` where the
+ * reader has no corner point, and closes on Escape or a press outside. */
 export function ParagraphDetails(props: { detail: () => ParagraphDetail; anchor: () => ViewRef }) {
   const detail = props.detail;
   const close = () => selectedParagraph.set(null);
@@ -114,11 +114,11 @@ export function ParagraphDetails(props: { detail: () => ParagraphDetail; anchor:
   };
   return (
     <Overlay
-      anchor={props.anchor()}
+      anchor={cornerAnchor() ?? props.anchor()}
       placement="bottom"
-      align="start"
-      offset={8}
-      margin={12}
+      align={cornerAnchor() ? 'end' : 'start'}
+      offset={cornerAnchor() ? 0 : 8}
+      margin={CORNER_MARGIN}
       onPosition={(event) => side.set(event.placement)}
       onCancel={close}
       onPressOutside={close}
@@ -126,7 +126,13 @@ export function ParagraphDetails(props: { detail: () => ParagraphDetail; anchor:
       <View
         testID="paragraph-details"
         accessibilityLabel={tr('paragraphComparison')}
-        style={{ ...glassStyle('popover'), width: 360, padding: 14, gap: 10, ...motion.style }}
+        style={{
+          ...glassStyle('popover'),
+          width: Math.min(360, windowSize().width - 2 * CORNER_MARGIN),
+          padding: 16,
+          gap: 14,
+          ...motion.style,
+        }}
       >
         <View style={{ flexDirection: 'row', alignItems: 'center' }}>
           <Text style={{ flex: 1, fontSize: 13, fontWeight: '600', color: overlayGlass.text }}>
@@ -210,7 +216,7 @@ export function ParagraphDetails(props: { detail: () => ParagraphDetail; anchor:
                 <Text style={{ flex: 1, fontSize: 12, color: overlayGlass.text, numberOfLines: 1 }}>
                   {[
                     engineLabel(version().engine),
-                    languageLabel(version().language),
+                    languageName(version().language),
                     version().service,
                   ]
                     .filter(Boolean)

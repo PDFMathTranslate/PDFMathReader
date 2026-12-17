@@ -1,4 +1,4 @@
-import { uiLanguage } from './strings';
+import { localize } from '../i18n/localize';
 
 /** The menu bar's words, from the Electron app's `shared/i18n/menu*.mjs` (`zh-CN` and `en`). */
 const zh = {
@@ -14,6 +14,20 @@ const zh = {
   noPdfApps: '没有可用的 PDF 应用',
   defaultApp: '默认应用',
   viewInFinder: '在 Finder 中显示原始文件',
+  recentOpen: '打开',
+  recentOpenWindow: '在新窗口打开',
+  recentPin: '置顶',
+  recentUnpin: '取消置顶',
+  recentRemove: '从最近记录中删除',
+  recentCopyLocation: '复制文件位置',
+  recentReveal: '在访达中显示',
+  recentStatus: '查看翻译状态',
+  recentClearCache: '清除翻译缓存',
+  cacheCleared: '已清除翻译缓存',
+  viewTranslatedInFinder: '在 Finder 中显示翻译文件',
+  airdropOriginal: '隔空投送原始文件',
+  airdropTranslated: '隔空投送翻译文件',
+  generateToc: '生成目录',
   exportAnnotations: '导出批注',
   asMarkdownList: 'Markdown 列表',
   asMarkdownOutline: '按目录层级的 Markdown',
@@ -25,6 +39,10 @@ const zh = {
   preference: '偏好设置',
   showOriginalTranslation: '显示原文 / 译文',
   toggleSidebar: '切换侧边栏',
+  zoomIn: '放大',
+  zoomOut: '缩小',
+  fitWidth: '适合宽度',
+  fitHeight: '适合高度',
   showHighlights: '显示高亮和批注',
   pageCrop: '页面裁剪',
   adjustCrop: '调整裁剪…',
@@ -86,6 +104,20 @@ const en: Record<MenuKey, string> = {
   noPdfApps: 'No PDF Applications Available',
   defaultApp: 'Default App',
   viewInFinder: 'View Original File in Finder',
+  recentOpen: 'Open',
+  recentOpenWindow: 'Open in New Window',
+  recentPin: 'Pin',
+  recentUnpin: 'Unpin',
+  recentRemove: 'Remove from Recents',
+  recentCopyLocation: 'Copy File Location',
+  recentReveal: 'Reveal in Finder',
+  recentStatus: 'View Translation Status',
+  recentClearCache: 'Clear Translation Cache',
+  cacheCleared: 'Translation cache cleared',
+  viewTranslatedInFinder: 'View Translated File in Finder',
+  airdropOriginal: 'AirDrop Original File',
+  airdropTranslated: 'AirDrop Translated File',
+  generateToc: 'Generate Table of Contents',
   exportAnnotations: 'Export Annotations',
   asMarkdownList: 'As Markdown List',
   asMarkdownOutline: 'As Markdown Nested by Outline',
@@ -97,6 +129,10 @@ const en: Record<MenuKey, string> = {
   preference: 'Preference',
   showOriginalTranslation: 'Show Original / Translation',
   toggleSidebar: 'Toggle Sidebar',
+  zoomIn: 'Zoom In',
+  zoomOut: 'Zoom Out',
+  fitWidth: 'Fit Width',
+  fitHeight: 'Fit Height',
   showHighlights: 'Show Highlights and Comments',
   pageCrop: 'Page Crop',
   adjustCrop: 'Adjust Crop…',
@@ -143,8 +179,11 @@ const en: Record<MenuKey, string> = {
   pageChangesSaved: 'Page Changes Saved',
 };
 
+/** This module's words in the interface language. */
+const table = localize('shell/menu-strings', zh, en);
+
 /** A menu label in the interface language, `{name}` style placeholders filled from `values`. */
 export function menuText(key: MenuKey, values: Record<string, string | number> = {}): string {
-  const text = uiLanguage() === 'zh' ? zh[key] : en[key];
+  const text = table()[key];
   return text.replace(/\{(\w+)\}/g, (_, name: string) => String(values[name] ?? ''));
 }

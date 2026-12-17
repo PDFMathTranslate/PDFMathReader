@@ -1,13 +1,23 @@
-import { signal, Text, View } from 'nsh';
+import { signal, Text, untracked, View } from 'nsh';
 import { Input } from 'nsh/base';
-import { currentPage, pageScale, zoomBy, zoomTo, ZOOM_STEP } from '../session';
+import { currentPage, fullScreen, pageScale, zoomBy, zoomTo, ZOOM_STEP } from '../session';
 import { liquidGlass } from '../settings/preferences';
 import { ChromeButton } from '../shell/ChromeButton';
 import { MOTION_EASE, MOTION_MS, ms } from '../shell/motion';
 import { t } from '../shell/strings';
 import { symbols } from '../shell/symbols';
 import { chrome, colors, glass, solid } from '../shell/theme';
-import { jumpToPage, stepPage } from './mode';
+import { toolbarHint } from '../shell/Toolbar';
+import { jumpToPage, pagesPerRow, readingDirection, stepPage } from './mode';
+import { ScrubField } from './ScrubField';
+
+/** Whether Previous or Next Page has a row to go to, as Electron's `canStep`: its chevrons are
+ * disabled on the first and the last row. */
+function canStep(delta: 1 | -1, pageCount: number): boolean {
+  const count = readingDirection() === 'horizontal' ? 1 : pagesPerRow();
+  const row = Math.floor(currentPage() / count) + delta;
+  return row >= 0 && row * count < pageCount;
+}
 
 const HIDE_AFTER_MS = 1000;
 
@@ -84,11 +94,33 @@ function parseNumber(text: string): number | null {
 
 /** The zoom and page capsules at the bottom right. They come and go as Electron's
  * `navigator-motion` does: fading and rising 6 points over 160 ms on the motion curve. The arrows
- * step a row and the page field jumps, both animated, as Electron's page navigator. */
+ * step a row and the page field jumps, both animated, as Electron's page navigator. Full screen
+ * hides them, as Electron's `.is-fullscreen .reader-floating-tools`. */
 export function FloatingTools(props: {
   pageCount: () => number;
   visibility: ReturnType<typeof createToolsVisibility>;
 }) {
+  const shown = () => props.visibility.visible() && !fullScreen();
+  /** What is typed in the zoom field while it is being edited; `null` shows the zoom. */
+  const zoomEntry = signal<string | null>(null);
+  /** The page field's text while it is being edited or scrubbed; `null` shows the current page. */
+  const pageEntry = signal<string | null>(null);
+  const submitPage = (text?: string) => {
+    const entry = text ?? untracked(pageEntry);
+    pageEntry.set(null);
+    if (entry === null) return;
+    const page = parseNumber(entry);
+    if (page !== null) jumpToPage(Math.round(page) - 1);
+  };
+  /** Electron's `submitZoom`, on return or when the field loses its focus after an edit: a
+   * percentage (the % sign optional) zooms there; anything else leaves the zoom and shows it. */
+  const submitZoom = (text?: string) => {
+    const entry = text ?? untracked(zoomEntry);
+    zoomEntry.set(null);
+    if (entry === null) return;
+    const percent = parseNumber(entry);
+    if (percent !== null) zoomTo(percent / 100);
+  };
   return (
     <View
       testID="floating-tools"
@@ -99,9 +131,9 @@ export function FloatingTools(props: {
         right: 22,
         bottom: 22,
         gap: 8,
-        opacity: props.visibility.visible() ? 1 : 0,
-        transform: [{ translateY: props.visibility.visible() ? 0 : 6 }],
-        pointerEvents: props.visibility.visible() ? 'auto' : 'none',
+        opacity: shown() ? 1 : 0,
+        transform: [{ translateY: shown() ? 0 : 6 }],
+        pointerEvents: shown() ? 'auto' : 'none',
         transitionProperty: 'opacity, transform',
         transitionDuration: ms(MOTION_MS),
         transitionTimingFunction: MOTION_EASE,
@@ -117,23 +149,38 @@ export function FloatingTools(props: {
           testID="zoom-out"
           icon={symbols.minusMagnifyingglass}
           label={t('zoomOut')}
+          tooltip={toolbarHint(t('zoomOut'), 'zoomOut')}
           onPress={() => zoomBy(-ZOOM_STEP)}
         />
-        <Input
-          testID="zoom-field"
-          accessibilityLabel={t('zoomPercentage')}
-          value={`${Math.round(pageScale() * 100)}%`}
-          selectTextOnFocus
-          onSubmit={({ text }) => {
-            const percent = parseNumber(text);
-            if (percent !== null) zoomTo(percent / 100);
+        <ScrubField
+          testID="zoom-scrub"
+          read={() => untracked(pageScale)}
+          write={(value) => {
+            zoomEntry.set(null);
+            zoomTo(value, false);
           }}
-          style={{ ...fieldStyle(), width: 52 }}
-        />
+          deltaToValue={(value, delta) => value * Math.exp(delta * 0.06)}
+          min={0.1}
+          max={4}
+          pixelsPerStep={18}
+        >
+          <Input
+            testID="zoom-field"
+            accessibilityLabel={t('zoomPercentage')}
+            tooltip={t('chooseZoomPercentage')}
+            value={zoomEntry() ?? `${Math.round(pageScale() * 100)}%`}
+            selectTextOnFocus
+            onChange={({ value }) => zoomEntry.set(value)}
+            onSubmit={({ text }) => submitZoom(text)}
+            onBlur={() => submitZoom()}
+            style={{ ...fieldStyle(), width: 52 }}
+          />
+        </ScrubField>
         <ChromeButton
           testID="zoom-in"
           icon={symbols.plusMagnifyingglass}
           label={t('zoomIn')}
+          tooltip={toolbarHint(t('zoomIn'), 'zoomIn')}
           onPress={() => zoomBy(ZOOM_STEP)}
         />
       </View>
@@ -147,26 +194,38 @@ export function FloatingTools(props: {
           testID="previous-page"
           icon={symbols.chevronUp}
           label={t('previousPage')}
+          disabled={!canStep(-1, props.pageCount())}
           onPress={() => stepPage(-1)}
         />
         <View class="flex-row items-center" style={{ gap: 4 }}>
-          <Input
-            testID="page-field"
-            accessibilityLabel={t('pageNumber')}
-            value={String(currentPage() + 1)}
-            selectTextOnFocus
-            onSubmit={({ text }) => {
-              const page = parseNumber(text);
-              if (page !== null) jumpToPage(Math.round(page) - 1);
-            }}
-            style={{ ...fieldStyle(), width: 42 }}
-          />
+          <ScrubField
+            testID="page-scrub"
+            read={() => parseNumber(untracked(pageEntry) ?? '') ?? untracked(currentPage) + 1}
+            write={(value) => pageEntry.set(String(Math.round(value)))}
+            deltaToValue={(value, delta) => Math.round(value + delta)}
+            min={1}
+            max={Math.max(1, props.pageCount())}
+            pixelsPerStep={18}
+            onCommit={() => submitPage()}
+          >
+            <Input
+              testID="page-field"
+              accessibilityLabel={t('pageNumber')}
+              value={pageEntry() ?? String(currentPage() + 1)}
+              selectTextOnFocus
+              onChange={({ value }) => pageEntry.set(value)}
+              onSubmit={({ text }) => submitPage(text)}
+              onBlur={() => submitPage()}
+              style={{ ...fieldStyle(), width: 42 }}
+            />
+          </ScrubField>
           <Text style={{ fontSize: 12, color: colors.secondary }}>{`/ ${props.pageCount()}`}</Text>
         </View>
         <ChromeButton
           testID="next-page"
           icon={symbols.chevronDown}
           label={t('nextPage')}
+          disabled={!canStep(1, props.pageCount())}
           onPress={() => stepPage(1)}
         />
       </View>

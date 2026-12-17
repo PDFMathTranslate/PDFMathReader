@@ -6,6 +6,8 @@
 //! are kept as JSON beside the library.
 
 mod appshell;
+mod bundle;
+mod cover;
 mod edit;
 mod emphasis;
 mod epub;
@@ -20,6 +22,7 @@ mod paragraphs;
 mod region;
 mod search;
 mod store;
+mod translated_pdf;
 mod watermark;
 
 #[cfg(target_os = "macos")]
@@ -42,6 +45,11 @@ use std::{
 };
 
 const CACHED_PAGE_TEXTS: usize = 48;
+/// Electron's sample document, which the start page offers (`Pdf.importSample`).
+const SAMPLE_PDF: &[u8] = include_bytes!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../../public/sample.pdf"
+));
 
 type PageTexts = HashMap<(String, u32), Arc<PageText>>;
 
@@ -203,6 +211,29 @@ pub struct PageRef {
     pub scale: f64,
 }
 
+/// One paragraph translation drawn over its page in a translated PDF (Electron's
+/// `paragraphOverlay`): its box in points from the shown page's top left, the original's font
+/// size, whether it is bold, its alignment (`left`, `center` or `right`) and the translation.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct OverlayParagraph {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub size: f64,
+    pub bold: bool,
+    pub align: String,
+    pub text: String,
+}
+
+/// One page of a translated PDF: the first page of library document `kernel` (a page the Fast
+/// or Precise kernel translated), or else the original page with `paragraphs` drawn over it.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct TranslatedPage {
+    pub kernel: Option<String>,
+    pub paragraphs: Vec<OverlayParagraph>,
+}
+
 /// One entry of the document's outline.
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct OutlineItem {
@@ -222,18 +253,26 @@ impl Pdf {
     /// Sets where documents (`dataDir`) and page images (`cacheDir`) go.
     /// Call once before the other functions. A host without these
     /// directories (headless tests, some embedding hosts) gets
-    /// `pdfmathreader-nsh/` in the system's temporary directory.
+    /// `pdfmathreader-nsh-<pid>/` in the system's temporary directory, one per
+    /// process so parallel test runs do not sweep each other's documents.
     pub fn configure(data_dir: Option<String>, cache_dir: Option<String>) -> Result<(), String> {
-        let fallback = std::env::temp_dir().join("pdfmathreader-nsh");
+        let fallback =
+            std::env::temp_dir().join(format!("pdfmathreader-nsh-{}", std::process::id()));
         store::configure(
             data_dir.map_or_else(|| fallback.join("data"), Into::into),
             cache_dir.map_or_else(|| fallback.join("cache"), Into::into),
         )
     }
 
-    /// The absolute path of the Node backend launcher in this checkout.
-    pub fn backend_script() -> String {
-        concat!(env!("CARGO_MANIFEST_DIR"), "/../../backend/serve.mjs").to_owned()
+    /// The absolute path of the Node backend launcher: the packaged app's
+    /// own, or this checkout's when the app runs from one.
+    pub fn backend_script() -> Result<String, String> {
+        bundle::backend_script().map(|path| path.to_string_lossy().into_owned())
+    }
+
+    /// Makes `node` mean the packaged app's own Node from here on.
+    pub fn use_packaged_node() {
+        bundle::use_packaged_node();
     }
 
     /// The absolute path of a library document's PDF file.
@@ -260,6 +299,14 @@ impl Pdf {
     /// Imports a document from its bytes (a file picked in the open panel).
     pub async fn import_bytes(name: String, data: Vec<u8>) -> Result<PdfInfo, String> {
         blocking(move || import(&data, &name))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Imports the sample document the start page offers while there are no recent documents
+    /// (Electron's Try a sample document, `public/sample.pdf`).
+    pub async fn import_sample() -> Result<PdfInfo, String> {
+        blocking(|| import(SAMPLE_PDF, "A quieter way to read.pdf"))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -382,6 +429,19 @@ impl Pdf {
         })
         .await
         .map_err(|error| error.to_string())?
+    }
+
+    /// Settings › General › Show translations over the original: the id of
+    /// translated page `id` (one `importTranslatedPage` made) with the paper
+    /// colour laid under each translated paragraph whose original is part of a
+    /// page image, as Electron's `translation-cover.mjs`. `boxes` holds nine
+    /// numbers per translated paragraph: the original's `x, y, width, height` in
+    /// points from the page's top left, the translation's, and the font size.
+    /// Resolves with `id` itself when nothing needs a cover.
+    pub async fn cover_translated_page(id: String, boxes: Vec<f64>) -> Result<String, String> {
+        blocking(move || cover::covered_copy(&id, &boxes))
+            .await
+            .map_err(|error| error.to_string())?
     }
 
     /// Renders page `index` `width` pixels wide, as `renderPage`, and
@@ -598,6 +658,31 @@ impl Pdf {
         blocking(move || sweep_history(&keep))
             .await
             .map_err(|error| error.to_string())?
+    }
+
+    /// Writes the translated PDF of document `id` (File › View Translated File in Finder and
+    /// AirDrop Translated File), one entry of `pages` per page, as `<name>-translated.pdf` in
+    /// the data directory's `translated-files/<id>/`, and resolves with its path.
+    pub async fn write_translated_pdf(
+        id: String,
+        name: String,
+        pages: Vec<TranslatedPage>,
+    ) -> Result<String, String> {
+        blocking(move || {
+            let library = store::document_path(&id)?;
+            let data = library
+                .parent()
+                .and_then(|folder| folder.parent())
+                .ok_or("The data directory is unknown.")?;
+            let path = data
+                .join("translated-files")
+                .join(&id)
+                .join(translated_pdf::file_name(&name));
+            translated_pdf::write(&id, &pages, &path)?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Writes an annotation export, `text`, to `path`: the file the user

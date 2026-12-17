@@ -29,22 +29,19 @@ function limitLabel(limit: number | null): string {
   return limit >= 1024 ? `${limit / 1024} GB` : `${limit} MB`;
 }
 
-/** Electron's Performance › Effects (`AppearanceSettings effects-only`): Liquid Glass and Reduce
- * transparency, which Electron shows here rather than under Appearance. */
+/** Electron's Performance › Effects (`AppearanceSettings effects-only`): Reduce motion and Reduce
+ * transparency. */
 function EffectsSection() {
   return (
     <Section title={st('effects')}>
-      <Row label={st('liquidGlass')}>
+      <Row label={st('reduceMotion')}>
         <Toggle
-          testID="setting-liquid-glass"
-          label={st('liquidGlass')}
-          checked={preferences().interfaceStyle === 'liquid-glass'}
-          onChange={(checked) =>
-            setPreference('interfaceStyle', checked ? 'liquid-glass' : 'default')
-          }
+          testID="setting-reduce-motion"
+          label={st('reduceMotion')}
+          checked={preferences().reduceMotion}
+          onChange={(checked) => setPreference('reduceMotion', checked)}
         />
       </Row>
-      <Muted>{st('liquidGlassDescription')}</Muted>
       <Row label={st('reduceTransparency')}>
         <Toggle
           testID="setting-reduce-transparency"

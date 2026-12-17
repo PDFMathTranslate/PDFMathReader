@@ -54,7 +54,7 @@ test('a named citation link puts its destination at the top and offers the way b
   await app.press(`id:link-1-${LINK_TOPS.named}-72`);
   await app.waitUntil(() => atTop(app, TARGETS.named.page, TARGETS.named.top), { timeout: 5000 });
   await app.waitFor('text:Return to page 1');
-  expect(app.layout('id:reference-return')!.x).toBeLessThan(260);
+  expect(app.layout('id:reference-return')!.x).toBeLessThanOrEqual(210 + 22);
 
   await app.press('id:reference-return');
   await app.waitUntil(() => Math.abs((app.layout('id:page-1')?.y ?? -1e9) - before) < 2, {

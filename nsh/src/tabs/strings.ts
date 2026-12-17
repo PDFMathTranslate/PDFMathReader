@@ -1,4 +1,4 @@
-import { uiLanguage } from '../shell/strings';
+import { localize } from '../i18n/localize';
 
 const zh = {
   tabs: '标签页',
@@ -28,7 +28,10 @@ const en: Record<TabStringKey, string> = {
   pageGallery: 'Page Gallery',
 };
 
+/** This module's words in the interface language. */
+const table = localize('tabs/strings', zh, en);
+
 /** The tab bar's and the tab commands' labels, in the interface language (the Electron app's menu labels). */
 export function tabText(key: TabStringKey): string {
-  return uiLanguage() === 'zh' ? zh[key] : en[key];
+  return table()[key];
 }

@@ -18,6 +18,7 @@ import {
 } from '../backend';
 import {
   preferences,
+  setPreference,
   translationProfile,
   translationScope,
   type TranslationProfile,
@@ -104,6 +105,12 @@ export interface QueuedPage {
   index: number;
   status: PageStatus;
   fraction: number;
+  /** Translating with no measure of progress yet: the layout is still being read, or the
+   * kernel has not reported a percentage (Electron's indeterminate page progress). */
+  indeterminate?: boolean;
+  /** Nothing of the page is with the translation service: it waits, reads its layout or
+   * reads the cache (Electron's `cache-reading`, a grey fill). */
+  cacheReading?: boolean;
 }
 
 /** One page's translation in one language with one kernel and translation
@@ -129,6 +136,8 @@ export interface PageJob {
   /** Scheduled by the translation mode without a layer showing it (reading ahead, whole
    * document). */
   background: boolean;
+  /** Requests of this page now with the translation service rather than the cache. */
+  requesting?: number;
 }
 
 const jobs = new Map<string, PageJob>();
@@ -146,6 +155,9 @@ const pageHeights = new Map<string, Promise<number[]>>();
 const wholeDocuments = new Set<string>();
 /** Stop All Tasks: nothing new starts until translation is asked for again. */
 let stopped = false;
+/** The document whose hidden translations wait until they are first shown: Electron's
+ * `translationDeferred`, for a document opened with New document opens in › Manual. */
+let deferredDoc: string | null = null;
 /** Bumped whenever a job starts, ends or changes; the queue signals follow it. */
 const queueVersion = signal(0);
 
@@ -178,15 +190,24 @@ function translatable(paragraph: LayoutParagraph): boolean {
 function pageStatus(job: PageJob): QueuedPage {
   const state = untracked(job.state);
   if (state.skipped) return { index: job.index, status: 'skipped', fraction: 1 };
+  const cacheReading = !job.requesting;
   if (job.controller) {
     if (job.engine !== 'pdf_inspector')
-      return { index: job.index, status: 'translating', fraction: state.progress ?? 0 };
+      return {
+        index: job.index,
+        status: 'translating',
+        fraction: state.progress ?? 0,
+        indeterminate: state.progress === undefined,
+        cacheReading,
+      };
     const wanted = state.paragraphs.filter(translatable);
     const done = wanted.filter((paragraph) => state.translations[paragraph.id] !== undefined);
     return {
       index: job.index,
       status: 'translating',
       fraction: wanted.length ? done.length / wanted.length : 0,
+      indeterminate: !state.paragraphs.length,
+      cacheReading,
     };
   }
   if (job.finished)
@@ -195,7 +216,7 @@ function pageStatus(job: PageJob): QueuedPage {
       status: state.error || state.failed?.length ? 'failed' : 'done',
       fraction: 1,
     };
-  return { index: job.index, status: 'queued', fraction: 0 };
+  return { index: job.index, status: 'queued', fraction: 0, cacheReading };
 }
 
 /** The pages of the current document the queue holds now, by page. */
@@ -217,6 +238,31 @@ export const translationPercent = computed<number | null>(() => {
   const total = queue.reduce((sum, page) => sum + page.fraction, 0);
   return Math.floor((100 * total) / queue.length);
 });
+
+/** Whether no page of the queue is with the translation service, only reading the cache or
+ * waiting (Electron's `translationTaskProgress.cacheOnly`): the ring's fill turns grey. */
+export const translationCacheOnly = computed<boolean>(
+  () => !translationQueue().some((page) => page.status === 'translating' && !page.cacheReading),
+);
+
+/** Counts a request of `job` with the translation service until `done` runs. */
+function requesting(job: PageJob): { start: () => void; done: () => void } {
+  let started = false;
+  return {
+    start: () => {
+      if (started) return;
+      started = true;
+      job.requesting = (job.requesting ?? 0) + 1;
+      bump();
+    },
+    done: () => {
+      if (!started) return;
+      started = false;
+      job.requesting = Math.max(0, (job.requesting ?? 1) - 1);
+      bump();
+    },
+  };
+}
 
 /** Whether `job` was made with the current settings (another language or service makes new
  * jobs; the old ones stay for when it comes back). */
@@ -333,12 +379,14 @@ function heightsOf(docId: string): Promise<number[]> {
 async function planBackground(): Promise<void> {
   const docId = currentDoc;
   const whole = !!docId && wholeDocuments.has(docId);
+  const shown = untracked(showTranslations);
+  if (shown && deferredDoc === docId) deferredDoc = null;
   const active =
     docId &&
     !stopped &&
-    untracked(showTranslations) &&
+    (shown || deferredDoc !== docId) &&
     untracked(backendState).status === 'ready' &&
-    (whole || untracked(preferences).translationMode !== 'reading');
+    (whole || !shown || untracked(preferences).translationMode !== 'reading');
   let wanted = new Set<string>();
   if (active) {
     let heights: number[];
@@ -368,6 +416,20 @@ async function planBackground(): Promise<void> {
   }
   bump();
   schedule();
+}
+
+/** The document the reader shows, opened with its translation shown or hidden. While it is
+ * hidden no layer asks for its pages, so the reading scope is translated in the background, as
+ * Electron goes on translating under the original text; `deferred` (Manual) waits instead until
+ * the translation is first shown. */
+export function setCurrentDocument(id: string | null, deferred = false): void {
+  if (deferred && id) deferredDoc = id;
+  if (!id || id === currentDoc) {
+    if (deferred) void planBackground();
+    return;
+  }
+  currentDoc = id;
+  void planBackground();
 }
 
 /** A layer shows `job`'s page: translate it when its turn comes. */
@@ -478,6 +540,7 @@ async function translateOne(
 ): Promise<void> {
   const profile = requestProfile(job);
   const service = profile.translationService.id;
+  const live = requesting(job);
   const ask = (text: string, abort: AbortSignal) =>
     translateParagraph(documentId, text, job.language, abort, {
       sourceLanguage: profile.sourceLanguage,
@@ -486,6 +549,7 @@ async function translateOne(
       concurrency: profile.concurrency,
       ...(profile.glossary.length ? { glossary: profile.glossary } : {}),
       ...(force ? { forceRetranslation: true } : {}),
+      onRequest: live.start,
     });
   try {
     let result: ParagraphResult;
@@ -541,6 +605,8 @@ async function translateOne(
         message: errorMessage(error),
       });
     throw error;
+  } finally {
+    live.done();
   }
 }
 
@@ -713,6 +779,14 @@ async function translateWithKernel(
     pageLimit: pageConcurrency(),
     remoteKernel: untracked(() => remoteKernelFor(engine)),
     advancedOptions: untracked(() => kernelOptions(engine)),
+    ...untracked(() =>
+      engine === 'pdf_math_fast' && preferences().paragraphContinuationDetection
+        ? {
+            paragraphContinuationDetection: true,
+            jevApiToken: preferences().jevApiToken.trim() || undefined,
+          }
+        : {},
+    ),
   };
   const page = job.index + 1;
   let result = await mathPage(
@@ -725,6 +799,7 @@ async function translateWithKernel(
   );
   if (!result) {
     const id = progressId();
+    const live = requesting(job);
     const timer = setInterval(() => {
       void mathProgress(id, signal).then(
         (progress) => {
@@ -743,6 +818,7 @@ async function translateWithKernel(
     }, 500);
     try {
       job.state.update((state) => ({ ...state, progress: 0 }));
+      live.start();
       result = await mathPage(
         documentId,
         engine,
@@ -753,6 +829,7 @@ async function translateWithKernel(
       );
     } finally {
       clearInterval(timer);
+      live.done();
     }
   }
   if (!result) throw new Error('The kernel returned no page.');
@@ -847,6 +924,7 @@ effect(() => {
 export function translateAllPages(): void {
   if (!currentDoc) return;
   stopped = false;
+  keepAutomatic(true);
   wholeDocuments.add(currentDoc);
   if (!untracked(showTranslations)) showTranslations.set(true);
   void planBackground();
@@ -857,11 +935,25 @@ export function translateAllPages(): void {
  * showing translations again, or Resume). */
 export function stopAllTasks(): void {
   stopped = true;
+  keepAutomatic(false);
   wholeDocuments.clear();
   for (const job of jobs.values()) {
     job.background = false;
     job.controller?.abort();
   }
+  bump();
+}
+
+/** Saves whether translation runs on its own (Electron's `automatic`), when it changed. */
+function keepAutomatic(value: boolean): void {
+  if (untracked(preferences).automatic !== value) setPreference('automatic', value);
+}
+
+/** Holds the queue at launch when Stop All Tasks held it at the last quit, as Electron restores
+ * `automatic` off. Call it once the saved preferences are read. */
+export function restoreStoppedTasks(): void {
+  if (untracked(preferences).automatic || stopped) return;
+  stopped = true;
   bump();
 }
 
@@ -874,6 +966,7 @@ export function tasksStopped(): boolean {
 export function resumeTasks(): void {
   if (!stopped) return;
   stopped = false;
+  keepAutomatic(true);
   for (const job of jobs.values()) if (!job.finished) job.retried = false;
   void planBackground();
   schedule();

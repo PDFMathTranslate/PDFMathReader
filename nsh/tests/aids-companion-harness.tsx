@@ -27,14 +27,16 @@ function limited<T>(name: string, ms: number, stage: Promise<T>): Promise<T> {
 /** Kernel sharing for real: `backend/companion.mjs` shares the kernels on port 8891, a device
  * reaches the health route with the pairing code, shows among the connected devices, and
  * sharing goes off again. Results are lines for `aids-companion.test.tsx`; it needs a host that
- * starts processes and a live network (`nsh test tests/aids-companion.test.tsx --target macos`). */
+ * starts processes and a live network (`nsh test tests/aids-companion.test.tsx --target macos`).
+ * The directory is the same on every run, as the app's is: the first health request compiles the
+ * Apple Translation helper with `swiftc` into its `native` folder (about 20 s), later ones reuse it. */
 async function probe(): Promise<void> {
   if (!process.dataDir) {
     push('skipped:the headless host starts no processes; run with --target macos');
     done.set(true);
     return;
   }
-  useCompanionDirectory(`/tmp/pmr-companion-${Date.now()}`);
+  useCompanionDirectory('/tmp/pmr-companion');
   try {
     const on = await limited('share', 90000, setCompanionSharing(true));
     const port = /:(\d+)$/.exec(on.addresses[0] ?? '')?.[1] ?? '';

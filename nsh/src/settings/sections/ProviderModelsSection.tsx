@@ -1,6 +1,6 @@
 import { computed, resource } from 'nsh';
 import { backendState, errorMessage, providerModels } from '../../backend';
-import { uiLanguage } from '../../shell/strings';
+import { localize } from '../../i18n/localize';
 import { Muted, PopUp, Row } from '../controls';
 import { preferences, setOpenAI } from '../preferences';
 import { serviceHistory } from '../../translation/state';
@@ -24,11 +24,11 @@ const words = {
   },
 };
 
+/** `words` in the interface language. */
+const wordsNow = localize('settings/sections/ProviderModelsSection', words.zh, words.en);
+
 function w(key: keyof (typeof words)['en'], values: Record<string, string> = {}): string {
-  return words[uiLanguage()][key].replace(
-    /\{(\w+)\}/g,
-    (match, name: string) => values[name] ?? match,
-  );
+  return wordsNow()[key].replace(/\{(\w+)\}/g, (match, name: string) => values[name] ?? match);
 }
 
 /** Settings › Providers, under the OpenAI-compatible fields: Electron's `useProviderModels`.

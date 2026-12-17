@@ -4,9 +4,9 @@ import {
   computed,
   createAnimatedValue,
   effect,
+  keymap,
   List,
   type ListRef,
-  reduceMotion,
   Scroll,
   type ScrollRef,
   signal,
@@ -14,10 +14,13 @@ import {
   View,
   type ViewRef,
 } from 'nsh';
+import { reducedMotion as reduceMotion } from '../shell/motion';
 import type { PdfInfo } from 'pdf-native';
 import { type Frame, setReaderPageFrames } from '../gallery/flight';
 import { GalleryView } from '../gallery/GalleryView';
+import { setPageAreaLeft } from '../gallery/flight';
 import { ReaderKeys } from '../navigation/commands';
+import { arrowKeysHeld } from '../shell/focus-group';
 import { noteCurrentPage } from '../navigation/history';
 import {
   noteProgrammaticScroll,
@@ -46,6 +49,8 @@ import {
   type ScrollPosition,
   scrollTick,
   setEdgeScroller,
+  setPageWheelScroller,
+  releasePageWheelScroller,
   releaseLayoutChanger,
   releaseViewReader,
   setLayoutChanger,
@@ -54,15 +59,21 @@ import {
   showPage,
   sidebarVisible,
   toolbarHeight,
+  noteZoom,
 } from '../session';
-import { Sidebar } from '../shell/Sidebar';
+import { Sidebar, sidebarWidthIn } from '../shell/Sidebar';
+import { CompareView } from '../translation/CompareView';
+import { CornerAnchor } from '../shell/corner-anchor';
 import { pageFrame, pageGutter, pageTopInset } from '../aids/display';
 import { fills } from '../shell/theme';
+import { TitlebarWash } from '../shell/TitlebarWash';
 import { createToolsVisibility, FloatingTools } from './FloatingTools';
 import { pagesPerRow, readingDirection, viewMode } from './mode';
 import { CropDialog } from './CropDialog';
 import { HorizontalPages, pinchHandler as horizontalPinch } from './HorizontalPages';
 import { PageView } from './PageView';
+import { createControlWheel } from './control-wheel';
+import { noteParagraphPointer, paragraphRowWheel } from '../translation/paragraphWheel';
 import { compactY, expandY, pageCompaction } from '../translation/compaction';
 import { croppedSize, cropIsActive, type PageCrop } from './crop-geometry';
 import type { PageGeometry } from './types';
@@ -77,6 +88,10 @@ const REVEAL_DOWN = 0.35;
 const REVEAL_ACROSS = 0.25;
 /** Electron's `animatePageScroll`: 300 ms along a smoothstep, no overshoot. */
 const PAGE_JUMP_MS = 300;
+/** Chromium's Space step, as a share of the visible height. */
+const SCROLL_PAGE = 0.875;
+/** Chromium's arrow-key step, in points. */
+const SCROLL_STEP = 40;
 /** Electron's `captureLayoutMotion`, which morphs the current page into its new frame when the
  * fit or the pages per row change. */
 const LAYOUT_MS = 300;
@@ -199,6 +214,11 @@ function PageArea(props: { doc: () => PdfInfo }) {
   let scrollY = 0;
   let eventMaxY: number | null = null;
   let measuring = 0;
+  /** The content offset at which `tab.scrollPosition` was measured; `null` while it is the place
+   * something just scrolled to, which the list has not reported yet. */
+  let positionY: number | null = null;
+  /** Counts the paragraph anchor's scrolls: a position measured before one is out of date. */
+  let anchored = 0;
   const scrollX = signal(0);
   const viewport = signal({ width: 0, height: 0 });
   const tools = createToolsVisibility();
@@ -223,7 +243,9 @@ function PageArea(props: { doc: () => PdfInfo }) {
   /** Electron's paragraph anchor for Optimize Paragraph Gaps: when cuts change the height of the
    * row at the top of the view or of a row above it, the point of the page under the toolbar
    * stays where it was. It is found on the whole page through the old cuts and placed again
-   * through the new ones. */
+   * through the new ones. Pages are scanned one by one, so cuts may change again before the list
+   * reports the last anchor's scroll: the view is taken from its row and the offset into it, which
+   * the anchor sets itself, not from the content offset, which is still that of the old heights. */
   let cutRows: PageRow[] | null = null;
   effect(() => {
     const current = rows();
@@ -232,8 +254,10 @@ function PageArea(props: { doc: () => PdfInfo }) {
       cutRows = current;
       if (!previous || restoring || gliding || previous.length !== current.length) return;
       if (previous[0]?.key.split(':')[0] !== current[0]?.key.split(':')[0]) return;
-      const visibleTop = scrollY + toolbarHeight();
-      let top = toolbarHeight() + pageTopInset();
+      const at = position();
+      const moved = positionY === null ? 0 : scrollY - positionY;
+      const visibleTop = toolbarHeight();
+      let top = rowTop(previous, { index: at.index, offset: at.offset + moved }, 0);
       let row = 0;
       while (row < previous.length - 1 && top + rowStep(previous, row) <= visibleTop)
         top += rowStep(previous, row++);
@@ -250,6 +274,8 @@ function PageArea(props: { doc: () => PdfInfo }) {
       const placed = compactY(after, pageY) * after.scale + pageFrame() / 2;
       const viewOffset = toolbarHeight() - placed;
       tab.scrollPosition = { index: row, offset: -viewOffset };
+      positionY = null;
+      anchored += 1;
       list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset, animated: false });
     });
   });
@@ -408,7 +434,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
    * area, and scales the pages there (`startZoomMotion`); a fit keeps the line of the current
    * page at the top of the page area (`applyFit`); new pages per row put the current page's row at
    * the top (`go`). Fits and rows morph the current page from its old frame (`captureLayoutMotion`). */
-  const changeLayout = (kind: LayoutChange, apply: () => void) => {
+  const changeLayout = (kind: LayoutChange, apply: () => void, animate = true) => {
     const doc = untracked(props.doc);
     const page = untracked(currentPage);
     const whole = doc.pages[page];
@@ -438,6 +464,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
     const count = untracked(pagesPerRow);
     if (Math.abs(scale - before.scale) < 0.00001 && count === before.count) return;
     tab.scrollPosition = null;
+    positionY = null;
     const after = buildRows(doc, scale, count, crop);
     const width = fullWidth(after, shown);
     const width1 = size.width * scale + pageFrame();
@@ -449,7 +476,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
       top1 = visibleTop + pageGutter();
       left1 = pageGutter();
     } else {
-      const lineY = kind === 'fit' ? Math.max(top0, visibleTop) : top0;
+      const lineY = kind === 'fit' ? Math.max(top0, visibleTop + pageTopInset()) : top0;
       top1 = lineY - ((lineY - top0) / height0) * height1;
       const pointX = clamp(shown / 2, left0, left0 + width0);
       left1 = pointX - ((pointX - left0) / width0) * width1;
@@ -460,7 +487,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
     moveAcross(x);
     const row = Math.floor(page / count);
     list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset: top1, animated: false });
-    if (untracked(reduceMotion)) return;
+    if (untracked(reduceMotion) || !animate) return;
     const ratio = width0 / width1;
     // The transform scales about the view's centre, as AppKit keeps it: mapping the page's new
     // frame onto its old one (`old = shift + ratio · new`) takes a translation of
@@ -555,10 +582,12 @@ function PageArea(props: { doc: () => PdfInfo }) {
     stopGlide();
     batch(() => {
       zoom.set(next);
+      noteZoom(next);
       settle();
     });
     const offset = pointY - pageFrame() / 2 - yPt * next;
     tab.scrollPosition = { index: row, offset: -offset };
+    positionY = null;
     list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset: offset, animated: false });
     const width = untracked(contentWidth);
     const shown = untracked(viewport).width;
@@ -581,6 +610,34 @@ function PageArea(props: { doc: () => PdfInfo }) {
     if (!pinchFrame) pinchFrame = requestAnimationFrame(previewPinch);
     clearTimeout(pinchTimer);
     pinchTimer = setTimeout(commitPinch, PINCH_IDLE_MS);
+  };
+
+  /** A page area resized while a fit holds (the window, the sidebar, full screen): the fit scale
+   * follows, and the current page keeps its place as Electron's `applyFit` keeps it, without a
+   * morph: its top stays where it is while it shows below the first line of the pages (under the
+   * toolbar and the top gutter), else the line of it there stays there. */
+  const resizeArea = (apply: () => void) => {
+    const page = untracked(currentPage);
+    const count = untracked(pagesPerRow);
+    const row = Math.floor(page / count);
+    const before = untracked(rows)[row]?.pages.find((each) => each.index === page);
+    if (restoring || untracked(zoom) !== null || !before || untracked(activeTab) !== tab) {
+      batch(apply);
+      return;
+    }
+    const top0 = rowTop(untracked(rows), position(), row);
+    batch(apply);
+    const after = untracked(rows)[row]?.pages.find((each) => each.index === page);
+    if (!after || Math.abs(after.scale - before.scale) < 0.00001) return;
+    const height0 = shownHeight(before) * before.scale + pageFrame();
+    const height1 = shownHeight(after) * after.scale + pageFrame();
+    const lineY = Math.max(top0, untracked(toolbarHeight) + pageTopInset());
+    const top1 = lineY - ((lineY - top0) / height0) * height1;
+    stopGlide();
+    noteProgrammaticScroll();
+    tab.scrollPosition = { index: row, offset: -top1 };
+    positionY = null;
+    list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset: top1, animated: false });
   };
 
   /** Where page `index`'s image is in the page area now, as the gallery's flight starts from:
@@ -682,6 +739,47 @@ function PageArea(props: { doc: () => PdfInfo }) {
     });
   });
 
+  /** Scrolls the pages by `deltaY` down and `deltaX` across, at once, as Chromium does for the
+   * keys Electron's reader leaves to it. */
+  const scrollPagesBy = (deltaY: number, deltaX = 0) => {
+    stopGlide();
+    if (deltaY) {
+      const next = clamp(scrollY + deltaY, 0, maxScrollY());
+      if (next !== scrollY) {
+        scrollY = next;
+        list?.scrollToOffset({ offset: next, animated: false });
+      }
+    }
+    if (deltaX && wide())
+      moveAcross(clamp(untracked(scrollX) + deltaX, 0, contentWidth() - viewport().width));
+  };
+  setPageWheelScroller(scrollPagesBy);
+  cleanup(() => releasePageWheelScroller(scrollPagesBy));
+  /** Space and Shift+Space page by 87.5 % of the visible pages and the arrows step 40 points,
+   * Chromium's native scrolling, which Electron's reader keeps for these keys. */
+  cleanup(
+    keymap.bind(
+      {
+        space: () => scrollPagesBy(SCROLL_PAGE * visibleHeight()),
+        'shift+space': () => scrollPagesBy(-SCROLL_PAGE * visibleHeight()),
+      },
+      { when: 'notEditing' },
+    ),
+  );
+  /** The arrows, let go while a focused control (a thumbnail, the sidebar's edge) holds them. */
+  effect(() => {
+    if (arrowKeysHeld() > 0) return;
+    return keymap.bind(
+      {
+        down: () => scrollPagesBy(SCROLL_STEP),
+        up: () => scrollPagesBy(-SCROLL_STEP),
+        right: () => scrollPagesBy(0, SCROLL_STEP),
+        left: () => scrollPagesBy(0, -SCROLL_STEP),
+      },
+      { when: 'notEditing' },
+    );
+  });
+
   /** The page the reader shows: in the last row whose top is above a line a quarter down the
    * pages, counted from where the list says its viewport starts; the current page while it is in
    * that row (a search match or a jump on the row's second page keeps it), else the row's first. */
@@ -701,22 +799,30 @@ function PageArea(props: { doc: () => PdfInfo }) {
   /** Pages wider than the page area put the list's scroll bar at the right of their full width;
    * this inset brings it back to the right edge of the page area as the pages scroll sideways. */
   const barInset = () => (wide() ? Math.max(0, contentWidth() - viewport().width - scrollX()) : 0);
+  const controlWheel = createControlWheel(() => pinch);
 
   return (
     <View
       testID="page-area"
       ref={(node) => (area = node)}
       onPinch={pinch}
-      onMouseMove={(event) => notePointer(event.pagePosition.y)}
+      onMouseMove={(event) => {
+        notePointer(event.pagePosition.y);
+        controlWheel.noteModifiers(event);
+        noteParagraphPointer(event);
+      }}
       class="flex-1"
       style={{ backgroundColor: fills.pageArea }}
       onLayout={(event) => {
         areaTop = null;
-        viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height });
-        pageAreaWidth.set(event.bounds.size.width);
-        pageAreaHeight.set(event.bounds.size.height);
+        resizeArea(() => {
+          viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height });
+          pageAreaWidth.set(event.bounds.size.width);
+          pageAreaHeight.set(event.bounds.size.height);
+        });
       }}
     >
+      <TitlebarWash surface="page" />
       <If when={viewport().width > 0}>
         <Scroll
           testID="pages-across"
@@ -775,11 +881,16 @@ function PageArea(props: { doc: () => PdfInfo }) {
                   event.offset.y > 0 &&
                   event.offset.y + event.size.height >= event.contentSize.height - 1;
                 const ticket = ++measuring;
+                const y = scrollY;
+                const anchor = anchored;
                 void list?.measureScrollPosition().then((at) => {
                   if (!at || ticket !== measuring) return;
-                  tab.scrollPosition = at;
+                  if (anchor === anchored) {
+                    tab.scrollPosition = at;
+                    positionY = y;
+                  }
                   if (gliding || untracked(activeTab) !== tab) return;
-                  const shown = end ? props.doc().pages.length - 1 : pageAt(at);
+                  const shown = end ? props.doc().pages.length - 1 : pageAt(position());
                   showPage(shown);
                   noteCurrentPage(shown);
                   scrollTick.update((count) => count + 1);
@@ -787,7 +898,10 @@ function PageArea(props: { doc: () => PdfInfo }) {
               }}
             >
               {(row) => (
-                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: pageGutter() }}>
+                <View
+                  style={{ flexDirection: 'row', alignItems: 'flex-start', gap: pageGutter() }}
+                  onWheel={controlWheel.rowWheel() ?? paragraphRowWheel()}
+                >
                   {[0, 1, 2, 3].map((slot) => (
                     <If when={row().pages[slot]}>{(page) => <PageView page={page} />}</If>
                   ))}
@@ -825,23 +939,34 @@ export function ReaderView(props: { doc: () => PdfInfo }) {
   watchSearchReturn();
   watchActivity();
   const width = signal(0);
-  const sidebarWidth = () => (width() > 0 && width() < 900 ? 190 : 210);
+  const sidebarWidth = () => sidebarWidthIn(width());
+  const inGallery = () => viewMode() === 'gallery';
+  setPageAreaLeft(() => (sidebarVisible() ? sidebarWidth() : 0));
   return (
     <View class="flex-1 flex-row" onLayout={(event) => width.set(event.bounds.size.width)}>
       <If when={sidebarVisible()}>
-        <Sidebar doc={props.doc} width={sidebarWidth} />
+        <View
+          class="flex-row"
+          style={{ opacity: inGallery() ? 0 : 1, pointerEvents: inGallery() ? 'none' : 'auto' }}
+        >
+          <Sidebar doc={props.doc} width={sidebarWidth} />
+        </View>
       </If>
       <If
-        when={viewMode() === 'gallery'}
+        when={inGallery()}
         else={
           <If when={readingDirection() === 'horizontal'} else={<PageArea doc={props.doc} />}>
             <HorizontalPages doc={props.doc} />
           </If>
         }
       >
-        <GalleryView doc={props.doc} />
+        <View class="absolute" style={{ left: 0, top: 0, right: 0, bottom: 0 }}>
+          <GalleryView doc={props.doc} />
+        </View>
       </If>
       <CropDialog />
+      <CompareView />
+      <CornerAnchor />
     </View>
   );
 }
