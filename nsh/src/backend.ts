@@ -266,7 +266,7 @@ export function installUvRuntime(): Promise<EnginesReport['uv']> {
 /** Installs a Python kernel with uv (`/api/engines/:id/install`); resolves
  * with its state afterwards. Takes minutes on a first install. */
 export function installEngineRuntime(id: EngineId): Promise<EngineState> {
-  return postJson(`/api/engines/${id}/install`, {}, 20 * 60_000);
+  return postJson(`/api/engines/${id}/install`, {}, 65 * 60_000);
 }
 
 /** A field of a kernel's translation service, as `/api/engines/:id/services`
