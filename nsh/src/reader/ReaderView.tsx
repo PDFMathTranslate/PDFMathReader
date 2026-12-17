@@ -1,9 +1,12 @@
 import { computed, List, type ListRef, signal, View } from 'nsh';
 import type { PdfInfo } from 'pdf-native';
+import { GalleryView } from '../gallery/GalleryView';
+import { SearchBar } from '../search/SearchBar';
 import { pageAreaWidth, pageScale, setPageNavigator, showPage, sidebarVisible } from '../session';
 import { Sidebar } from '../shell/Sidebar';
 import { fills, PAGE_GUTTER, TOOLBAR_HEIGHT } from '../shell/theme';
 import { createToolsVisibility, FloatingTools } from './FloatingTools';
+import { viewMode } from './mode';
 import { PageView } from './PageView';
 import type { PageGeometry } from './types';
 
@@ -85,6 +88,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
         </List>
       </If>
       <FloatingTools pageCount={() => props.doc().pages.length} visibility={tools} />
+      <SearchBar doc={props.doc} />
     </View>
   );
 }
@@ -96,7 +100,9 @@ export function ReaderView(props: { doc: () => PdfInfo }) {
       <If when={sidebarVisible()}>
         <Sidebar doc={props.doc} width={() => (width() > 0 && width() < 900 ? 190 : 210)} />
       </If>
-      <PageArea doc={props.doc} />
+      <If when={viewMode() === 'gallery'} else={<PageArea doc={props.doc} />}>
+        <GalleryView doc={props.doc} />
+      </If>
     </View>
   );
 }

@@ -5,13 +5,26 @@
 #   nsh/scripts/vm.sh 'nsh test App.tsx --target macos < .shots/steps.txt'
 # The checkout is copied in with rsync before each run (the shared folder
 # serves stale contents of changed files); nsh/.shots/ is copied back after.
+# PMR_VM_DIR picks a separate VM-side copy (default work/PDFMathReader) so that
+# parallel callers do not overwrite each other. A new copy is cloned from the
+# default one to reuse its build cache. Commands that contain --target take a
+# host-side lock so only one GUI session runs in the VM at a time.
 set -uo pipefail
 export TART_HOME=${TART_HOME:-$HOME/.tart-local}
 VM=${PMR_VM:-pmr-nsh-test}
 IP=$(tart ip "$VM" --wait 120) || exit 1
 root=${0:A:h:h:h}
 ssh_cmd=(sshpass -p admin ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30)
-remote=work/PDFMathReader
+remote=${PMR_VM_DIR:-work/PDFMathReader}
+if [[ $remote != work/PDFMathReader ]]; then
+  "${ssh_cmd[@]}" "admin@$IP" \
+    "mkdir -p ~/${remote:h}; [ -e ~/$remote ] || cp -cR ~/work/PDFMathReader ~/$remote 2>/dev/null || mkdir -p ~/$remote"
+fi
+lock=$TART_HOME/gui.lock
+if [[ "$*" == *--target* ]]; then
+  until mkdir "$lock" 2>/dev/null; do sleep 3; done
+  trap 'rmdir "$lock" 2>/dev/null' EXIT INT TERM
+fi
 rsync -a -l -e "${ssh_cmd[*]}" \
   --exclude .git --exclude node_modules --exclude dist --exclude dist-pages --exclude release \
   --exclude .cache --exclude target --exclude '.nsh/' --exclude '.shots/nsh-dist' --exclude '.shots/nshdocs' \

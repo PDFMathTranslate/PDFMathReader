@@ -7,6 +7,7 @@ import { loadTargetLanguage } from './src/languages';
 import { loadLibrary } from './src/library';
 import { LibraryView } from './src/LibraryView';
 import { ReaderView } from './src/reader/ReaderView';
+import { SettingsPanel } from './src/settings/SettingsPanel';
 import {
   closeDocument,
   currentDocument,
@@ -92,6 +93,9 @@ function App() {
         {(doc) => <ReaderView doc={doc} />}
       </If>
       <Toolbar />
+      <If when={settingsOpen()}>
+        <SettingsPanel />
+      </If>
       <If when={notice()}>
         {(text) => (
           <View
