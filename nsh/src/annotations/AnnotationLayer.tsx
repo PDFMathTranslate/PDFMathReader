@@ -1,0 +1,445 @@
+import {
+  cleanup,
+  computed,
+  createAnimatedValue,
+  effect,
+  Image,
+  keymap,
+  resource,
+  signal,
+  untracked,
+  View,
+} from 'nsh';
+import type { ContextMenuEvent, GestureResponderEvent, PressEvent, ViewRef } from 'nsh';
+import { Clipboard } from 'nsh';
+import { Menu } from 'nsh/desktop';
+import { Pdf } from 'pdf-native';
+import type { PageLayerProps } from '../reader/types';
+import { CommentEditor, CommentReader } from './CommentPopovers';
+import {
+  caretAt,
+  highlightShapes,
+  hits,
+  lineRange,
+  MARKER_SIZE,
+  markerPositions,
+  prepare,
+  rangeBoxes,
+  selectedText,
+  textRight,
+  wipeTimings,
+  wordRange,
+  type Box,
+  type PreparedText,
+} from './geometry';
+import { HighlightToolbar } from './HighlightToolbar';
+import bubble from './icons/bubble.svg';
+import {
+  annotations,
+  annotationsVisible,
+  commentEditor,
+  commentReader,
+  findAnnotation,
+  freshHighlights,
+  loadAnnotations,
+  removeAnnotation,
+  selection,
+  toolbar,
+  type Annotation,
+} from './state';
+import { strings } from './strings';
+
+const SELECTION_COLOR = '#007aff';
+const CLICK_MS = 450;
+const CLICK_SLOP = 5;
+const DRAG_SLOP = 3;
+
+/** One highlight's line boxes, wiping in left to right when just made. */
+function HighlightMark(props: { annotation: () => Annotation; scale: () => number }) {
+  const fresh = freshHighlights.delete(props.annotation().id);
+  const shapes = () => highlightShapes(props.annotation().rects, props.scale());
+  const timings = wipeTimings(shapes().map((shape) => shape.width));
+  return (
+    <Each of={shapes()} key="index">
+      {(shape, index) => {
+        const offset = createAnimatedValue(fresh ? -shape().width : 0);
+        if (fresh) {
+          const timing = timings[index()] ?? { delay: 0, duration: 0 };
+          void offset.timing(0, {
+            duration: Math.max(timing.duration, 1),
+            delay: timing.delay,
+            easing: 'linear',
+          });
+        }
+        return (
+          <View
+            testID="highlight"
+            style={{
+              position: 'absolute',
+              left: shape().x,
+              top: shape().y,
+              width: shape().width,
+              height: shape().height,
+              borderRadius: 6,
+              overflow: 'hidden',
+              pointerEvents: 'none',
+            }}
+          >
+            <View
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                right: 0,
+                bottom: 0,
+                backgroundColor: props.annotation().color,
+                opacity: 0.42,
+                translate: [offset, 0],
+              }}
+            />
+          </View>
+        );
+      }}
+    </Each>
+  );
+}
+
+/** A comment's marker on the margin rail; pressing it shows the comment. */
+function CommentMarker(props: {
+  annotation: () => Annotation;
+  at: () => { x: number; y: number };
+}) {
+  const marker = signal<ViewRef | null>(null);
+  return (
+    <View
+      ref={(node) => marker.set(node)}
+      testID="comment-marker"
+      role="button"
+      accessibilityLabel={strings().comment}
+      onPress={() => {
+        toolbar.set(null);
+        commentReader.set(props.annotation().id);
+      }}
+      style={{
+        position: 'absolute',
+        left: props.at().x,
+        top: props.at().y,
+        width: MARKER_SIZE,
+        height: MARKER_SIZE,
+        borderRadius: 11,
+        backgroundColor: '#f0f0f0',
+        alignItems: 'center',
+        justifyContent: 'center',
+        boxShadow: '0 1px 3px rgba(0,0,0,0.12)',
+      }}
+    >
+      <Image src={bubble} style={{ width: 18, height: 18 }} />
+      <If when={commentReader() === props.annotation().id ? marker() : null}>
+        {(node) => <CommentReader annotation={props.annotation} anchor={node} />}
+      </If>
+    </View>
+  );
+}
+
+/** Text selection, highlights and comments over one page image. */
+export function AnnotationLayer(props: PageLayerProps) {
+  const page = props.page;
+  const docId = () => page().docId;
+  const index = () => page().index;
+  const scale = () => page().scale;
+
+  effect(() => {
+    const id = docId();
+    queueMicrotask(() => void loadAnnotations(id));
+  });
+
+  const pageText = resource(
+    () => ({ id: docId(), index: index() }),
+    (request) => Pdf.pageText(request.id, request.index),
+  );
+  const prepared = computed<PreparedText | null>(() => {
+    const text = pageText();
+    return text ? prepare(text, page().widthPt, page().heightPt) : null;
+  });
+
+  const items = computed(() =>
+    annotations().docId === docId()
+      ? annotations().items.filter((item) => item.page === index())
+      : [],
+  );
+
+  const ownSelection = () => {
+    const current = selection();
+    return current && current.docId === docId() && current.page === index() ? current : null;
+  };
+  const selectionRange = (): [number, number] | null => {
+    const current = ownSelection();
+    if (!current || current.anchor === current.focus) return null;
+    return [Math.min(current.anchor, current.focus), Math.max(current.anchor, current.focus)];
+  };
+  const selectionBoxes = computed<Box[]>(() => {
+    const range = selectionRange();
+    const text = prepared();
+    return range && text ? rangeBoxes(text, range[0], range[1]) : [];
+  });
+
+  const ownToolbar = () => {
+    const target = toolbar();
+    return target && target.docId === docId() && target.page === index() ? target : null;
+  };
+  const editing = () => {
+    const annotation = findAnnotation(commentEditor());
+    return annotation && annotation.page === index() && annotations().docId === docId()
+      ? annotation
+      : undefined;
+  };
+  const anchorBox = (): Box | null => {
+    const rects = ownToolbar()?.rects ?? editing()?.rects;
+    if (!rects?.length) return null;
+    const last = rects.reduce((lowest, rect) =>
+      rect.y + rect.height > lowest.y + lowest.height ? rect : lowest,
+    );
+    return last;
+  };
+  const anchor = signal<ViewRef | null>(null);
+
+  let lastScale = scale();
+  effect(() => {
+    const next = scale();
+    if (next !== lastScale && untracked(ownToolbar)) queueMicrotask(() => toolbar.set(null));
+    lastScale = next;
+  });
+
+  effect(() => {
+    if (!selectionRange()) return;
+    return keymap.bind('mod+c', copySelection, { when: 'notEditing' });
+  });
+
+  const copySelection = () => {
+    const range = selectionRange();
+    const text = prepared();
+    if (range && text)
+      void Clipboard.writeText(selectedText(text, range[0], range[1])).catch(() => undefined);
+  };
+
+  const highlightAt = (x: number, y: number) =>
+    [...items()].reverse().find((item) => hits(item.rects, x, y, 2));
+
+  const openForHighlight = (annotation: Annotation) => {
+    selection.set(null);
+    commentReader.set(null);
+    toolbar.set({
+      docId: docId(),
+      page: index(),
+      rects: annotation.rects,
+      text: annotation.text,
+      highlightId: annotation.id,
+    });
+  };
+
+  const openForSelection = () => {
+    const range = selectionRange();
+    const text = prepared();
+    if (!range || !text) return;
+    const rects = rangeBoxes(text, range[0], range[1]);
+    const copy = selectedText(text, range[0], range[1]);
+    if (!rects.length || !copy) return;
+    toolbar.set({ docId: docId(), page: index(), rects, text: copy });
+  };
+
+  let press = { x: 0, y: 0, time: 0, count: 0 };
+  let dragged = false;
+  let unit: 'char' | 'word' | 'line' = 'char';
+  let base: [number, number] = [0, 0];
+
+  const pointOf = (event: { locationX: number; locationY: number }) => ({
+    x: event.locationX / scale(),
+    y: event.locationY / scale(),
+  });
+
+  const extend = (caret: number) => {
+    const text = prepared();
+    const current = ownSelection();
+    if (!text || !current) return;
+    if (unit === 'char') {
+      selection.set({ ...current, focus: caret });
+      return;
+    }
+    const range = unit === 'word' ? wordRange(text, caret) : lineRange(text, caret);
+    if (caret < base[0]) selection.set({ ...current, anchor: base[1], focus: range[0] });
+    else selection.set({ ...current, anchor: base[0], focus: Math.max(range[1], base[1]) });
+  };
+
+  const onGrant = (event: GestureResponderEvent) => {
+    const text = prepared();
+    const now = Date.now();
+    const near =
+      Math.abs(event.locationX - press.x) <= CLICK_SLOP &&
+      Math.abs(event.locationY - press.y) <= CLICK_SLOP;
+    const count = near && now - press.time <= CLICK_MS ? Math.min(press.count + 1, 3) : 1;
+    press = { x: event.locationX, y: event.locationY, time: now, count };
+    dragged = false;
+    toolbar.set(null);
+    commentReader.set(null);
+    if (!text) return true;
+    const point = pointOf(event);
+    const caret = caretAt(text, point.x, point.y);
+    const current = ownSelection();
+    if (event.modifiers?.shift && current) {
+      unit = 'char';
+      selection.set({ ...current, focus: caret });
+      dragged = true;
+    } else if (count >= 2) {
+      unit = count === 2 ? 'word' : 'line';
+      base = count === 2 ? wordRange(text, caret) : lineRange(text, caret);
+      selection.set({ docId: docId(), page: index(), anchor: base[0], focus: base[1] });
+      dragged = true;
+    } else {
+      unit = 'char';
+      selection.set({ docId: docId(), page: index(), anchor: caret, focus: caret });
+    }
+    return true;
+  };
+
+  const onMove = (event: GestureResponderEvent) => {
+    const text = prepared();
+    if (!text) return;
+    if (
+      !dragged &&
+      Math.abs(event.locationX - press.x) < DRAG_SLOP &&
+      Math.abs(event.locationY - press.y) < DRAG_SLOP
+    ) {
+      return;
+    }
+    dragged = true;
+    const point = pointOf(event);
+    extend(caretAt(text, point.x, point.y));
+  };
+
+  const click = (point: { x: number; y: number }) => {
+    const hit = annotationsVisible() ? highlightAt(point.x, point.y) : undefined;
+    selection.set(null);
+    if (hit) openForHighlight(hit);
+    else toolbar.set(null);
+  };
+
+  const onPress = (event: PressEvent) => {
+    if (dragged || event.clickCount > 1 || event.modifiers.shift) return;
+    click({ x: event.position.x / scale(), y: event.position.y / scale() });
+  };
+
+  const onRelease = (event: GestureResponderEvent) => {
+    if (!dragged) {
+      click(pointOf(event));
+      return;
+    }
+    if (selectionRange()) openForSelection();
+    else selection.set(null);
+  };
+
+  const onContextMenu = (event: ContextMenuEvent) => {
+    const point = { x: event.position.x / scale(), y: event.position.y / scale() };
+    const hit = annotationsVisible() ? highlightAt(point.x, point.y) : undefined;
+    if (hit) {
+      void Menu.popup(
+        [
+          { label: strings().copy, onSelect: () => void Clipboard.writeText(hit.text) },
+          { label: strings().deleteItem, onSelect: () => removeAnnotation(hit.id) },
+        ],
+        event.pagePosition,
+      );
+    } else if (selectionRange() && hits(selectionBoxes(), point.x, point.y, 2)) {
+      void Menu.popup([{ label: strings().copy, onSelect: copySelection }], event.pagePosition);
+    }
+  };
+
+  const commented = computed(() =>
+    items().filter((item) => item.comment.trim() && item.rects.length),
+  );
+  const markers = computed(() => {
+    const list = commented();
+    const text = prepared();
+    const right = (text && textRight(text)) ?? page().widthPt - 40;
+    return markerPositions(
+      list.map((item) => Math.min(...item.rects.map((rect) => rect.y)) * scale()),
+      right * scale() + 8,
+      page().widthPt * scale(),
+      page().heightPt * scale(),
+    );
+  });
+
+  return (
+    <View
+      testID={`annotations-${index() + 1}`}
+      class="absolute inset-0"
+      style={{ pointerEvents: 'box-none' }}
+    >
+      <If when={annotationsVisible()}>
+        <View class="absolute inset-0" style={{ pointerEvents: 'none' }}>
+          <Each of={items()} key={(item) => `${item.id}:${item.color}`}>
+            {(item) => <HighlightMark annotation={item} scale={scale} />}
+          </Each>
+        </View>
+      </If>
+      <View class="absolute inset-0" style={{ opacity: 0.28, pointerEvents: 'none' }}>
+        <Each of={selectionBoxes()} key="index">
+          {(box) => (
+            <View
+              testID="selection-rect"
+              style={{
+                position: 'absolute',
+                left: box().x * scale(),
+                top: box().y * scale(),
+                width: box().width * scale(),
+                height: box().height * scale(),
+                backgroundColor: SELECTION_COLOR,
+              }}
+            />
+          )}
+        </Each>
+      </View>
+      <View
+        testID={`text-surface-${index() + 1}`}
+        class="absolute inset-0"
+        onPress={onPress}
+        onStartShouldSetResponder={() => true}
+        onResponderGrant={onGrant}
+        onResponderMove={onMove}
+        onResponderRelease={onRelease}
+        onResponderTerminationRequest={() => false}
+        onContextMenu={onContextMenu}
+      />
+      <If when={anchorBox()}>
+        {(box) => {
+          cleanup(() => anchor.set(null));
+          return (
+            <View
+              ref={(node) => anchor.set(node)}
+              style={{
+                position: 'absolute',
+                left: box().x * scale(),
+                top: box().y * scale(),
+                width: Math.max(box().width * scale(), 1),
+                height: Math.max(box().height * scale(), 1),
+                pointerEvents: 'none',
+              }}
+            />
+          );
+        }}
+      </If>
+      <If when={ownToolbar() ? anchor() : null}>
+        {(node) => <HighlightToolbar target={() => ownToolbar()!} anchor={node} />}
+      </If>
+      <If when={editing() ? anchor() : null}>
+        {(node) => <CommentEditor annotation={() => editing()!} anchor={node} />}
+      </If>
+      <If when={annotationsVisible()}>
+        <Each of={commented()} key={(item) => item.id}>
+          {(item, position) => (
+            <CommentMarker annotation={item} at={() => markers()[position()] ?? { x: 0, y: 0 }} />
+          )}
+        </Each>
+      </If>
+    </View>
+  );
+}

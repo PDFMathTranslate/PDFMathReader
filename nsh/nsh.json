@@ -1,0 +1,63 @@
+{
+  "name": "PDFMathReader NSH",
+  "id": "com.pdfmathtranslate.pdfmathreader.nsh",
+  "version": "0.1.0",
+  "build": 1,
+  "window": {
+    "title": "PDFMathReader",
+    "defaultSize": {
+      "width": 1280,
+      "height": 860
+    },
+    "minSize": {
+      "width": 640,
+      "height": 420
+    },
+    "titleBar": {
+      "style": "hidden",
+      "height": 64,
+      "controlsOffset": {
+        "x": 18,
+        "y": 24
+      }
+    },
+    "backdrop": "sidebar"
+  },
+  "dependencies": {
+    "pdf-native": {
+      "path": "ext/pdf-native"
+    }
+  },
+  "fileTypes": [
+    {
+      "name": "PDF Document",
+      "extensions": ["pdf"],
+      "mimeTypes": ["application/pdf"],
+      "contentTypes": ["com.adobe.pdf"]
+    }
+  ],
+  "capabilities": {
+    "network": {
+      "http": [
+        {
+          "host": "127.0.0.1",
+          "schemes": ["http"]
+        }
+      ]
+    },
+    "process": {
+      "execute": ["node"]
+    },
+    "fs": {
+      "read": ["${dataDir}", "${cacheDir}"],
+      "write": ["${dataDir}", "${cacheDir}"]
+    },
+    "picker": true,
+    "application": true,
+    "windows": {
+      "kinds": ["normal"],
+      "max": 1
+    },
+    "clipboard": true
+  }
+}

@@ -1,0 +1,225 @@
+import { signal, type Signal } from 'nsh';
+import { Pdf } from 'pdf-native';
+import {
+  BackendError,
+  errorMessage,
+  pageLayout,
+  registerDocument,
+  translateText,
+  type LayoutParagraph,
+} from '../backend';
+import { translatingPages } from './state';
+
+/** Pages translated at the same time. */
+const PAGE_CONCURRENCY = 2;
+/** Paragraphs of one page translated at the same time. */
+const PARAGRAPH_CONCURRENCY = 2;
+/** Pages translated ahead of the current page, in the scroll direction. */
+const PAGES_AHEAD = 6;
+/** Pages translated behind the current page. */
+const PAGES_BEHIND = 2;
+/** Paragraphs with fewer letters than this stay as they are. */
+const MIN_LETTERS = 3;
+
+/** What is known of one page in one language: its paragraph boxes and the
+ * translations that came back, by paragraph id. */
+export interface PageTranslation {
+  paragraphs: LayoutParagraph[];
+  translations: Record<number, string>;
+}
+
+/** One page's translation in one language, shared by every layer showing
+ * that page and kept for the session. */
+export interface PageJob {
+  readonly key: string;
+  readonly docId: string;
+  readonly index: number;
+  readonly heightPt: number;
+  readonly language: string;
+  readonly state: Signal<PageTranslation>;
+  users: number;
+  laidOut: boolean;
+  finished: boolean;
+  retried: boolean;
+  failed: Set<number>;
+  controller: AbortController | null;
+}
+
+const jobs = new Map<string, PageJob>();
+const documents = new Map<string, Promise<string>>();
+let current = 0;
+let currentKnown = false;
+let direction = 1;
+let running = 0;
+
+/** Tells the scheduler which page (zero-based) the reader shows now. Pages
+ * near it, in the direction of scrolling, are translated first; pages that
+ * fall out of range stop. */
+export function setCurrentPage(index: number): void {
+  if (currentKnown && index !== current) direction = index > current ? 1 : -1;
+  current = index;
+  currentKnown = true;
+  for (const job of jobs.values()) if (job.controller && !inScope(job)) job.controller.abort();
+  schedule();
+}
+
+/** The shared job for a page in a language, made on first use. */
+export function pageJob(docId: string, index: number, heightPt: number, language: string): PageJob {
+  const key = `${docId}:${index}:${language}`;
+  let job = jobs.get(key);
+  if (!job) {
+    job = {
+      key,
+      docId,
+      index,
+      heightPt,
+      language,
+      state: signal<PageTranslation>({ paragraphs: [], translations: {} }),
+      users: 0,
+      laidOut: false,
+      finished: false,
+      retried: false,
+      failed: new Set(),
+      controller: null,
+    };
+    jobs.set(key, job);
+  }
+  return job;
+}
+
+/** A layer shows `job`'s page: translate it when its turn comes. */
+export function acquire(job: PageJob): void {
+  job.users++;
+  schedule();
+}
+
+/** A layer stopped showing `job`'s page: stop translating it once no layer
+ * shows it. What came back stays. */
+export function release(job: PageJob): void {
+  job.users = Math.max(0, job.users - 1);
+  if (!job.users) job.controller?.abort();
+  schedule();
+}
+
+/** How far ahead of the current page `job`'s page is, in the scroll
+ * direction (negative: behind). */
+function ahead(job: PageJob): number {
+  return (job.index - current) * direction;
+}
+
+function inScope(job: PageJob): boolean {
+  if (!currentKnown) return true;
+  const distance = ahead(job);
+  return distance >= -PAGES_BEHIND && distance <= PAGES_AHEAD;
+}
+
+/** Lower comes first: the current page, then pages ahead, then behind. */
+function priority(job: PageJob): number {
+  const distance = ahead(job);
+  return distance >= 0 ? distance : PAGES_AHEAD - distance;
+}
+
+let scheduled = false;
+
+/** Runs `pump` once after the current reactive run, so callers inside
+ * effects write no signals. */
+function schedule(): void {
+  if (scheduled) return;
+  scheduled = true;
+  queueMicrotask(() => {
+    scheduled = false;
+    pump();
+  });
+}
+
+function pump(): void {
+  while (running < PAGE_CONCURRENCY) {
+    let next: PageJob | null = null;
+    for (const job of jobs.values())
+      if (job.users && !job.finished && !job.controller && inScope(job))
+        if (!next || priority(job) < priority(next)) next = job;
+    if (!next) return;
+    void run(next);
+  }
+}
+
+function letters(text: string): number {
+  return text.match(/\p{L}/gu)?.length ?? 0;
+}
+
+/** The backend's id for a library document, registering it once. */
+function backendDocument(docId: string): Promise<string> {
+  let id = documents.get(docId);
+  if (!id) {
+    id = Pdf.documentBytes(docId).then((data) => registerDocument(data));
+    documents.set(docId, id);
+    id.catch(() => documents.delete(docId));
+  }
+  return id;
+}
+
+async function translateParagraphs(job: PageJob, documentId: string, signal: AbortSignal) {
+  const pending = job
+    .state()
+    .paragraphs.filter(
+      (paragraph) =>
+        job.state().translations[paragraph.id] === undefined &&
+        !job.failed.has(paragraph.id) &&
+        letters(paragraph.text) >= MIN_LETTERS,
+    );
+  const worker = async () => {
+    for (let paragraph = pending.shift(); paragraph; paragraph = pending.shift()) {
+      try {
+        const translation = await translateText(documentId, paragraph.text, job.language, signal);
+        const id = paragraph.id;
+        job.state.update((state) => ({
+          ...state,
+          translations: { ...state.translations, [id]: translation },
+        }));
+      } catch (error) {
+        if (signal.aborted || (error instanceof BackendError && error.status === 404)) throw error;
+        job.failed.add(paragraph.id);
+        console.warn(`Page ${job.index + 1}, paragraph ${paragraph.id}: ${errorMessage(error)}`);
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: PARAGRAPH_CONCURRENCY }, worker));
+}
+
+async function run(job: PageJob): Promise<void> {
+  const controller = new AbortController();
+  job.controller = controller;
+  running++;
+  translatingPages.set(running);
+  try {
+    let documentId = await backendDocument(job.docId);
+    if (controller.signal.aborted) return;
+    if (!job.laidOut) {
+      let paragraphs: LayoutParagraph[];
+      try {
+        paragraphs = await pageLayout(documentId, job.index + 1, job.heightPt, controller.signal);
+      } catch (error) {
+        if (!(error instanceof BackendError && error.status === 404)) throw error;
+        documents.delete(job.docId);
+        documentId = await backendDocument(job.docId);
+        paragraphs = await pageLayout(documentId, job.index + 1, job.heightPt, controller.signal);
+      }
+      job.laidOut = true;
+      job.state.update((state) => ({ ...state, paragraphs }));
+    }
+    await translateParagraphs(job, documentId, controller.signal);
+    job.finished = true;
+  } catch (error) {
+    if (controller.signal.aborted) return;
+    if (error instanceof BackendError && error.status === 404 && !job.retried) {
+      job.retried = true;
+      documents.delete(job.docId);
+    } else job.finished = true;
+    console.warn(`Page ${job.index + 1} was not translated: ${errorMessage(error)}`);
+  } finally {
+    job.controller = null;
+    running--;
+    translatingPages.set(running);
+    pump();
+  }
+}

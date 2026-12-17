@@ -1,0 +1,26 @@
+#!/bin/zsh
+# Runs a command inside the Tart test VM, in a VM-local copy of this checkout's
+# nsh/ directory. GUI tests and screenshots run there, never on the host.
+#   nsh/scripts/vm.sh 'nsh test . --filter reader'
+#   nsh/scripts/vm.sh 'nsh test App.tsx --target macos < .shots/steps.txt'
+# The checkout is copied in with rsync before each run (the shared folder
+# serves stale contents of changed files); nsh/.shots/ is copied back after.
+set -uo pipefail
+export TART_HOME=${TART_HOME:-$HOME/.tart-local}
+VM=${PMR_VM:-pmr-nsh-test}
+IP=$(tart ip "$VM" --wait 120) || exit 1
+root=${0:A:h:h:h}
+ssh_cmd=(sshpass -p admin ssh -q -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o ServerAliveInterval=30)
+remote=work/PDFMathReader
+rsync -a -l -e "${ssh_cmd[*]}" \
+  --exclude .git --exclude node_modules --exclude dist --exclude dist-pages --exclude release \
+  --exclude .cache --exclude target --exclude '.nsh/' --exclude '.shots/nsh-dist' --exclude '.shots/nshdocs' \
+  "$root/" "admin@$IP:$remote/"
+"${ssh_cmd[@]}" "admin@$IP" \
+  "export PATH=/opt/homebrew/bin:\$HOME/.cargo/bin:\$HOME/nsh/bin:/usr/local/bin:\$PATH; \
+   ln -sfn /Users/rongxin/Developer/oss/PDFMathReader/node_modules ~/$remote/node_modules; \
+   cd ~/$remote/nsh && $*"
+code=$?
+rsync -a -e "${ssh_cmd[*]}" --exclude nsh-dist --exclude nshdocs --exclude ref \
+  "admin@$IP:$remote/nsh/.shots/" "$root/nsh/.shots/" 2>/dev/null
+exit $code

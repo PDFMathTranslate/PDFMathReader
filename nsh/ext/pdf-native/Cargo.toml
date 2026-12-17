@@ -1,0 +1,20 @@
+[package]
+name = "pdf-native"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[workspace]
+
+[dependencies]
+nsh-core = "0.10.0"
+png = "0.17"
+sha2 = "0.10"
+hex = "0.4"
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSData", "NSGeometry", "NSArray", "NSRange"] }
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes"] }
+objc2-pdf-kit = { version = "0.3", features = ["PDFDocument", "PDFPage", "PDFOutline", "PDFDestination", "PDFSelection", "objc2-core-graphics"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGAffineTransform"] }

@@ -1,0 +1,11 @@
+{
+  "version": 2,
+  "packages": [
+    {
+      "name": "pdf-native",
+      "version": "0.1.0",
+      "path": "ext/pdf-native",
+      "module": "pdf-native"
+    }
+  ]
+}
