@@ -125,6 +125,25 @@ pub fn write_atomically(path: &Path, data: &[u8]) -> Result<(), String> {
     fs::rename(&partial, path).map_err(|error| error.to_string())
 }
 
+/// Removes a document from the library: its PDF, title, annotations and
+/// rendered pages. A document that is not there is no error.
+pub fn discard(id: &str) -> Result<(), String> {
+    let dirs = dirs()?;
+    let id = valid_id(id)?;
+    for path in [document_path(id)?, title_path(id)?, annotations_path(id)?] {
+        match fs::remove_file(&path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("{}: {error}", path.display()));
+            }
+            _ => {}
+        }
+    }
+    match fs::remove_dir_all(dirs.pages.join(id)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

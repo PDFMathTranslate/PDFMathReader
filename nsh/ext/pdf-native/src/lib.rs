@@ -5,8 +5,10 @@
 //! character, for selecting and highlighting on the page image; highlights
 //! are kept as JSON beside the library.
 
+mod edit;
 mod glyphs;
 mod paragraphs;
+mod search;
 mod store;
 
 #[cfg(target_os = "macos")]
@@ -16,6 +18,7 @@ use nsh_core::prelude::*;
 
 pub use glyphs::{PageText, TextLine};
 pub use paragraphs::{Geometry, Line, paragraphs};
+pub use search::{SearchMatch, SearchRect};
 
 use std::{
     collections::HashMap,
@@ -48,6 +51,19 @@ fn cached_page_text(id: &str, index: u32) -> Result<PageText, String> {
     Ok(PageText::clone(&text))
 }
 
+/// Removes `id` from the library and from every cache of this process.
+fn discard(id: &str) -> Result<(), String> {
+    platform::forget(id);
+    if let Some(cache) = PAGE_TEXTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .as_mut()
+    {
+        cache.retain(|(doc, _), _| doc != id);
+    }
+    store::discard(id)
+}
+
 #[native_module("pdf-native")]
 fn native(registry: &mut Registry) {
     registry.module::<Pdf>();
@@ -69,6 +85,15 @@ pub struct PdfInfo {
 pub struct PageSize {
     pub width: f64,
     pub height: f64,
+}
+
+/// One page of an edited document: page `page` (zero-based) of the library
+/// document `doc`, turned clockwise by `turns` quarter turns.
+#[derive(Debug, Clone, PartialEq, JsObject)]
+pub struct PageRef {
+    pub doc: String,
+    pub page: u32,
+    pub turns: u32,
 }
 
 /// One entry of the document's outline.
@@ -191,6 +216,28 @@ impl Pdf {
             .map_err(|error| error.to_string())?
     }
 
+    /// The matches of `query` on page `index`, in text order, each boxed
+    /// per line in the frame of `pageText`. `mode` is `"fuzzy"` (case,
+    /// width and spaces ignored; several words meet in one paragraph),
+    /// `"exact"` (ignoring case) or `"regex"` (Rust syntax, ignoring case).
+    /// A bad pattern fails with a message starting `Invalid regular
+    /// expression`.
+    pub async fn search_page(
+        id: String,
+        index: u32,
+        query: String,
+        mode: String,
+    ) -> Result<Vec<SearchMatch>, String> {
+        blocking(move || {
+            let Some(query) = search::Query::new(&query, search::Mode::parse(&mode)?)? else {
+                return Ok(Vec::new());
+            };
+            Ok(search::find(&cached_page_text(&id, index)?, index, &query))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     /// The document's annotations, the JSON array `saveAnnotations` wrote
     /// (`[]` before any).
     pub async fn annotations(id: String) -> Result<String, String> {
@@ -202,6 +249,24 @@ impl Pdf {
     /// Replaces the document's annotations with `json`, a JSON array.
     pub async fn save_annotations(id: String, json: String) -> Result<(), String> {
         blocking(move || store::save_annotations(&id, &json))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Makes a document of `pages`, taken from `id` and any other library
+    /// documents, and resolves with it: a new library document under the
+    /// title of `id`. `id` itself stays as it was; annotations are the
+    /// app's to carry over (`saveAnnotations` on the new id).
+    pub async fn edit_pages(id: String, pages: Vec<PageRef>) -> Result<PdfInfo, String> {
+        blocking(move || edit::edit(&id, &pages))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Removes a library document with its annotations and rendered pages,
+    /// as an edit's undo history lets go of it.
+    pub async fn discard_document(id: String) -> Result<(), String> {
+        blocking(move || discard(&id))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -235,4 +300,6 @@ mod platform {
     pub fn page_text(_id: &str, _index: u32) -> Result<PageText, String> {
         Err(UNSUPPORTED.into())
     }
+
+    pub fn forget(_id: &str) {}
 }

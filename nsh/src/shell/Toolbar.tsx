@@ -1,11 +1,24 @@
 import { Text, View } from 'nsh';
 import { annotationsVisible, hasAnnotations } from '../annotations/state';
-import { currentDocument, currentPage, searchOpen, settingsOpen, sidebarVisible } from '../session';
+import { toggleViewMode, viewMode } from '../reader/mode';
+import {
+  currentDocument,
+  currentPage,
+  searchOpen,
+  settingsOpen,
+  sidebarVisible,
+  TAB_BAR_HEIGHT,
+  tabBarVisible,
+  toolbarHeight,
+} from '../session';
+import galleryIcon from '../tabs/icons/grid.svg';
+import { tabText } from '../tabs/strings';
+import { TabBar } from '../tabs/TabBar';
 import { showTranslations, translatingPages } from '../translation/state';
 import { IconButton } from '../ui';
 import { t } from './strings';
 import { symbols } from './symbols';
-import { colors, fills, SEPARATOR, TOOLBAR_HEIGHT } from './theme';
+import { colors, fills, SEPARATOR } from './theme';
 
 export function documentTitle(title: string): string {
   return title.toLowerCase().endsWith('.pdf') ? title : `${title}.pdf`;
@@ -43,7 +56,8 @@ function TranslationButton() {
   );
 }
 
-/** The 64-point bar over the window's top edge: it moves the window and holds the reader's controls. */
+/** The bar over the window's top edge: it moves the window and holds the reader's controls in its
+ * top 64 points, and the tab bar under them while two or more tabs are open. */
 export function Toolbar() {
   return (
     <View
@@ -52,9 +66,10 @@ export function Toolbar() {
       desktop={{ windowDrag: true }}
       class="absolute left-0 right-0 top-0 flex-row items-center"
       style={{
-        height: TOOLBAR_HEIGHT,
+        height: toolbarHeight(),
         paddingLeft: 88,
         paddingRight: 14,
+        paddingBottom: tabBarVisible() ? TAB_BAR_HEIGHT : 0,
         gap: 18,
         borderBottomWidth: 1,
         borderBottomColor: SEPARATOR,
@@ -95,6 +110,15 @@ export function Toolbar() {
       </View>
       <If when={currentDocument()}>
         <View class="flex-row items-center" style={{ gap: 6 }}>
+          <IconButton
+            testID="gallery-toggle"
+            icon={galleryIcon}
+            iconSize={20}
+            label={tabText('pageGallery')}
+            pressed={viewMode() === 'gallery'}
+            color={viewMode() === 'gallery' ? colors.accent : colors.secondary}
+            onPress={toggleViewMode}
+          />
           <If when={hasAnnotations()}>
             <IconButton
               testID="annotations-toggle"
@@ -120,6 +144,9 @@ export function Toolbar() {
             onPress={() => settingsOpen.update((open) => !open)}
           />
         </View>
+      </If>
+      <If when={tabBarVisible()}>
+        <TabBar />
       </If>
     </View>
   );

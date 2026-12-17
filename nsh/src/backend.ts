@@ -163,6 +163,17 @@ export async function pageLayout(
   return body?.paragraphs ?? [];
 }
 
+/** What `/api/translate` takes besides the text and the target language:
+ * the source language, the service (`{ id, values }`; the backend picks one
+ * without it), whether translations made by other services may be reused,
+ * and the service's parallelism (1 to 12). */
+export interface TranslateOptions {
+  sourceLanguage?: string;
+  translationService?: { id: string; values?: Record<string, string> };
+  reuseTranslations?: boolean;
+  concurrency?: number;
+}
+
 /** Translates one paragraph (`/api/translate`): from the backend's cache
  * when it has it, otherwise from the translation service. */
 export async function translateText(
@@ -170,10 +181,11 @@ export async function translateText(
   text: string,
   language: string,
   signal?: AbortSignal,
+  options: TranslateOptions = {},
 ): Promise<string> {
   for (const cacheOnly of [true, false]) {
     const response = await request('/api/translate', {
-      body: JSON.stringify({ documentId, text, language, cacheOnly }),
+      body: JSON.stringify({ ...options, documentId, text, language, cacheOnly }),
       signal,
     });
     if (!response) continue;

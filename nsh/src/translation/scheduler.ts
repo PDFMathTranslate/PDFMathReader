@@ -1,4 +1,4 @@
-import { signal, type Signal } from 'nsh';
+import { signal, type Signal, untracked } from 'nsh';
 import { Pdf } from 'pdf-native';
 import {
   BackendError,
@@ -8,18 +8,33 @@ import {
   translateText,
   type LayoutParagraph,
 } from '../backend';
+import {
+  preferences,
+  translationProfile,
+  translationScope,
+  type TranslationProfile,
+} from '../settings/preferences';
 import { translatingPages } from './state';
 
-/** Pages translated at the same time. */
-const PAGE_CONCURRENCY = 2;
-/** Paragraphs of one page translated at the same time. */
-const PARAGRAPH_CONCURRENCY = 2;
-/** Pages translated ahead of the current page, in the scroll direction. */
-const PAGES_AHEAD = 6;
-/** Pages translated behind the current page. */
-const PAGES_BEHIND = 2;
 /** Paragraphs with fewer letters than this stay as they are. */
 const MIN_LETTERS = 3;
+
+/** Pages translated at the same time: the "Parallel pages" setting. */
+function pageConcurrency(): number {
+  return untracked(preferences).pageConcurrency;
+}
+
+/** Paragraphs of one page translated at the same time: the "Parallel
+ * translations" setting. */
+function paragraphConcurrency(): number {
+  return untracked(preferences).concurrency;
+}
+
+/** Pages translated ahead of the current page, in the scroll direction, and
+ * behind it: the translation mode's. */
+function scope(): { ahead: number; behind: number } {
+  return untracked(translationScope);
+}
 
 /** What is known of one page in one language: its paragraph boxes and the
  * translations that came back, by paragraph id. */
@@ -28,14 +43,17 @@ export interface PageTranslation {
   translations: Record<number, string>;
 }
 
-/** One page's translation in one language, shared by every layer showing
- * that page and kept for the session. */
+/** One page's translation in one language with one translation profile
+ * (source language and service), shared by every layer showing that page and
+ * kept for the session. */
 export interface PageJob {
   readonly key: string;
   readonly docId: string;
   readonly index: number;
   readonly heightPt: number;
   readonly language: string;
+  /** The settings the job's requests carry, as they were when it was made. */
+  readonly profile: TranslationProfile;
   readonly state: Signal<PageTranslation>;
   users: number;
   laidOut: boolean;
@@ -63,9 +81,12 @@ export function setCurrentPage(index: number): void {
   schedule();
 }
 
-/** The shared job for a page in a language, made on first use. */
+/** The shared job for a page in a language, made on first use. It reads the
+ * translation settings: called inside a computed, changing the source
+ * language or the service hands out a new job, keyed by them. */
 export function pageJob(docId: string, index: number, heightPt: number, language: string): PageJob {
-  const key = `${docId}:${index}:${language}`;
+  const profile = translationProfile();
+  const key = `${docId}:${index}:${language}:${profile.key}`;
   let job = jobs.get(key);
   if (!job) {
     job = {
@@ -74,6 +95,7 @@ export function pageJob(docId: string, index: number, heightPt: number, language
       index,
       heightPt,
       language,
+      profile: { ...profile, language },
       state: signal<PageTranslation>({ paragraphs: [], translations: {} }),
       users: 0,
       laidOut: false,
@@ -85,6 +107,13 @@ export function pageJob(docId: string, index: number, heightPt: number, language
     jobs.set(key, job);
   }
   return job;
+}
+
+/** The translation settings changed: stop pages now out of scope and start
+ * those the new scope or parallelism lets in. */
+export function reschedule(): void {
+  for (const job of jobs.values()) if (job.controller && !inScope(job)) job.controller.abort();
+  schedule();
 }
 
 /** A layer shows `job`'s page: translate it when its turn comes. */
@@ -110,13 +139,14 @@ function ahead(job: PageJob): number {
 function inScope(job: PageJob): boolean {
   if (!currentKnown) return true;
   const distance = ahead(job);
-  return distance >= -PAGES_BEHIND && distance <= PAGES_AHEAD;
+  const { ahead: pagesAhead, behind } = scope();
+  return distance >= -behind && distance <= pagesAhead;
 }
 
 /** Lower comes first: the current page, then pages ahead, then behind. */
 function priority(job: PageJob): number {
   const distance = ahead(job);
-  return distance >= 0 ? distance : PAGES_AHEAD - distance;
+  return distance >= 0 ? distance : scope().ahead - distance;
 }
 
 let scheduled = false;
@@ -133,7 +163,7 @@ function schedule(): void {
 }
 
 function pump(): void {
-  while (running < PAGE_CONCURRENCY) {
+  while (running < pageConcurrency()) {
     let next: PageJob | null = null;
     for (const job of jobs.values())
       if (job.users && !job.finished && !job.controller && inScope(job))
@@ -158,6 +188,14 @@ function backendDocument(docId: string): Promise<string> {
   return id;
 }
 
+/** What a job's requests carry now: the current settings while they still
+ * have the job's key (a new API key or parallelism applies at once), else
+ * the job's own. */
+function requestProfile(job: PageJob): TranslationProfile {
+  const current = untracked(translationProfile);
+  return current.key === job.profile.key ? { ...current, language: job.language } : job.profile;
+}
+
 async function translateParagraphs(job: PageJob, documentId: string, signal: AbortSignal) {
   const pending = job
     .state()
@@ -170,7 +208,13 @@ async function translateParagraphs(job: PageJob, documentId: string, signal: Abo
   const worker = async () => {
     for (let paragraph = pending.shift(); paragraph; paragraph = pending.shift()) {
       try {
-        const translation = await translateText(documentId, paragraph.text, job.language, signal);
+        const profile = requestProfile(job);
+        const translation = await translateText(documentId, paragraph.text, job.language, signal, {
+          sourceLanguage: profile.sourceLanguage,
+          translationService: profile.translationService,
+          reuseTranslations: profile.reuseTranslations,
+          concurrency: profile.concurrency,
+        });
         const id = paragraph.id;
         job.state.update((state) => ({
           ...state,
@@ -183,7 +227,7 @@ async function translateParagraphs(job: PageJob, documentId: string, signal: Abo
       }
     }
   };
-  await Promise.all(Array.from({ length: PARAGRAPH_CONCURRENCY }, worker));
+  await Promise.all(Array.from({ length: paragraphConcurrency() }, worker));
 }
 
 async function run(job: PageJob): Promise<void> {

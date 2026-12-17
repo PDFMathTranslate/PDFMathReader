@@ -1,18 +1,81 @@
-import { computed, Picker, signal } from 'nsh';
+import { batch, computed, Picker, signal, type Signal, untracked } from 'nsh';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
 import { remember } from './library';
+import type { ViewMode } from './reader/mode';
+import { TOOLBAR_HEIGHT } from './shell/theme';
 import { setCurrentPage } from './translation/scheduler';
 
 export const MIN_SCALE = 0.1;
 export const MAX_SCALE = 4;
 export const ZOOM_STEP = 0.1;
 const MAX_PDF_BYTES = 512 * 1024 * 1024;
+/** The height the tab bar adds under the toolbar's controls while two or more tabs are open. */
+export const TAB_BAR_HEIGHT = 36;
+const CLOSED_TABS_KEPT = 20;
 
-export const currentDocument = signal<PdfInfo | null>(null);
+/** One document tab: the document it shows (none on its start page) and how it is being read. */
+export interface Tab {
+  id: number;
+  document: Signal<PdfInfo | null>;
+  page: Signal<number>;
+  zoom: Signal<number | null>;
+  searchOpen: Signal<boolean>;
+  viewMode: Signal<ViewMode>;
+  /** The page list's scroll offset when the tab was last shown, restored when it is shown again. */
+  scrollOffset: number;
+}
+
+interface ClosedTab {
+  document: PdfInfo;
+  page: number;
+  zoom: number | null;
+  index: number;
+}
+
+let nextTabId = 1;
+
+function createTab(document: PdfInfo | null = null): Tab {
+  return {
+    id: nextTabId++,
+    document: signal(document),
+    page: signal(0),
+    zoom: signal<number | null>(null),
+    searchOpen: signal(false),
+    viewMode: signal<ViewMode>('pages'),
+    scrollOffset: 0,
+  };
+}
+
+const firstTab = createTab();
+/** The open tabs, in the order the tab bar shows them. */
+export const tabs = signal<Tab[]>([firstTab]);
+const activeTabId = signal(firstTab.id);
+/** The tab the window shows; every per-document export of this module describes it. */
+export const activeTab = computed(() => {
+  const id = activeTabId();
+  return tabs().find((tab) => tab.id === id) ?? tabs()[0];
+});
+/** Whether the tab bar shows: as in the Electron app, only while two or more tabs are open. */
+export const tabBarVisible = computed(() => tabs().length > 1);
+/** The toolbar's height: 64 points, and 36 more for the tab bar while it shows. */
+export const toolbarHeight = computed(
+  () => TOOLBAR_HEIGHT + (tabBarVisible() ? TAB_BAR_HEIGHT : 0),
+);
+const closedTabs: ClosedTab[] = [];
+
+/** A signal of the active tab: reads follow tab switches, writes go to the tab active at the time. */
+export function activeTabSignal<T>(pick: (tab: Tab) => Signal<T>): Signal<T> {
+  const read = (() => pick(activeTab())()) as Signal<T>;
+  read.set = (value: T) => pick(untracked(activeTab)).set(value);
+  read.update = (fn: (value: T) => T) => pick(untracked(activeTab)).update(fn);
+  return read;
+}
+
+export const currentDocument = activeTabSignal((tab) => tab.document);
 export const notice = signal<string | null>(null);
 /** View points per PDF point chosen by the user; `null` fits the page width. */
-export const zoom = signal<number | null>(null);
+export const zoom = activeTabSignal((tab) => tab.zoom);
 /** The page area's width, kept by the reader. */
 export const pageAreaWidth = signal(0);
 const PAGE_GUTTER = 24;
@@ -25,9 +88,9 @@ export const fitScale = computed(() => {
   const widest = Math.max(...doc.pages.map((page) => page.width), 1);
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / widest));
 });
-export const currentPage = signal(0);
+export const currentPage = activeTabSignal((tab) => tab.page);
 export const sidebarVisible = signal(true);
-export const searchOpen = signal(false);
+export const searchOpen = activeTabSignal((tab) => tab.searchOpen);
 export const settingsOpen = signal(false);
 
 let pageNavigator: ((index: number) => void) | null = null;
@@ -59,27 +122,146 @@ export function setPageNavigator(navigate: ((index: number) => void) | null): vo
 
 /** Records the page the reader shows and tells the translation scheduler. */
 export function showPage(index: number): void {
-  if (index === currentPage()) return;
+  if (index === untracked(currentPage)) return;
   currentPage.set(index);
   setCurrentPage(index);
 }
 
 export function goToPage(index: number): void {
-  const doc = currentDocument();
+  const doc = untracked(currentDocument);
   if (!doc) return;
   const target = Math.min(doc.pages.length - 1, Math.max(0, index));
   showPage(target);
   pageNavigator?.(target);
 }
 
+/** Replaces the active tab's document (after its pages were edited), keeping the current page in range. */
+export function replaceDocument(info: PdfInfo): void {
+  batch(() => {
+    currentDocument.set(info);
+    const last = Math.max(0, info.pages.length - 1);
+    if (untracked(currentPage) > last) showPage(last);
+  });
+}
+
+/** Shows `tab` in the window. */
+export function selectTab(tab: Tab): void {
+  if (untracked(activeTab) === tab) return;
+  activeTabId.set(tab.id);
+  setCurrentPage(untracked(tab.page));
+}
+
+/** Shows the tab at `index`, counted from 0; past the end, the last tab. */
+export function selectTabAt(index: number): void {
+  const all = untracked(tabs);
+  const tab = all[Math.min(index, all.length - 1)];
+  if (tab) selectTab(tab);
+}
+
+/** Shows the next tab (`step` 1) or the previous one (`step` -1), wrapping around. */
+export function selectAdjacentTab(step: 1 | -1): void {
+  const all = untracked(tabs);
+  const index = all.indexOf(untracked(activeTab));
+  selectTab(all[(index + step + all.length) % all.length]);
+}
+
+/** Opens a tab after the active one, on `document` or on the start page, and shows it. */
+export function newTab(document: PdfInfo | null = null): Tab {
+  const tab = createTab(document);
+  const all = untracked(tabs);
+  const index = all.indexOf(untracked(activeTab));
+  batch(() => {
+    tabs.set([...all.slice(0, index + 1), tab, ...all.slice(index + 1)]);
+    selectTab(tab);
+  });
+  return tab;
+}
+
+/** Closes `tab`, remembering its document for Reopen Closed Tab. The neighbour on its right, else
+ * on its left, takes its place; the last tab goes back to the start page instead. */
+export function closeTab(tab: Tab): void {
+  const all = untracked(tabs);
+  const index = all.indexOf(tab);
+  if (index < 0) return;
+  const document = untracked(tab.document);
+  if (document) {
+    closedTabs.push({ document, page: untracked(tab.page), zoom: untracked(tab.zoom), index });
+    if (closedTabs.length > CLOSED_TABS_KEPT) closedTabs.shift();
+  }
+  if (all.length === 1) {
+    closeDocument();
+    return;
+  }
+  batch(() => {
+    if (untracked(activeTab) === tab) selectTab(all[index + 1] ?? all[index - 1]);
+    tabs.set(all.filter((other) => other !== tab));
+  });
+}
+
+/** Closes every tab but `tab`, and shows it. */
+export function closeOtherTabs(tab: Tab): void {
+  selectTab(tab);
+  for (const other of untracked(tabs)) if (other !== tab) closeTab(other);
+}
+
+/** Close Document (⌘W): the active tab while others are open; else its document, for the start page. */
+export function closeActive(): void {
+  if (untracked(tabs).length > 1) closeTab(untracked(activeTab));
+  else closeDocument();
+}
+
+/** Opens the document of the most recently closed tab again, at the page it was on. */
+export function reopenClosedTab(): void {
+  const entry = closedTabs.pop();
+  if (!entry) return;
+  const all = untracked(tabs);
+  const existing = all.find((tab) => untracked(tab.document)?.id === entry.document.id);
+  if (existing) {
+    selectTab(existing);
+    return;
+  }
+  const tab = createTab(entry.document);
+  tab.page.set(entry.page);
+  tab.zoom.set(entry.zoom);
+  const lone = all.length === 1 && !untracked(all[0].document);
+  const at = Math.min(entry.index, all.length);
+  batch(() => {
+    tabs.set(lone ? [tab] : [...all.slice(0, at), tab, ...all.slice(at)]);
+    selectTab(tab);
+  });
+}
+
+/** Puts an opened document in a tab as the Electron app does: the tab that already shows it is
+ * selected; else the active start page, or another start page, takes it; else a new tab opens. */
+function deliver(info: PdfInfo): void {
+  const all = untracked(tabs);
+  const existing = all.find((tab) => untracked(tab.document)?.id === info.id);
+  if (existing) {
+    selectTab(existing);
+    return;
+  }
+  const active = untracked(activeTab);
+  const blank = [active, ...all].find((tab) => !untracked(tab.document));
+  batch(() => {
+    if (blank) {
+      blank.page.set(0);
+      blank.zoom.set(null);
+      blank.viewMode.set('pages');
+      blank.scrollOffset = 0;
+      blank.document.set(info);
+      selectTab(blank);
+    } else {
+      newTab(info);
+    }
+  });
+  setCurrentPage(0);
+}
+
 async function show(load: () => Promise<PdfInfo>): Promise<void> {
   try {
     const info = await load();
     await remember(info);
-    zoom.set(null);
-    currentPage.set(0);
-    setCurrentPage(0);
-    currentDocument.set(info);
+    deliver(info);
     notice.set(null);
   } catch (error) {
     notice.set(errorMessage(error));
@@ -118,6 +300,20 @@ export async function openPaths(uris: readonly string[]): Promise<void> {
   await show(() => Pdf.importPath(path));
 }
 
+/** Closes the active tab's document and shows its start page. */
 export function closeDocument(): void {
-  currentDocument.set(null);
+  const tab = untracked(activeTab);
+  batch(() => {
+    tab.document.set(null);
+    tab.page.set(0);
+    tab.zoom.set(null);
+    tab.searchOpen.set(false);
+    tab.viewMode.set('pages');
+    tab.scrollOffset = 0;
+  });
+}
+
+/** The Library command: a new start-page tab while a document is open, as Electron's Recents does. */
+export function showLibrary(): void {
+  if (untracked(currentDocument)) newTab();
 }

@@ -66,6 +66,14 @@ fn page_at(document: &PDFDocument, index: u32) -> Result<Retained<PDFPage>, Stri
     unsafe { document.pageAtIndex(index as usize) }.ok_or_else(|| format!("No page {}.", index + 1))
 }
 
+/// Closes the document `id` if it is open, as before discarding it.
+pub fn forget(id: &str) {
+    DOCUMENTS
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .retain(|open| open.id != id);
+}
+
 fn quarter_turns(page: &PDFPage) -> i64 {
     (unsafe { page.rotation() } as i64).rem_euclid(360) / 90
 }

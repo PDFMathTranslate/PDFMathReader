@@ -1,0 +1,289 @@
+import { batch, signal, untracked } from 'nsh';
+import { Pdf, type PageSize, type PdfInfo } from 'pdf-native';
+import { type Annotation, type AnnotationRect, annotationsSaved } from '../annotations/state';
+import { forget, library, remember } from '../library';
+import { activeTab, replaceDocument, type Tab, tabs } from '../session';
+import type { GalleryString } from './strings';
+
+/** Saving page edits.
+ *
+ * The Electron app rewrites the PDF in place and keeps its annotation key. Here a document is
+ * its library copy under the hash of its bytes (the file the user opened is never written), so
+ * an edit saves a new library document (`Pdf.editPages`) and the tab switches to it
+ * (`replaceDocument`): the library lists the new id in place of the old one, and the render and
+ * page text caches, keyed by id, cannot show the old pages. Annotations follow their pages to
+ * `<dataDir>/annotations/<newId>.json`, as Electron's `arrangePageAnnotations` moves them: a page
+ * used again, or pasted from elsewhere, gets copies with new ids; a deleted page's are dropped;
+ * a turned page's rects turn with it.
+ *
+ * Undo and redo switch between the ids, which stay in the library while the history holds
+ * them; an id the history lets go of is discarded unless a tab, the library list or the page
+ * clipboard still names it. As in Electron, an edit cannot be undone (or redone) once the
+ * annotations of the document it would leave changed since, as they would be lost. */
+
+/** One page of an edited document: page `page` of library document `doc`, turned clockwise by
+ * `turns` quarter turns. `size` is its size before turning, rotation applied. */
+export interface SourcePage {
+  doc: string;
+  page: number;
+  turns: number;
+  size: PageSize;
+}
+
+/** Pages copied in the gallery, with their annotations as they were. Pasting inserts copies of
+ * them from `doc`, which the history or a tab keeps in the library, into any document. */
+export interface PageClipboard {
+  doc: string;
+  pages: number[];
+  sizes: PageSize[];
+  annotations: Annotation[];
+}
+
+export const pageClipboard = signal<PageClipboard | null>(null);
+/** Whether an edit, an undo or a redo is being saved. */
+export const editing = signal(false);
+/** Bumped whenever the history changes, for menus that show what undo and redo would do. */
+export const historyVersion = signal(0);
+
+interface HistoryEntry {
+  before: PdfInfo;
+  after: PdfInfo;
+  /** The annotations as saved with each side; undo needs `after`'s unchanged, redo `before`'s. */
+  beforeAnnotations: string;
+  afterAnnotations: string;
+  selectionBefore: number[];
+  selectionAfter: number[];
+}
+
+const HISTORY_DEPTH = 30;
+const undoStack: HistoryEntry[] = [];
+const redoStack: HistoryEntry[] = [];
+
+export type EditOutcome =
+  { selection: number[]; message: GalleryString } | { message: GalleryString };
+
+function newAnnotationId(): string {
+  return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function parseAnnotations(json: string): Annotation[] {
+  try {
+    const items = JSON.parse(json) as unknown;
+    return Array.isArray(items) ? (items as Annotation[]) : [];
+  } catch {
+    return [];
+  }
+}
+
+/** Rects in page points from the top left of a `size` page, turned clockwise `turns` times
+ * with it. */
+export function turnRects(
+  rects: AnnotationRect[],
+  size: PageSize,
+  turns: number,
+): AnnotationRect[] {
+  let height = size.height;
+  let width = size.width;
+  let turned = rects;
+  for (let turn = 0; turn < ((turns % 4) + 4) % 4; turn++) {
+    const frameHeight = height;
+    turned = turned.map((rect) => ({
+      x: frameHeight - rect.y - rect.height,
+      y: rect.x,
+      width: rect.height,
+      height: rect.width,
+    }));
+    [width, height] = [height, width];
+  }
+  return turned;
+}
+
+/** The annotations of the document `pages` makes of `base` and other documents. `byDoc` holds
+ * each source document's annotations; the first use of a page of `base` keeps their ids. */
+export function carryAnnotations(
+  pages: readonly SourcePage[],
+  base: string,
+  byDoc: ReadonlyMap<string, readonly Annotation[]>,
+  newId: () => string = newAnnotationId,
+): Annotation[] {
+  const used = new Set<number>();
+  const carried: Annotation[] = [];
+  pages.forEach((source, position) => {
+    const first = source.doc === base && !used.has(source.page);
+    if (source.doc === base) used.add(source.page);
+    for (const annotation of byDoc.get(source.doc) ?? []) {
+      if (annotation.page !== source.page) continue;
+      carried.push({
+        ...annotation,
+        id: first ? annotation.id : newId(),
+        page: position,
+        rects: turnRects(annotation.rects, source.size, source.turns),
+      });
+    }
+  });
+  return carried;
+}
+
+/** Copies `pages` of `doc` to the page clipboard. */
+export async function copyPages(doc: PdfInfo, pages: number[]): Promise<void> {
+  await annotationsSaved();
+  const annotations = parseAnnotations(await Pdf.annotations(doc.id)).filter((annotation) =>
+    pages.includes(annotation.page),
+  );
+  pageClipboard.set({
+    doc: doc.id,
+    pages: [...pages],
+    sizes: pages.map((page) => ({ ...doc.pages[page] })),
+    annotations,
+  });
+}
+
+function referenced(id: string): boolean {
+  return (
+    untracked(tabs).some((tab) => untracked(tab.document)?.id === id) ||
+    untracked(library).some((entry) => entry.id === id) ||
+    untracked(pageClipboard)?.doc === id ||
+    [...undoStack, ...redoStack].some((entry) => entry.before.id === id || entry.after.id === id)
+  );
+}
+
+function discardUnreferenced(ids: Iterable<string>): void {
+  for (const id of new Set(ids))
+    if (!referenced(id)) void Pdf.discardDocument(id).catch(() => undefined);
+}
+
+function changed(): void {
+  historyVersion.update((version) => version + 1);
+}
+
+/** Shows `info` in `tab` in place of `current`, and in the library list. */
+async function install(tab: Tab, current: PdfInfo, info: PdfInfo): Promise<void> {
+  await forget(current.id);
+  await remember(info);
+  if (untracked(tab.document)?.id !== current.id) return;
+  if (untracked(activeTab) === tab) replaceDocument(info);
+  else
+    batch(() => {
+      tab.document.set(info);
+      if (untracked(tab.page) >= info.pages.length) tab.page.set(info.pages.length - 1);
+    });
+}
+
+async function exclusive<T>(run: () => Promise<T>): Promise<T | null> {
+  if (untracked(editing)) return null;
+  editing.set(true);
+  try {
+    return await run();
+  } finally {
+    editing.set(false);
+  }
+}
+
+/** Saves the document `pages` makes of `base` (and pages of other documents) as the tab's
+ * document. `selection` is what the gallery selects afterwards, `previous` what it selected
+ * before, for undo. Resolves to null when another edit is running. */
+export function editDocument(
+  tab: Tab,
+  base: PdfInfo,
+  pages: SourcePage[],
+  previous: number[],
+  selection: number[],
+): Promise<EditOutcome | null> {
+  return exclusive(async () => {
+    await annotationsSaved();
+    const beforeAnnotations = await Pdf.annotations(base.id);
+    const byDoc = new Map<string, readonly Annotation[]>();
+    const clipboard = untracked(pageClipboard);
+    if (clipboard) byDoc.set(clipboard.doc, clipboard.annotations);
+    byDoc.set(base.id, parseAnnotations(beforeAnnotations));
+    const info = await Pdf.editPages(
+      base.id,
+      pages.map(({ doc, page, turns }) => ({ doc, page, turns })),
+    );
+    const afterAnnotations = JSON.stringify(carryAnnotations(pages, base.id, byDoc));
+    await Pdf.saveAnnotations(info.id, afterAnnotations);
+    const dropped = redoStack.filter((entry) => entry.before.id === base.id);
+    for (const entry of dropped) redoStack.splice(redoStack.indexOf(entry), 1);
+    undoStack.push({
+      before: base,
+      after: info,
+      beforeAnnotations,
+      afterAnnotations,
+      selectionBefore: previous,
+      selectionAfter: selection,
+    });
+    const trimmed = undoStack.length > HISTORY_DEPTH ? undoStack.splice(0, 1) : [];
+    await install(tab, base, info);
+    discardUnreferenced(
+      [
+        ...dropped.map((entry) => entry.after.id),
+        ...trimmed.map((entry) => entry.before.id),
+      ].filter((id) => id !== info.id),
+    );
+    changed();
+    return { selection, message: 'saved' as const };
+  });
+}
+
+export function canUndo(id: string): boolean {
+  historyVersion();
+  return undoStack.some((entry) => entry.after.id === id);
+}
+
+export function canRedo(id: string): boolean {
+  historyVersion();
+  return redoStack.some((entry) => entry.before.id === id);
+}
+
+/** Takes the entries that lead back from `id` off the undo stack, as their documents' later
+ * annotations would be lost. */
+function dropUndoChain(id: string): string[] {
+  const released: string[] = [];
+  let at = id;
+  for (;;) {
+    const index = undoStack.findLastIndex((entry) => entry.after.id === at);
+    if (index < 0) return released;
+    const [entry] = undoStack.splice(index, 1);
+    released.push(entry.before.id);
+    at = entry.before.id;
+  }
+}
+
+/** Reverts the latest edit that made `current`. */
+export function undoEdit(tab: Tab, current: PdfInfo): Promise<EditOutcome | null> {
+  return exclusive(async () => {
+    const index = undoStack.findLastIndex((entry) => entry.after.id === current.id);
+    if (index < 0) return { message: 'nothingToUndo' as const };
+    const entry = undoStack[index];
+    await annotationsSaved();
+    if ((await Pdf.annotations(current.id)) !== entry.afterAnnotations) {
+      discardUnreferenced(dropUndoChain(current.id));
+      changed();
+      return { message: 'staleUndo' as const };
+    }
+    undoStack.splice(index, 1);
+    redoStack.push({ ...entry, beforeAnnotations: await Pdf.annotations(entry.before.id) });
+    await install(tab, current, entry.before);
+    changed();
+    return { selection: entry.selectionBefore, message: 'undone' as const };
+  });
+}
+
+/** Saves again the latest undone edit of `current`. */
+export function redoEdit(tab: Tab, current: PdfInfo): Promise<EditOutcome | null> {
+  return exclusive(async () => {
+    const index = redoStack.findLastIndex((entry) => entry.before.id === current.id);
+    if (index < 0) return { message: 'nothingToRedo' as const };
+    const [entry] = redoStack.splice(index, 1);
+    await annotationsSaved();
+    if ((await Pdf.annotations(current.id)) !== entry.beforeAnnotations) {
+      discardUnreferenced([entry.after.id]);
+      changed();
+      return { message: 'staleRedo' as const };
+    }
+    undoStack.push(entry);
+    await install(tab, current, entry.after);
+    changed();
+    return { selection: entry.selectionAfter, message: 'redone' as const };
+  });
+}

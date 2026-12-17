@@ -11,6 +11,8 @@ nsh-core = "0.10.0"
 png = "0.17"
 sha2 = "0.10"
 hex = "0.4"
+regex = "1"
+unicode-normalization = "0.1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6"
