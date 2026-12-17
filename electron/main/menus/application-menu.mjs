@@ -357,6 +357,12 @@ export function createApplicationMenu({
         enabled: readers > count,
         click: (_item, receiver) => tabs.mergeAll(receiver || focusedWindow()),
       },
+      {
+        id: 'window-close-other-tabs',
+        label: 'Close Other Tabs',
+        enabled: count > 1,
+        click: (_item, receiver) => tabs.closeOthers(tabs.activeFor(receiver || focusedWindow())),
+      },
     ];
   };
 

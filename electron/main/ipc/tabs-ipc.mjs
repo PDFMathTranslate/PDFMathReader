@@ -45,23 +45,13 @@ export function registerTabsIPC({
       registry.stateFor(target)?.preferences?.uiLanguage || 'en',
       app.getPreferredSystemLanguages()[0] || app.getLocale(),
     );
-    const siblings = () =>
-      tabs.tabsFor(target).filter((entry) => entry.id !== id && entry.id !== target.id);
     const others = tabs.tabsFor(target).filter((entry) => entry.id !== id);
     Menu.buildFromTemplate([
       { label: menuLabel('Close Tab', locale), click: () => tab.close() },
       {
         label: menuLabel('Close Other Tabs', locale),
         enabled: others.length > 0,
-        click: () => {
-          // Close hidden tabs first so the kept tab never has to be revealed twice.
-          for (const entry of siblings()) tabs.windowById(target, entry.id)?.close();
-          if (target.id !== id) {
-            void tabs.select(tab).then(() => {
-              if (!target.isDestroyed()) target.close();
-            });
-          }
-        },
+        click: () => tabs.closeOthers(tab),
       },
       { type: 'separator' },
       {

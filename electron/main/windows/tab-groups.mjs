@@ -265,6 +265,20 @@ export function createTabGroups({ registry, isTabMode, backgroundRenderSmoke = f
     groupOf.get(target)?.windows.find((member) => member.id === id && !member.isDestroyed());
   const titleChanged = (target) => broadcast(groupOf.get(target));
   const tabCount = (target) => groupOf.get(activeFor(target))?.windows.length || 1;
+  const closeOthers = (keep) => {
+    const group = groupOf.get(keep);
+    if (!group || !live(keep)) return;
+    const owner = group.active;
+    // Close hidden tabs first so the kept tab never has to be revealed twice.
+    for (const member of [...group.windows]) {
+      if (member !== keep && member !== owner && !member.isDestroyed()) member.close();
+    }
+    if (owner && owner !== keep) {
+      void select(keep).then(() => {
+        if (!owner.isDestroyed()) owner.close();
+      });
+    }
+  };
 
   return {
     activeFor,
@@ -279,6 +293,7 @@ export function createTabGroups({ registry, isTabMode, backgroundRenderSmoke = f
     previous: (target) => step(target, -1),
     moveToNewWindow,
     mergeAll,
+    closeOthers,
     reorder,
     setMode,
     tabsFor,
