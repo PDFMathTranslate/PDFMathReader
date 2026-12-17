@@ -1,4 +1,5 @@
-import { colorScheme } from 'nsh';
+import { colorScheme, untracked } from 'nsh';
+import { slow } from '../shell/motion';
 
 /** The page gallery's motion and colours, as the Electron app's `page-gallery-motion.mjs` and
  * the `--page-gallery-*` variables of `PageGallery.vue`. */
@@ -7,8 +8,7 @@ import { colorScheme } from 'nsh';
 export const GALLERY_BEZIER: [number, number, number, number] = [0.2, 0.85, 0.25, 1];
 export const GALLERY_EASE = 'cubic-bezier(0.2, 0.85, 0.25, 1)';
 
-/** Electron's durations, in milliseconds. */
-export const DURATION = {
+const BASE_DURATION = {
   /** The gallery fades in as it opens. */
   open: 240,
   /** Tiles ripple in, nearer ones first, each held at most `rippleDelay`. */
@@ -31,7 +31,24 @@ export const DURATION = {
   label: 160,
   /** A lifted page dims under the drag. */
   lifted: 160,
+  /** A page flies between the reader and its tile. */
+  flight: 460,
+  /** Leaving for the reader: tiles ripple away, the backdrop fades after `fadeDelay`. */
+  leave: 260,
+  fade: 300,
+  fadeDelay: 120,
 } as const;
+
+/** Electron's durations, in milliseconds, at the chrome's debug scale (`debug:motionScale` in
+ * storage, `shell/motion.ts`), so GUI tests catch the gallery's motion midway. */
+export const DURATION = Object.fromEntries(Object.keys(BASE_DURATION).map((key) => [key, 0])) as {
+  readonly [K in keyof typeof BASE_DURATION]: number;
+};
+for (const key of Object.keys(BASE_DURATION) as (keyof typeof BASE_DURATION)[])
+  Object.defineProperty(DURATION, key, {
+    get: () => untracked(() => slow(BASE_DURATION[key])),
+    enumerable: true,
+  });
 
 const dark = () => colorScheme() === 'dark';
 

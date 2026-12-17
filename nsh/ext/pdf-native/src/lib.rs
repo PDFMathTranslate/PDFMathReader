@@ -76,6 +76,17 @@ fn import(data: &[u8], name: &str) -> Result<PdfInfo, String> {
     platform::info(&id)
 }
 
+/// Keeps a page a translation kernel made, as a document the launch sweep
+/// discards (`sweep_history`) unless it was already in the library.
+fn import_translated(data: &[u8]) -> Result<PdfInfo, String> {
+    let known = store::document_path(&store::document_id(data))?.exists();
+    let id = store::save(data)?;
+    if !known {
+        store::set_history_only(&id, true)?;
+    }
+    platform::info(&id)
+}
+
 /// Discards the documents page edits made that `keep` does not name, and
 /// returns their ids.
 fn sweep_history(keep: &[String]) -> Result<Vec<String>, String> {
@@ -179,6 +190,16 @@ impl Pdf {
     /// Imports a document from its bytes (a file picked in the open panel).
     pub async fn import_bytes(name: String, data: Vec<u8>) -> Result<PdfInfo, String> {
         blocking(move || import(&data, &name))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Keeps a page translated by the Fast or Precise kernel (the PDF
+    /// `/api/math-page` answers) so `renderPage` can draw it. It stays out of
+    /// the library and goes at the next launch's `sweepHistoryDocuments`
+    /// unless that is told to keep it.
+    pub async fn import_translated_page(data: Vec<u8>) -> Result<PdfInfo, String> {
+        blocking(move || import_translated(&data))
             .await
             .map_err(|error| error.to_string())?
     }

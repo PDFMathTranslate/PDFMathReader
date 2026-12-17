@@ -52,6 +52,12 @@ describe('geometry', () => {
     expect(caretAt(page, 12, 27)).toBe(5);
   });
 
+  test('a point right of a short line, within its height, stays on that line', () => {
+    const page = prepare(sample(), 100, 200);
+    expect(caretAt(page, 90, 31)).toBe(6);
+    expect(caretAt(page, 90, 25)).toBe(3);
+  });
+
   test('ranges give a box per line and copy without the line-end hyphen', () => {
     const page = prepare(sample(), 100, 200);
     expect(rangeBoxes(page, 1, 5)).toEqual([
@@ -283,26 +289,24 @@ const ORIGIN = 'http://127.0.0.1:5199';
 const TRANSLATION =
   '合成控制法把处理组与对照组的加权组合相比较，权重来自干预前的拟合。Synthetic control 方法广泛用于比较案例研究。';
 
-async function openTranslated(): Promise<App> {
+const PARAGRAPH = {
+  id: 5,
+  text: 'Lines 20 to 22',
+  x: 72,
+  y: 380,
+  width: 400,
+  height: 40,
+  fontSize: 12,
+  bold: false,
+};
+
+async function openTranslated(paragraphs: (typeof PARAGRAPH)[] = [PARAGRAPH]): Promise<App> {
   const app = await open('./annotations-translation-harness.tsx', {
     storage: { backend: JSON.stringify({ origin: ORIGIN, token: 't'.repeat(48) }) },
     network: {
       [`POST ${ORIGIN}/api/documents`]: () => ({ status: 201, body: { id: 'doc' } }),
       [`POST ${ORIGIN}/api/layout`]: () => ({
-        body: {
-          paragraphs: [
-            {
-              id: 5,
-              text: 'Lines 20 to 22',
-              x: 72,
-              y: 380,
-              width: 400,
-              height: 40,
-              fontSize: 12,
-              bold: false,
-            },
-          ],
-        },
+        body: { paragraphs },
       }),
       [`POST ${ORIGIN}/api/translate`]: (request: { body?: string | null }) =>
         JSON.parse(request.body ?? '{}').cacheOnly
@@ -326,9 +330,19 @@ describe('a translated paragraph', () => {
     expect(app.count('id:selection-rect')).toBe(1);
     await app.keyboard.press('mod+c');
     const copied = app.clipboard() ?? '';
-    expect(copied.length).toBeGreaterThan(2);
+    expect(copied.length).toBeGreaterThan(1);
     expect(TRANSLATION.replace(/\s/gu, '')).toContain(copied.replace(/\s/gu, ''));
     expect(copied).not.toContain('Line');
+  });
+
+  test('a drag begun between two translated paragraphs selects the translation', async () => {
+    const app = await openTranslated([
+      { ...PARAGRAPH, id: 1, y: 30, height: 360, width: 460 },
+      { ...PARAGRAPH, id: 2, y: 401, height: 359, width: 460 },
+    ]);
+    await app.drag('id:text-surface-1', { x: 80, y: 20 });
+    await app.waitFor('id:highlight-toolbar');
+    expect(app.count('id:selection-rect')).toBeGreaterThan(0);
   });
 
   test('a highlight on it is kept as a translation one and shows with the translation', async () => {

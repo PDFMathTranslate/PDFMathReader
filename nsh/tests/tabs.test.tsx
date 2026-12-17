@@ -82,7 +82,7 @@ test('opening a second document opens a tab, and the toolbar grows by the tab ba
   expect(app.viewStyle('id:tab-2')!.backgroundColor).toBeTruthy();
   expect(app.accessibility('id:tab-2')!.selected).toBe(true);
   expect(app.accessibility('id:tab-1')!.selected).toBe(false);
-  expect(app.layout('id:sidebar-toggle')!.y).toBe(14);
+  expect(app.layout('id:sidebar-toggle')!.y).toBe(15);
   expect(app.layout('id:page-1')!.y).toBe(100 + 24);
 });
 
@@ -116,7 +116,7 @@ test('each tab keeps its own page, zoom and view mode', async () => {
   expect(app.accessibility('id:gallery-toggle')!.pressed).toBe('true');
 });
 
-test('switches tabs with Control-Tab and Command-number', async () => {
+test('switches tabs with Control-Tab, as Electron does', async () => {
   const { app, pick } = await openApp();
   await pick('beta.pdf');
   await app.keyboard.press('mod+t');
@@ -127,12 +127,20 @@ test('switches tabs with Control-Tab and Command-number', async () => {
   expect(app.accessibility('id:tab-1')!.selected).toBe(true);
   await app.keyboard.press('ctrl+shift+tab');
   expect(app.accessibility('id:tab-3')!.selected).toBe(true);
+});
+
+test('Command-1, -2, -3 and -9 set the pages per row and the fit, not the tab', async () => {
+  const { app, pick } = await openApp();
+  await pick('beta.pdf');
+  await app.waitFor('text:Page 1 of 5');
   await app.keyboard.press('mod+2');
   expect(app.accessibility('id:tab-2')!.selected).toBe(true);
+  await app.waitUntil(() => app.layout('id:page-2')?.y === app.layout('id:page-1')!.y);
   await app.keyboard.press('mod+9');
-  expect(app.accessibility('id:tab-3')!.selected).toBe(true);
+  expect(app.accessibility('id:tab-2')!.selected).toBe(true);
   await app.keyboard.press('mod+1');
-  expect(app.accessibility('id:tab-1')!.selected).toBe(true);
+  expect(app.accessibility('id:tab-2')!.selected).toBe(true);
+  await app.waitUntil(() => app.layout('id:page-2')!.y > app.layout('id:page-1')!.y);
 });
 
 test('a new tab opens the start page, and a document opened there stays in it', async () => {
@@ -214,13 +222,17 @@ test('dragging a tab sideways moves it', async () => {
   expect(app.layout('id:tab-1')!.x).toBe(app.layout('id:tab-track')!.x + 2);
 });
 
-test('the tab menu closes the other tabs', async () => {
+test('the glass tab menu closes the other tabs, by the keyboard too', async () => {
   const { app, pick } = await openApp();
   await pick('beta.pdf');
   await app.keyboard.press('mod+t');
   await app.rightClick('id:tab-2');
-  expect(app.menu()!.map((entry) => entry.label)).toEqual(['Close Tab', 'Close Other Tabs']);
-  await app.chooseMenuItem('Close Other Tabs');
+  await app.waitFor('id:glass-menu');
+  expect(app.accessibility('id:tab-menu-close')!.label).toBe('Close Tab');
+  expect(app.accessibility('id:tab-menu-close-others')!.label).toBe('Close Other Tabs');
+  await app.keyboard.press('down');
+  expect(app.accessibility('id:tab-menu-close-others')!.selected).toBe(true);
+  await app.keyboard.press('enter');
   expect(app.shows('id:tab-bar')).toBe(false);
   await app.waitFor('text:Page 1 of 5');
 });

@@ -13,16 +13,18 @@ import {
 } from 'nsh';
 import type { ContextMenuEvent, GestureResponderEvent, PressEvent, ViewRef } from 'nsh';
 import { Clipboard } from 'nsh';
-import { Menu } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
+import { pageColor } from '../reader/PageView';
 import type { PageLayerProps } from '../reader/types';
 import { dragNearEdge } from '../session';
 import { shownParagraphs } from '../translation/state';
+import { createGlassMenu, GlassMenu, glassStyle, POPOVER_MS, presence } from '../ui-glass';
 import { CommentEditor, CommentReader } from './CommentPopovers';
 import {
   caretAt,
   highlightShapes,
   hits,
+  lineDistance,
   lineRange,
   MARKER_SIZE,
   markerPositions,
@@ -52,6 +54,7 @@ import {
   type Annotation,
   type TextSelection,
 } from './state';
+import { overlayGlass } from '../shell/theme';
 import { strings } from './strings';
 import { blockAt, prepareTranslation, type TranslatedText } from './translated-text';
 
@@ -122,7 +125,7 @@ function HighlightMark(props: { annotation: () => Annotation; scale: () => numbe
                 top: 0,
                 right: 0,
                 bottom: 0,
-                backgroundColor: props.annotation().color,
+                backgroundColor: pageColor(props.annotation().color),
                 opacity: 0.42,
                 translate: [offset, 0],
               }}
@@ -134,15 +137,20 @@ function HighlightMark(props: { annotation: () => Annotation; scale: () => numbe
   );
 }
 
-/** A comment's marker on the margin rail; pressing it shows the comment. */
+/** A comment's marker on the margin rail, a round glass button as the Electron app's
+ * `.annotation-note`; pressing it shows the comment. */
 function CommentMarker(props: {
   annotation: () => Annotation;
   at: () => { x: number; y: number };
 }) {
-  const marker = signal<ViewRef | null>(null);
+  let marker: ViewRef | undefined;
+  const reading = presence(
+    () => (commentReader() === props.annotation().id ? props.annotation : null),
+    POPOVER_MS,
+  );
   return (
     <View
-      ref={(node) => marker.set(node)}
+      ref={(node) => (marker = node)}
       testID="comment-marker"
       role="button"
       accessibilityLabel={strings().comment}
@@ -156,16 +164,17 @@ function CommentMarker(props: {
         top: props.at().y,
         width: MARKER_SIZE,
         height: MARKER_SIZE,
-        borderRadius: 11,
-        backgroundColor: '#f0f0f0',
+        ...glassStyle('marker'),
         alignItems: 'center',
         justifyContent: 'center',
-        boxShadow: '0 1px 3px rgba(0,0,0,0.12)',
       }}
+      hoverStyle={{ backgroundColor: overlayGlass.hover }}
     >
-      <Image src={bubble} style={{ width: 18, height: 18 }} />
-      <If when={commentReader() === props.annotation().id ? marker() : null}>
-        {(node) => <CommentReader annotation={props.annotation} anchor={node} />}
+      <Image src={bubble} style={{ width: 18, height: 18, tintColor: overlayGlass.text }} />
+      <If when={reading.value() && marker}>
+        {(node) => (
+          <CommentReader annotation={props.annotation} anchor={node} closing={reading.closing} />
+        )}
       </If>
     </View>
   );
@@ -252,8 +261,11 @@ export function AnnotationLayer(props: PageLayerProps) {
       ? annotation
       : undefined;
   };
+  const toolbarShown = presence(ownToolbar, POPOVER_MS);
+  const editorShown = presence(editing, POPOVER_MS);
+  const contextMenu = createGlassMenu();
   const anchorBox = (): Box | null => {
-    const rects = ownToolbar()?.rects ?? editing()?.rects;
+    const rects = toolbarShown.value()?.rects ?? editorShown.value()?.rects;
     if (!rects?.length) return null;
     const last = rects.reduce((lowest, rect) =>
       rect.y + rect.height > lowest.y + lowest.height ? rect : lowest,
@@ -320,6 +332,9 @@ export function AnnotationLayer(props: PageLayerProps) {
   let dragged = false;
   let unit: 'char' | 'word' | 'line' = 'char';
   let base: [number, number] = [0, 0];
+  /** The selection before the last press, which a secondary click on it brings back: the
+   * press that opens a context menu also goes through the responder. */
+  let beforePress: TextSelection | null = null;
 
   const pointOf = (event: { locationX: number; locationY: number }) => ({
     x: event.locationX / scale(),
@@ -339,6 +354,18 @@ export function AnnotationLayer(props: PageLayerProps) {
     else selection.set({ ...current, anchor: base[0], focus: Math.max(range[1], base[1]) });
   };
 
+  /** The text a press at `point` starts in: a translated paragraph under it, or else the nearer
+   * of the page's own visible text and the translations, so a drag begun between translated
+   * paragraphs selects them rather than the hidden text around them. */
+  const surfaceAt = (point: { x: number; y: number }): 'translation' | 'source' => {
+    const translated = translatedText();
+    if (!translated) return 'source';
+    if (hits(covers(), point.x, point.y)) return 'translation';
+    const source = sourceText();
+    const toSource = source ? lineDistance(source, point.x, point.y) : Infinity;
+    return lineDistance(translated, point.x, point.y) < toSource ? 'translation' : 'source';
+  };
+
   const onGrant = (event: GestureResponderEvent) => {
     const now = Date.now();
     const near =
@@ -346,12 +373,12 @@ export function AnnotationLayer(props: PageLayerProps) {
       Math.abs(event.locationY - press.y) <= CLICK_SLOP;
     const count = near && now - press.time <= CLICK_MS ? Math.min(press.count + 1, 3) : 1;
     press = { x: event.locationX, y: event.locationY, time: now, count };
+    beforePress = ownSelection();
     dragged = false;
     toolbar.set(null);
     commentReader.set(null);
     const point = pointOf(event);
-    const surface =
-      translatedText() && hits(covers(), point.x, point.y) ? ('translation' as const) : undefined;
+    const surface = surfaceAt(point) === 'translation' ? ('translation' as const) : undefined;
     const text = surface ? translatedText() : sourceText();
     if (!text) return true;
     const caret = caretAt(text, point.x, point.y);
@@ -416,35 +443,62 @@ export function AnnotationLayer(props: PageLayerProps) {
     else selection.set(null);
   };
 
+  const selectionUnder = (point: { x: number; y: number }) =>
+    [ownSelection(), beforePress].find((current) => {
+      const text = textOf(current);
+      if (!current || !text || current.anchor === current.focus) return false;
+      const from = Math.min(current.anchor, current.focus);
+      const to = Math.max(current.anchor, current.focus);
+      return hits(rangeBoxes(text, from, to), point.x, point.y, 2);
+    }) ?? null;
+
   const onContextMenu = (event: ContextMenuEvent) => {
     const point = { x: event.position.x / scale(), y: event.position.y / scale() };
     const hit = annotationsVisible() ? highlightAt(point.x, point.y) : undefined;
     if (hit) {
-      void Menu.popup(
+      toolbar.set(null);
+      contextMenu.open(
         [
-          { label: strings().copy, onSelect: () => void Clipboard.writeText(hit.text) },
-          { label: strings().deleteItem, onSelect: () => removeAnnotation(hit.id) },
+          {
+            label: strings().copy,
+            testID: 'menu-copy',
+            onSelect: () => void Clipboard.writeText(hit.text).catch(() => undefined),
+          },
+          'separator',
+          {
+            label: strings().deleteItem,
+            testID: 'menu-delete',
+            onSelect: () => removeAnnotation(hit.id),
+          },
         ],
         event.pagePosition,
       );
-    } else if (selectionRange() && hits(selectionBoxes(), point.x, point.y, 2)) {
-      void Menu.popup([{ label: strings().copy, onSelect: copySelection }], event.pagePosition);
+    } else if (selectionUnder(point)) {
+      selection.set(selectionUnder(point));
+      toolbar.set(null);
+      contextMenu.open(
+        [{ label: strings().copy, testID: 'menu-copy', onSelect: copySelection }],
+        event.pagePosition,
+      );
     }
   };
 
   const commented = computed(() =>
     items().filter((item) => item.comment.trim() && item.rects.length),
   );
-  const markers = computed(() => {
-    const list = commented();
-    const text = prepared();
-    const right = (text && textRight(text)) ?? page().widthPt - 40;
-    return markerPositions(
-      list.map((item) => Math.min(...item.rects.map((rect) => rect.y)) * scale()),
-      right * scale() + 8,
+  const markers = computed(() =>
+    markerPositions(
+      commented().map((item) => Math.min(...item.rects.map((rect) => rect.y)) * scale()),
+      0,
       page().widthPt * scale(),
       page().heightPt * scale(),
-    );
+    ),
+  );
+  /** The comment rail's left edge, right of the page's text. */
+  const railX = computed(() => {
+    const text = prepared();
+    const right = (text && textRight(text)) ?? page().widthPt - 40;
+    return Math.max(0, Math.min(right * scale() + 8, page().widthPt * scale() - MARKER_SIZE));
   });
 
   return (
@@ -471,7 +525,7 @@ export function AnnotationLayer(props: PageLayerProps) {
                 top: box().y * scale(),
                 width: box().width * scale(),
                 height: box().height * scale(),
-                backgroundColor: SELECTION_COLOR,
+                backgroundColor: pageColor(SELECTION_COLOR),
               }}
             />
           )}
@@ -507,16 +561,32 @@ export function AnnotationLayer(props: PageLayerProps) {
           );
         }}
       </If>
-      <If when={ownToolbar() ? anchor() : null}>
-        {(node) => <HighlightToolbar target={() => ownToolbar()!} anchor={node} />}
+      <If when={toolbarShown.value() ? anchor() : null}>
+        {(node) => (
+          <HighlightToolbar
+            target={() => toolbarShown.value()!}
+            anchor={node}
+            closing={toolbarShown.closing}
+          />
+        )}
       </If>
-      <If when={editing() ? anchor() : null}>
-        {(node) => <CommentEditor annotation={() => editing()!} anchor={node} />}
+      <If when={editorShown.value() ? anchor() : null}>
+        {(node) => (
+          <CommentEditor
+            annotation={() => editorShown.value()!}
+            anchor={node}
+            closing={editorShown.closing}
+          />
+        )}
       </If>
+      <GlassMenu menu={contextMenu} />
       <If when={annotationsVisible()}>
         <Each of={commented()} key={(item) => item.id}>
           {(item, position) => (
-            <CommentMarker annotation={item} at={() => markers()[position()] ?? { x: 0, y: 0 }} />
+            <CommentMarker
+              annotation={item}
+              at={() => ({ x: railX(), y: markers()[position()]?.y ?? 0 })}
+            />
           )}
         </Each>
       </If>

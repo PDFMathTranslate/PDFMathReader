@@ -19,7 +19,6 @@ import {
   View,
   type ViewRef,
 } from 'nsh';
-import { Menu } from 'nsh/desktop';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { viewMode } from '../reader/mode';
 import { activeTab, currentPage, showPage, type Tab, toolbarHeight } from '../session';
@@ -51,6 +50,10 @@ import {
   type StepKey,
 } from './order';
 import { DURATION, GALLERY_BEZIER, GALLERY_EASE, galleryColors } from './motion';
+import { type Frame, landingFrame, readerPageFrame } from './flight';
+import { slow } from '../shell/motion';
+import { overlayGlass } from '../shell/theme';
+import { glassStyle, popupGlassMenu } from '../ui-glass';
 import { gt } from './strings';
 
 /** The page gallery: a contact sheet of every page, as the Electron app's `PageGallery.vue`.
@@ -125,6 +128,10 @@ interface GalleryState {
   focused: () => number;
   /** Whether the gallery is opening: tiles made now ripple in. */
   opening: () => boolean;
+  /** The page whose copy flies between the reader and its tile: its tile hides until it lands. */
+  flying: () => number | null;
+  /** Whether the gallery is going back to the reader: tiles ripple away. */
+  leaving: () => boolean;
   /** Slots of pages an edit inserted, with how long each waits before it grows in. */
   appearing: Map<string, number>;
   /** Pages just copied, to dip once each time `tick` changes. */
@@ -195,6 +202,25 @@ function Tile(props: {
       });
     }
   }
+  effect(() => {
+    if (!state.leaving()) return;
+    const index = untracked(props.index);
+    const focus = untracked(state.flying) ?? untracked(state.focused);
+    if (index === focus || untracked(reduceMotion)) return;
+    const columns = untracked(state.layout).columns;
+    const rows = Math.abs(Math.floor(index / columns) - Math.floor(focus / columns));
+    const across = Math.abs((index % columns) - (focus % columns));
+    const delay = Math.min(DURATION.rippleDelay, Math.hypot(rows, across) * DURATION.rippleStep);
+    untracked(
+      () =>
+        void motion.play({
+          duration: DURATION.leave,
+          delay: Math.max(0, DURATION.leave / 2 - delay / 2),
+          easing: GALLERY_BEZIER,
+          keyframes: { opacity: [1, 0], scale: [1, 0.9], translateY: [0, 10] },
+        }),
+    );
+  });
   const dip = createMotion();
   let pulsed = untracked(state.pulse).tick;
   effect(() => {
@@ -318,7 +344,12 @@ function Tile(props: {
                 height: box().height,
                 backgroundColor: galleryColors.paper,
                 boxShadow: galleryColors.shadow,
-                opacity: state.lifted().has(props.index()) ? 0.35 : 1,
+                opacity:
+                  state.flying() === props.index()
+                    ? 0
+                    : state.lifted().has(props.index())
+                      ? 0.35
+                      : 1,
                 transitionProperty: 'opacity',
                 transitionDuration: DURATION.lifted,
                 transform: dip.transform,
@@ -369,6 +400,44 @@ function Tile(props: {
   );
 }
 
+/** A page's copy in flight: it sits on its destination and starts moved and scaled onto its
+ * source, then settles, lifting off the sheet midway (`flyPage` in Electron's
+ * `page-gallery-motion.mjs`). */
+function FlyingPage(props: {
+  flight: () => { src: string; from: Frame; to: Frame; duration: number };
+}) {
+  const { src, from, to, duration } = untracked(props.flight);
+  const motion = createMotion({
+    enter: {
+      duration,
+      easing: GALLERY_BEZIER,
+      keyframes: {
+        translateX: [from.x + from.width / 2 - (to.x + to.width / 2), 0],
+        translateY: [from.y + from.height / 2 - (to.y + to.height / 2), 0],
+        scale: [from.width / to.width, 1],
+      },
+    },
+  });
+  return (
+    <View
+      testID="gallery-flight"
+      class="absolute"
+      style={{
+        left: to.x,
+        top: to.y,
+        width: to.width,
+        height: to.height,
+        backgroundColor: galleryColors.paper,
+        boxShadow: galleryColors.liftedShadow,
+        pointerEvents: 'none',
+        ...motion.style,
+      }}
+    >
+      <Image src={src} style={{ width: to.width, height: to.height }} />
+    </View>
+  );
+}
+
 function RowView(props: { row: () => GalleryRow; slots: () => string[]; state: GalleryState }) {
   const slots = () => props.slots().slice(props.row().start, props.row().end);
   return (
@@ -404,6 +473,10 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   let list: ListRef | undefined;
   let caretView: ViewRef | undefined;
   const opening = signal(true);
+  const flying = signal<number | null>(null);
+  const leaving = signal(false);
+  /** The copy of a page in flight between the reader and its tile, in the gallery's frame. */
+  const flight = signal<{ src: string; from: Frame; to: Frame; duration: number } | null>(null);
   const appearing = new Map<string, number>();
   const pulse = signal({ pages: new Set<number>(), tick: 0 });
   const rootMotion = createMotion({
@@ -485,13 +558,30 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     });
   });
 
+  /** Opening: the current page flies from where the reader showed it to its tile. */
+  let flown = false;
+  effect(() => {
+    if (viewport().width <= 0 || flown) return;
+    flown = true;
+    untracked(() => {
+      const index = focused();
+      const from = readerPageFrame(props.doc(), shown()[index]?.page ?? index);
+      if (reduceMotion() || !from) return;
+      flying.set(index);
+      queueMicrotask(() => {
+        const to = tileFrame(index);
+        if (!to) return flying.set(null);
+        void fly(index, from, to, DURATION.flight).finally(() => flying.set(null));
+      });
+    });
+  });
   effect(() => {
     if (viewport().width <= 0) return;
-    const timer = setTimeout(() => opening.set(false), OPENING);
+    const timer = setTimeout(() => opening.set(false), slow(OPENING));
     cleanup(() => clearTimeout(timer));
   });
   const focused = () => Math.max(0, Math.min(focus(), count() - 1));
-  const busy = () => editing() || held() !== null;
+  const busy = () => editing() || held() !== null || leaving();
 
   const rowTop = (row: number) => {
     let top = toolbarHeight() + GALLERY_PADDING;
@@ -517,7 +607,14 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
       list?.scrollToOffset({ offset: bottom + 12 - viewport().height, animated: true });
   };
 
+  const statusMotion = createMotion();
   const say = (message: string) => {
+    if (!untracked(status) && !untracked(reduceMotion))
+      void statusMotion.play({
+        duration: DURATION.label,
+        easing: GALLERY_BEZIER,
+        keyframes: { opacity: [0, 1], translateY: [6, 0], scale: [0.96, 1] },
+      });
     status.set(message);
     clearTimeout(statusTimer);
     statusTimer = setTimeout(() => status.set(null), 1800);
@@ -531,12 +628,55 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
   const markedPages = () =>
     [...marked()].filter((index) => index >= 0 && index < count()).sort((a, b) => a - b);
 
-  /** Back to reading at page `index`. */
-  const choose = (index: number) => {
+  /** Where tile `index`'s page image is now, in the gallery's frame. */
+  const tileFrame = (index: number): Frame | null => {
+    const box = layout().frames[index];
+    const row = layout().rows[box?.row ?? -1];
+    if (!box || !row) return null;
+    return {
+      x: GALLERY_PADDING + (index - row.start) * layout().cell + box.x,
+      y: rowTop(box.row) - scrollTop() + box.y,
+      width: box.width,
+      height: box.height,
+    };
+  };
+  /** A rendered image of the page at the tile's resolution (a file lookup once rendered). */
+  const flightImage = async (index: number) => {
+    const page = shown()[index];
+    const pixels =
+      Math.ceil(((layout().frames[index]?.width ?? 150) * pixelRatio()) / RENDER_STEP) *
+      RENDER_STEP;
+    return (
+      renderedPaths.get(renderKey(page.doc, page.page, pixels)) ??
+      (await Pdf.renderPage(page.doc, page.page, pixels))
+    );
+  };
+  /** Flies a copy of page `index` from `from` to `to`, as Electron's `flyPage`. */
+  const fly = async (index: number, from: Frame, to: Frame, duration: number) => {
+    const src = await flightImage(index).catch(() => null);
+    if (!src) return;
+    flight.set({ src, from, to, duration });
+    await new Promise((resolve) => setTimeout(resolve, duration));
+    flight.set(null);
+  };
+
+  /** Back to reading at page `index`: the other tiles ripple away while the page flies to where
+   * the reader will show it, as Electron's `choose`. */
+  const choose = async (index: number) => {
     if (busy()) return;
-    tab.scrollPosition = null;
-    showPage(index);
-    viewMode.set('pages');
+    const from = tileFrame(index);
+    const go = () => {
+      tab.scrollPosition = null;
+      showPage(index);
+      viewMode.set('pages');
+    };
+    if (untracked(reduceMotion) || !from) return go();
+    batch(() => {
+      flying.set(index);
+      leaving.set(true);
+    });
+    await fly(index, from, landingFrame(untracked(props.doc), index), DURATION.flight);
+    go();
   };
   const leave = () => {
     if (busy()) return;
@@ -747,6 +887,8 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
     lifted,
     focused,
     opening,
+    flying,
+    leaving,
     appearing,
     pulse,
     press(event, index) {
@@ -774,21 +916,19 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
       const total = count();
       const clipboard = untracked(pageClipboard)?.pages.length ?? 0;
       const several = pages.length > 1;
-      void Menu.popup(
+      popupGlassMenu(
         [
-          { label: gt(several ? 'copyPages' : 'copyPage'), shortcut: 'mod+c', onSelect: copy },
+          { label: gt(several ? 'copyPages' : 'copyPage'), onSelect: copy },
           {
             label: gt(clipboard > 1 ? 'pastePages' : 'pastePage'),
-            shortcut: 'mod+v',
             disabled: clipboard === 0,
             onSelect: () => void paste(),
           },
           {
             label: gt('duplicate'),
-            shortcut: 'mod+d',
             onSelect: () => void paste({ duplicate: true }),
           },
-          { type: 'separator' },
+          'separator',
           {
             label: gt('moveFirst'),
             disabled: !movePages(total, pages, 0),
@@ -809,13 +949,12 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
             disabled: !movePages(total, pages, total),
             onSelect: () => moveBy('move-last'),
           },
-          { type: 'separator' },
+          'separator',
           { label: gt('rotateRight'), onSelect: () => rotate(1) },
           { label: gt('rotateLeft'), onSelect: () => rotate(3) },
-          { type: 'separator' },
+          'separator',
           {
             label: gt(several ? 'deletePages' : 'deletePage'),
-            shortcut: 'backspace',
             disabled: !deletePages(total, pages),
             onSelect: remove,
           },
@@ -928,6 +1067,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
           />
         )}
       </If>
+      <If when={flight()}>{(current) => <FlyingPage flight={current} />}</If>
       <If when={status()}>
         {(text) => (
           <View
@@ -938,13 +1078,13 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
           >
             <View
               style={{
-                paddingHorizontal: 14,
-                paddingVertical: 7,
-                borderRadius: 16,
-                backgroundColor: galleryColors.statusFill,
+                ...glassStyle('palette'),
+                paddingHorizontal: 16,
+                paddingVertical: 8,
+                ...statusMotion.style,
               }}
             >
-              <Text style={{ color: galleryColors.statusText, fontSize: 13, fontWeight: '500' }}>
+              <Text style={{ color: overlayGlass.text, fontSize: 13, fontWeight: '500' }}>
                 {text()}
               </Text>
             </View>

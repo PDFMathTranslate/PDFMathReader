@@ -1,5 +1,5 @@
 import process from 'process';
-import { effect, keymap, mount, Text, untracked, View } from 'nsh';
+import { createMotion, effect, mount, Text, untracked, View } from 'nsh';
 import { Application, Menu, Window } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import { errorMessage, startBackend } from './src/backend';
@@ -7,11 +7,22 @@ import { canRedo, canUndo, redoEdit, sweepHistoryDocuments, undoEdit } from './s
 import { loadTargetLanguage } from './src/languages';
 import { loadLibrary } from './src/library';
 import { LibraryView } from './src/LibraryView';
-import { toggleViewMode, viewMode } from './src/reader/mode';
+import {
+  fitHeight,
+  fitMode,
+  fitWidth,
+  PAGES_PER_ROW,
+  type PagesPerRow,
+  pagesPerRow,
+  setPagesPerRow,
+  toggleViewMode,
+  viewMode,
+} from './src/reader/mode';
 import { ReaderView } from './src/reader/ReaderView';
 import { galleryCommands } from './src/gallery/GalleryView';
 import { focusSearchField } from './src/search/SearchBar';
-import { SettingsPanel } from './src/settings/SettingsPanel';
+import { closeSettings, SettingsPanel, toggleSettings } from './src/settings/SettingsPanel';
+import { appGlassMenu, GlassMenu, liquidGlass } from './src/ui-glass';
 import { KEYS } from './src/settings/shortcuts';
 import {
   activeTab,
@@ -19,7 +30,6 @@ import {
   closeOtherTabs,
   closeTab,
   currentDocument,
-  fitWidth,
   newTab,
   notice,
   openFromPicker,
@@ -27,14 +37,26 @@ import {
   reopenClosedTab,
   searchOpen,
   selectAdjacentTab,
-  selectTabAt,
   settingsOpen,
   showLibrary,
   sidebarVisible,
+  type Tab,
   tabs,
+  zoom,
   zoomBy,
   ZOOM_STEP,
 } from './src/session';
+import type { PdfInfo } from 'pdf-native';
+import {
+  announceSidebarEntrance,
+  changeTabs,
+  DOCUMENT_CLOSE_MS,
+  DOCUMENT_CURVE,
+  DOCUMENT_OPEN_MS,
+  slow,
+  toggleSidebar,
+} from './src/shell/motion';
+import { colors, glass, solid } from './src/shell/theme';
 import { t } from './src/shell/strings';
 import { Toolbar } from './src/shell/Toolbar';
 import { tabText } from './src/tabs/strings';
@@ -58,13 +80,13 @@ function setUp() {
  * first, as Electron's settings window does. */
 function closeCommand() {
   if (untracked(settingsOpen)) {
-    settingsOpen.set(false);
+    closeSettings();
     return;
   }
   const tab = untracked(activeTab);
   const others = untracked(tabs).filter((other) => other !== tab);
   const othersReading = others.some((other) => untracked(other.document) !== null);
-  if (othersReading) closeTab(tab);
+  if (othersReading) changeTabs(() => closeTab(tab));
   else if (untracked(tab.document)) closeDocument();
   else Application.quit();
 }
@@ -123,18 +145,34 @@ function editItems() {
   ] as const;
 }
 
+/** The menu bar, built from what the window shows. It is handed to the system after the reactive
+ * run that built it, since setting the menu updates state of its own. */
 function applicationMenu() {
+  const template = menuTemplate();
+  pendingMenu = template;
+  queueMicrotask(() => {
+    if (pendingMenu === template) Menu.setApplicationMenu(template);
+  });
+}
+
+let pendingMenu: ReturnType<typeof menuTemplate> | null = null;
+
+function menuTemplate() {
   const reading = currentDocument() !== null;
   const several = tabs().length > 1;
-  Menu.setApplicationMenu([
+  return [
     {
       label: t('file'),
       submenu: [
-        { label: tabText('newTab'), shortcut: KEYS.newTab, onSelect: () => void newTab() },
+        {
+          label: tabText('newTab'),
+          shortcut: KEYS.newTab,
+          onSelect: () => changeTabs(() => newTab()),
+        },
         {
           label: tabText('reopenClosedTab'),
           shortcut: KEYS.reopenClosedTab,
-          onSelect: reopenClosedTab,
+          onSelect: () => changeTabs(reopenClosedTab),
         },
         { label: t('open'), shortcut: KEYS.open, onSelect: () => void openFromPicker() },
         { label: t('library'), shortcut: KEYS.library, onSelect: showLibrary },
@@ -144,7 +182,7 @@ function applicationMenu() {
         {
           label: t('preferences'),
           shortcut: KEYS.settings,
-          onSelect: () => settingsOpen.update((open) => !open),
+          onSelect: toggleSettings,
         },
       ],
     },
@@ -160,7 +198,7 @@ function applicationMenu() {
           shortcut: KEYS.toggleSidebar,
           disabled: !reading,
           checked: sidebarVisible(),
-          onSelect: () => sidebarVisible.update((shown) => !shown),
+          onSelect: toggleSidebar,
         },
         {
           label: t('showTranslation'),
@@ -184,7 +222,29 @@ function applicationMenu() {
         { type: 'separator' },
         { label: t('zoomIn'), shortcut: KEYS.zoomIn, onSelect: () => zoomBy(ZOOM_STEP) },
         { label: t('zoomOut'), shortcut: KEYS.zoomOut, onSelect: () => zoomBy(-ZOOM_STEP) },
-        { label: t('actualSize'), shortcut: KEYS.fitWidth, onSelect: fitWidth },
+        {
+          label: t('actualSize'),
+          shortcut: KEYS.fitWidth,
+          disabled: !reading,
+          checked: reading && zoom() === null && fitMode() === 'width',
+          onSelect: fitWidth,
+        },
+        {
+          label: t('fitHeight'),
+          shortcut: KEYS.fitHeight,
+          disabled: !reading,
+          checked: reading && zoom() === null && fitMode() === 'height',
+          onSelect: fitHeight,
+        },
+        { type: 'separator' },
+        { label: t('pagesPerRow'), disabled: true },
+        ...PAGES_PER_ROW.map((count) => ({
+          label: t(PER_ROW_LABEL[count]),
+          shortcut: PER_ROW_KEY[count],
+          disabled: !reading,
+          checked: reading && pagesPerRow() === count,
+          onSelect: () => setPagesPerRow(count),
+        })),
       ],
     },
     {
@@ -209,19 +269,82 @@ function applicationMenu() {
         {
           label: tabText('closeOtherTabs'),
           disabled: !several,
-          onSelect: () => closeOtherTabs(activeTab()),
+          onSelect: () => changeTabs(() => closeOtherTabs(untracked(activeTab))),
         },
       ],
     },
-  ]);
+  ] as Parameters<typeof Menu.setApplicationMenu>[0];
 }
 
-/** ⌘1 to ⌘8 show that tab, ⌘9 the last one, as in Safari and Finder. The Electron app gives
- * ⌘1, ⌘2 and ⌘3 to pages per row and ⌘9 to Fit Height, views this reader does not have yet; when
- * they come, these keys go to them. */
-function bindTabNumbers() {
-  for (let number = 1; number <= 9; number += 1)
-    keymap.bind(`mod+${number}`, () => selectTabAt(number === 9 ? Infinity : number - 1));
+/** Electron's View › Pages per Row: One Side ⌘1, Two Sides ⌘2, Quad Side ⌘3. Tabs keep only
+ * Control-Tab and Control-Shift-Tab, as in Electron, so ⌘1 to ⌘9 no longer pick a tab. */
+const PER_ROW_LABEL = { 1: 'oneSide', 2: 'twoSides', 4: 'quadSide' } as const;
+const PER_ROW_KEY: Record<PagesPerRow, string> = {
+  1: KEYS.onePage,
+  2: KEYS.twoPages,
+  4: KEYS.fourPages,
+};
+
+/** What the window showed last: the tab, and its document or none for the start page. */
+let shown: { tab: number; doc: string | null } | null = null;
+
+/** Whether the content being made opens a document in the tab that showed its start page, or goes
+ * back to the start page from a document. A tab switch is neither: Electron's tabs are windows,
+ * and changing them moves nothing. */
+function sceneChange(tab: Tab, doc: string | null): 'open' | 'close' | null {
+  const before = shown;
+  shown = { tab: tab.id, doc };
+  if (!before || before.tab !== tab.id) return null;
+  if (!before.doc && doc) return 'open';
+  if (before.doc && !doc) return 'close';
+  return null;
+}
+
+/** The reader, coming in as Electron opens a document: over 360 ms on its document curve, the
+ * pages grow from 97 % and fade in while the sidebar slides in from the left. */
+function ReaderScene(props: { tab: Tab; doc: () => PdfInfo }) {
+  const opening = sceneChange(props.tab, untracked(props.doc).id) === 'open';
+  if (opening) announceSidebarEntrance('document');
+  const motion = createMotion(
+    opening
+      ? {
+          initial: { opacity: 0, scale: 0.97 },
+          enter: {
+            duration: slow(DOCUMENT_OPEN_MS),
+            keyframes: {
+              opacity: [{ value: 0, easing: DOCUMENT_CURVE }, 1],
+              scale: [{ value: 0.97, easing: DOCUMENT_CURVE }, 1],
+            },
+          },
+        }
+      : {},
+  );
+  return (
+    <View testID="reader-scene" class="flex-1" style={motion.style}>
+      <ReaderView doc={props.doc} />
+    </View>
+  );
+}
+
+/** The start page, fading back in over Electron's 300 ms when the tab's document closes. */
+function LibraryScene(props: { tab: Tab }) {
+  const closing = sceneChange(props.tab, null) === 'close';
+  const motion = createMotion(
+    closing
+      ? {
+          initial: { opacity: 0 },
+          enter: {
+            duration: slow(DOCUMENT_CLOSE_MS),
+            keyframes: { opacity: [{ value: 0, easing: 'easeInOut' }, 1] },
+          },
+        }
+      : {},
+  );
+  return (
+    <View testID="library-scene" class="flex-1" style={motion.style}>
+      <LibraryView />
+    </View>
+  );
 }
 
 /** The active tab's content: its document, or its start page. A tab switch makes it again, so each
@@ -229,9 +352,9 @@ function bindTabNumbers() {
 function TabContent() {
   return (
     <Each of={[activeTab()]} key={(tab) => tab.id}>
-      {() => (
-        <If when={currentDocument()} else={<LibraryView />}>
-          {(doc) => <ReaderView doc={doc} />}
+      {(tab) => (
+        <If when={currentDocument()} else={<LibraryScene tab={tab()} />}>
+          {(doc) => <ReaderScene tab={tab()} doc={doc} />}
         </If>
       )}
     </Each>
@@ -240,22 +363,47 @@ function TabContent() {
 
 function App() {
   effect(applicationMenu);
-  bindTabNumbers();
   return (
-    <View testID="app" class="flex-1" onFileDrop={(event) => void openPaths(event.uris)}>
+    <View
+      testID="app"
+      class="flex-1"
+      style={{ backgroundColor: liquidGlass() ? 'transparent' : solid.chrome }}
+      onFileDrop={(event) => void openPaths(event.uris)}
+    >
       <TabContent />
       <Toolbar />
       <If when={settingsOpen()}>
         <SettingsPanel />
       </If>
+      <GlassMenu menu={appGlassMenu} />
       <If when={notice()}>
         {(text) => (
           <View
             role="alert"
             onPress={() => notice.set(null)}
-            class="absolute bottom-4 left-4 right-4 rounded-md bg-destructive px-4 py-3"
+            class="absolute bottom-4 left-4 right-4 px-4 py-3"
+            style={{
+              borderRadius: 20,
+              borderWidth: 1,
+              ...(liquidGlass()
+                ? {
+                    borderColor: glass.rim,
+                    backgroundColor: 'transparent',
+                    glassEffect: 'regular',
+                    glassTintColor: glass.fill,
+                    backdropFilter: 'blur(24px) saturate(140%)',
+                    boxShadow: `inset 0 1px 0 ${glass.rim}, ${glass.bannerShadow}`,
+                  }
+                : {
+                    borderColor: solid.border,
+                    backgroundColor: solid.surface,
+                    boxShadow: solid.shadow,
+                  }),
+            }}
           >
-            <Text class="text-sm text-white">{text()}</Text>
+            <Text class="text-sm" style={{ color: colors.text }}>
+              {text()}
+            </Text>
           </View>
         )}
       </If>

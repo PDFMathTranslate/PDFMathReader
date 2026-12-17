@@ -107,3 +107,111 @@ export const cards = adaptive(
     divider: 'rgba(179,179,184,0.4)',
   },
 );
+
+/** The Electron app's Liquid Glass chrome (`liquid-glass.css`, `liquid-glass-details.css`,
+ * `progressive-titlebar.css`), light and dark: the `--reader-glass-*` material of the floating
+ * capsules and error banner, the toolbar's control lenses, the sidebar switch and the progressive
+ * titlebar's tint. */
+export const glass = adaptive(
+  {
+    fill: 'rgba(250,250,252,0.72)',
+    rim: 'rgba(255,255,255,0.78)',
+    shadow: '0 4px 18px rgba(0,0,0,0.09)',
+    bannerShadow: '0 6px 22px rgba(0,0,0,0.13)',
+    lens: 'linear-gradient(180deg, rgba(255,255,255,0.62), rgba(255,255,255,0.18))',
+    lensEdge: 'rgba(128,128,128,0.17)',
+    lensShadow: 'inset 0 1px 0 rgba(255,255,255,0.9), 0 1px 3px rgba(0,0,0,0.04)',
+    lensHover: 'rgba(255,255,255,0.36)',
+    pressed: 'rgba(0,122,255,0.18)',
+    switchFill: 'rgba(255,255,255,0.28)',
+    switchEdge: 'rgba(255,255,255,0.66)',
+    switchShadow:
+      'inset 0 0 0 1px rgba(255,255,255,0.46), inset 0 1px 0 rgba(255,255,255,0.72), 0 2px 10px rgba(0,0,0,0.08)',
+    switchThumb: 'rgba(255,255,255,0.62)',
+    switchThumbShadow:
+      'inset 0 0 0 1px rgba(255,255,255,0.6), inset 0 1px 0 rgba(255,255,255,0.86), 0 1px 3px rgba(0,0,0,0.12)',
+    titlebarTint:
+      'linear-gradient(to bottom, rgba(250,250,252,0.48), rgba(250,250,252,0.18) 60%, rgba(250,250,252,0))',
+  },
+  {
+    fill: 'rgba(38,38,42,0.82)',
+    rim: 'rgba(255,255,255,0.18)',
+    shadow: '0 4px 18px rgba(0,0,0,0.09)',
+    bannerShadow: '0 6px 22px rgba(0,0,0,0.13)',
+    lens: 'linear-gradient(180deg, rgba(255,255,255,0.12), rgba(255,255,255,0.04))',
+    lensEdge: 'rgba(255,255,255,0.18)',
+    lensShadow: 'inset 0 1px 0 rgba(255,255,255,0.2), 0 1px 3px rgba(0,0,0,0.12)',
+    lensHover: 'rgba(255,255,255,0.36)',
+    pressed: 'rgba(10,132,255,0.18)',
+    switchFill: 'rgba(255,255,255,0.11)',
+    switchEdge: 'rgba(255,255,255,0.22)',
+    switchShadow:
+      'inset 0 0 0 1px rgba(255,255,255,0.15), inset 0 1px 0 rgba(255,255,255,0.25), 0 2px 10px rgba(0,0,0,0.28)',
+    switchThumb: 'rgba(255,255,255,0.2)',
+    switchThumbShadow:
+      'inset 0 0 0 1px rgba(255,255,255,0.2), inset 0 1px 0 rgba(255,255,255,0.34), 0 1px 3px rgba(0,0,0,0.24)',
+    titlebarTint:
+      'linear-gradient(to bottom, rgba(28,28,32,0.48), rgba(28,28,32,0.18) 60%, rgba(28,28,32,0))',
+  },
+);
+
+/** The Electron app's overlay materials, light and dark: the annotation palette and comment
+ * popovers (`--annotation-*` in `ReadingAnnotations.vue` and `liquid-glass-details.css`), the
+ * glass context menu (`glass-context-menu.css`) and the popovers' shadow
+ * (`liquid-glass-popovers.css`). Fills are the CSS ones; on macOS 26 they tint real glass. */
+export const overlayGlass = adaptive(
+  {
+    surface: 'rgba(255,255,255,0.54)',
+    surfaceRim: 'rgba(255,255,255,0.7)',
+    innerEdge: 'rgba(255,255,255,0.82)',
+    surfaceShadow: '0 7px 20px rgba(0,0,0,0.12), 0 1px 3px rgba(0,0,0,0.07)',
+    popoverShadow: '0 7px 24px rgba(0,0,0,0.13)',
+    menuShadow: '0 10px 30px rgba(0,0,0,0.18)',
+    text: '#1d1d1f',
+    secondary: 'rgba(29,29,31,0.68)',
+    hover: 'rgba(0,0,0,0.075)',
+    divider: 'rgba(0,0,0,0.14)',
+    field: 'rgba(255,255,255,0.42)',
+    fieldBorder: 'rgba(0,0,0,0.14)',
+  },
+  {
+    surface: 'rgba(45,45,48,0.72)',
+    surfaceRim: 'rgba(255,255,255,0.2)',
+    innerEdge: 'rgba(255,255,255,0.24)',
+    surfaceShadow: '0 8px 22px rgba(0,0,0,0.28), 0 2px 5px rgba(0,0,0,0.18)',
+    popoverShadow: '0 8px 26px rgba(0,0,0,0.28)',
+    menuShadow: '0 10px 30px rgba(0,0,0,0.18)',
+    text: 'rgba(255,255,255,0.94)',
+    secondary: 'rgba(255,255,255,0.68)',
+    hover: 'rgba(255,255,255,0.1)',
+    divider: 'rgba(255,255,255,0.16)',
+    field: 'rgba(0,0,0,0.18)',
+    fieldBorder: 'rgba(255,255,255,0.16)',
+  },
+);
+
+/** The Electron app's solid fallbacks for its glass, light and dark, used while `liquidGlass()`
+ * (`settings/preferences.ts`) is off: `[data-reduce-transparency='true']` in `controls.css` (the
+ * chrome's `#fcfcfc` / `#28282b`, the sidebar's `#edeceb`) and the solid material of
+ * `liquid-glass-details.css` and `liquid-glass-popovers.css` (`--chrome-solid`, an edge of
+ * `--text` at 28–34 %). */
+export const solid = adaptive(
+  {
+    chrome: '#fcfcfc',
+    sidebar: '#edeceb',
+    surface: '#f7f7f9',
+    palette: '#f5f5f7',
+    border: 'rgba(29,29,31,0.28)',
+    innerEdge: 'rgba(29,29,31,0.2)',
+    shadow: '0 6px 20px rgba(0,0,0,0.12)',
+  },
+  {
+    chrome: '#28282b',
+    sidebar: '#28282b',
+    surface: '#2c2c2e',
+    palette: '#2c2c2e',
+    border: 'rgba(241,241,243,0.34)',
+    innerEdge: 'rgba(241,241,243,0.2)',
+    shadow: '0 6px 20px rgba(0,0,0,0.32)',
+  },
+);

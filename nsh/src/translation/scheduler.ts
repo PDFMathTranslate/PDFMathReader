@@ -3,6 +3,11 @@ import { Pdf } from 'pdf-native';
 import {
   BackendError,
   errorMessage,
+  type EngineId,
+  mathLayout,
+  mathPage,
+  type MathParagraph,
+  mathProgress,
   pageLayout,
   registerDocument,
   translateText,
@@ -14,6 +19,7 @@ import {
   translationScope,
   type TranslationProfile,
 } from '../settings/preferences';
+import { activeEngine, kernelService } from './engines';
 import { translatingPages } from './state';
 
 /** Paragraphs with fewer letters than this stay as they are. */
@@ -36,22 +42,39 @@ function scope(): { ahead: number; behind: number } {
   return untracked(translationScope);
 }
 
+/** A page the Fast or Precise kernel translated: a one-page library document
+ * (`Pdf.importTranslatedPage`) drawn in place of the page, as Electron's
+ * reader draws the kernel's PDF instead of the original, and its paragraphs. */
+export interface MathTranslation {
+  docId: string;
+  paragraphs: MathParagraph[];
+  cached: boolean;
+  model: string;
+}
+
 /** What is known of one page in one language: its paragraph boxes and the
- * translations that came back, by paragraph id. */
+ * translations that came back, by paragraph id (`pdf_inspector`), or the
+ * kernel's translated page (`math`) and, while the kernel works, how far it
+ * is (`progress`, 0 to 1). */
 export interface PageTranslation {
   paragraphs: LayoutParagraph[];
   translations: Record<number, string>;
+  math?: MathTranslation;
+  progress?: number;
+  error?: string;
 }
 
-/** One page's translation in one language with one translation profile
- * (source language and service), shared by every layer showing that page and
- * kept for the session. */
+/** One page's translation in one language with one kernel and translation
+ * profile (source language and service), shared by every layer showing that
+ * page and kept for the session. */
 export interface PageJob {
   readonly key: string;
   readonly docId: string;
   readonly index: number;
   readonly heightPt: number;
   readonly language: string;
+  /** The kernel that translates it (`activeEngine` when the job was made). */
+  readonly engine: EngineId;
   /** The settings the job's requests carry, as they were when it was made. */
   readonly profile: TranslationProfile;
   readonly state: Signal<PageTranslation>;
@@ -94,11 +117,13 @@ export function setCurrentPage(index: number): void {
 }
 
 /** The shared job for a page in a language, made on first use. It reads the
- * translation settings: called inside a computed, changing the source
- * language or the service hands out a new job, keyed by them. */
+ * translation settings and the kernel: called inside a computed, changing
+ * the source language, the service or the kernel hands out a new job, keyed
+ * by them. */
 export function pageJob(docId: string, index: number, heightPt: number, language: string): PageJob {
   const profile = translationProfile();
-  const key = `${docId}:${index}:${language}:${profile.key}`;
+  const engine = activeEngine();
+  const key = `${docId}:${index}:${language}:${engine}:${profile.key}`;
   let job = jobs.get(key);
   if (!job) {
     job = {
@@ -107,6 +132,7 @@ export function pageJob(docId: string, index: number, heightPt: number, language
       index,
       heightPt,
       language,
+      engine,
       profile: { ...profile, language },
       state: signal<PageTranslation>({ paragraphs: [], translations: {} }),
       users: 0,
@@ -243,6 +269,78 @@ async function translateParagraphs(job: PageJob, documentId: string, signal: Abo
   await Promise.all(Array.from({ length: paragraphConcurrency() }, worker));
 }
 
+function progressId(): string {
+  const bytes = new Uint8Array(12);
+  crypto.getRandomValues(bytes);
+  return `page-${Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+
+/** Translates the page with the Fast or Precise kernel as Electron's
+ * `math-translation.mjs` does: the cache first, then the kernel, polling its
+ * progress; the translated page is kept as a document and drawn instead. */
+async function translateWithKernel(
+  job: PageJob,
+  engine: Exclude<EngineId, 'pdf_inspector'>,
+  documentId: string,
+  signal: AbortSignal,
+): Promise<void> {
+  const profile = requestProfile(job);
+  const options = {
+    sourceLanguage: profile.sourceLanguage,
+    translationService: await kernelService(engine, profile.translationService),
+    reuseTranslations: profile.reuseTranslations,
+    threads: profile.concurrency,
+    pageLimit: pageConcurrency(),
+  };
+  const page = job.index + 1;
+  let result = await mathPage(
+    documentId,
+    engine,
+    page,
+    job.language,
+    { ...options, cacheOnly: true },
+    signal,
+  );
+  if (!result) {
+    const id = progressId();
+    const timer = setInterval(() => {
+      void mathProgress(id, signal).then(
+        (progress) => {
+          if (!progress || signal.aborted) return;
+          const fraction =
+            typeof progress.percent === 'number'
+              ? progress.percent / 100
+              : progress.completed / progress.total;
+          if (Number.isFinite(fraction))
+            job.state.update((state) => ({ ...state, progress: Math.min(1, fraction) }));
+        },
+        () => {},
+      );
+    }, 500);
+    try {
+      job.state.update((state) => ({ ...state, progress: 0 }));
+      result = await mathPage(
+        documentId,
+        engine,
+        page,
+        job.language,
+        { ...options, cacheOnly: false, progressId: id },
+        signal,
+      );
+    } finally {
+      clearInterval(timer);
+    }
+  }
+  if (!result) throw new Error('The kernel returned no page.');
+  const [info, paragraphs] = await Promise.all([
+    Pdf.importTranslatedPage(result.pdf),
+    mathLayout(result.layoutKey, signal).catch(() => []),
+  ]);
+  const math = { docId: info.id, paragraphs, cached: result.cached, model: result.model };
+  job.state.update((state) => ({ ...state, math, progress: undefined, error: undefined }));
+  changed(job);
+}
+
 async function run(job: PageJob): Promise<void> {
   const controller = new AbortController();
   job.controller = controller;
@@ -251,6 +349,18 @@ async function run(job: PageJob): Promise<void> {
   try {
     let documentId = await backendDocument(job.docId);
     if (controller.signal.aborted) return;
+    if (job.engine !== 'pdf_inspector') {
+      try {
+        await translateWithKernel(job, job.engine, documentId, controller.signal);
+      } catch (error) {
+        if (!(error instanceof BackendError && error.status === 404)) throw error;
+        documents.delete(job.docId);
+        documentId = await backendDocument(job.docId);
+        await translateWithKernel(job, job.engine, documentId, controller.signal);
+      }
+      job.finished = true;
+      return;
+    }
     if (!job.laidOut) {
       let paragraphs: LayoutParagraph[];
       try {
@@ -273,6 +383,8 @@ async function run(job: PageJob): Promise<void> {
       job.retried = true;
       documents.delete(job.docId);
     } else job.finished = true;
+    if (job.engine !== 'pdf_inspector')
+      job.state.update((state) => ({ ...state, progress: undefined, error: errorMessage(error) }));
     console.warn(`Page ${job.index + 1} was not translated: ${errorMessage(error)}`);
   } finally {
     job.controller = null;

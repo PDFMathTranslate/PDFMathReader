@@ -1,8 +1,12 @@
 import {
+  batch,
+  cleanup,
   computed,
+  createAnimatedValue,
   effect,
   List,
   type ListRef,
+  reduceMotion,
   Scroll,
   type ScrollRef,
   signal,
@@ -11,17 +15,21 @@ import {
   type ViewRef,
 } from 'nsh';
 import type { PdfInfo } from 'pdf-native';
+import { type Frame, setReaderPageFrames } from '../gallery/flight';
 import { GalleryView } from '../gallery/GalleryView';
 import { SearchBar } from '../search/SearchBar';
 import {
   activeTab,
   currentPage,
+  type LayoutChange,
   PAGE_FRAME,
+  pageAreaHeight,
   pageAreaWidth,
   pageScale,
   type ScrollPosition,
-  pageStep,
   setEdgeScroller,
+  releaseLayoutChanger,
+  setLayoutChanger,
   setPageNavigator,
   showPage,
   sidebarVisible,
@@ -30,7 +38,7 @@ import {
 import { Sidebar } from '../shell/Sidebar';
 import { fills, PAGE_GUTTER } from '../shell/theme';
 import { createToolsVisibility, FloatingTools } from './FloatingTools';
-import { viewMode } from './mode';
+import { pagesPerRow, viewMode } from './mode';
 import { PageView } from './PageView';
 import type { PageGeometry } from './types';
 
@@ -41,13 +49,104 @@ const EDGE_SPEED = 24;
 /** Where a revealed point lands: 35% down the page area and a quarter across, as in Electron. */
 const REVEAL_DOWN = 0.35;
 const REVEAL_ACROSS = 0.25;
-
-interface PageRow extends PageGeometry {
-  key: string;
-}
+/** Electron's `animatePageScroll`: 300 ms along a smoothstep, no overshoot. */
+const PAGE_JUMP_MS = 300;
+/** Electron's `captureLayoutMotion`, which morphs the current page into its new frame when the
+ * fit or the pages per row change. */
+const LAYOUT_MS = 300;
+const LAYOUT_EASING: [number, number, number, number] = [0.22, 0.75, 0.2, 1];
+/** Electron's `zoomKeyframes`: the scale at these points of a zoom, linear between them. */
+const ZOOM_OFFSETS = [0, 0.18, 0.5, 0.82, 1];
 
 const clamp = (value: number, low: number, high: number) =>
   Math.max(low, Math.min(Math.max(low, high), value));
+const smoothstep = (value: number) => {
+  const t = clamp(value, 0, 1);
+  return t * t * (3 - 2 * t);
+};
+
+/** Electron's `zoomAnimationDuration`: 140–360 ms, longer for larger zoom steps. */
+const zoomDuration = (ratio: number) =>
+  Math.min(360, Math.max(140, 150 + Math.abs(Math.log(ratio)) * 140));
+/** Electron's `zoomScaleAt`: the transform scale at `progress` of a zoom whose new pages are
+ * `ratio` times the size of the old ones, moving smoothly in log scale. */
+const zoomScaleAt = (ratio: number, progress: number) =>
+  Math.exp(Math.log(ratio) * (1 - smoothstep(progress)));
+
+/** One row of the reader: `pagesPerRow` pages side by side, top-aligned, a gutter apart and
+ * centred together, as Electron's `buildReaderLayout` lays out vertical rows. */
+interface PageRow {
+  key: string;
+  start: number;
+  pages: PageGeometry[];
+  /** The row's pages with their frames and the gutters between them. */
+  width: number;
+  /** Its tallest page with its frame. */
+  height: number;
+}
+
+function buildRows(doc: PdfInfo, scale: number, count: number): PageRow[] {
+  const rows: PageRow[] = [];
+  for (let start = 0; start < doc.pages.length; start += count) {
+    const pages = doc.pages.slice(start, start + count).map((size, offset) => ({
+      docId: doc.id,
+      index: start + offset,
+      widthPt: size.width,
+      heightPt: size.height,
+      scale,
+    }));
+    rows.push({
+      key: `${doc.id}:${count}:${start}`,
+      start,
+      pages,
+      width:
+        pages.reduce((sum, page) => sum + page.widthPt * scale + PAGE_FRAME, 0) +
+        (pages.length - 1) * PAGE_GUTTER,
+      height: Math.max(...pages.map((page) => page.heightPt * scale + PAGE_FRAME)),
+    });
+  }
+  return rows;
+}
+
+/** How far the list advances per row: the row and the gutter under it. */
+const rowStep = (rows: PageRow[], index: number) => (rows[index]?.height ?? 0) + PAGE_GUTTER;
+
+/** Where row `target`'s top is, in points down from the top of the list's viewport, when the
+ * viewport starts at `position`. */
+function rowTop(rows: PageRow[], position: ScrollPosition, target: number): number {
+  let top = -position.offset;
+  for (let index = position.index; index < target; index++) top += rowStep(rows, index);
+  for (let index = target; index < position.index; index++) top -= rowStep(rows, index);
+  return top;
+}
+
+/** The left edge of page `index`'s frame across the pages' full width `width`. */
+function pageLeft(rows: PageRow[], width: number, index: number, count: number): number {
+  const row = rows[Math.floor(index / count)];
+  if (!row) return 0;
+  let left = (width - row.width) / 2;
+  for (const page of row.pages) {
+    if (page.index === index) break;
+    left += page.widthPt * page.scale + PAGE_FRAME + PAGE_GUTTER;
+  }
+  return left;
+}
+
+/** The pages' width with their gutters: wider than the page area, the pages scroll sideways. */
+const fullWidth = (rows: PageRow[], shown: number) =>
+  Math.max(shown, Math.max(0, ...rows.map((row) => row.width)) + 2 * PAGE_GUTTER);
+
+/** The size most rows have, which the list assumes for rows it has not measured, so offsets past
+ * them (a page jump's glide, the scroll bar) come out right for documents of one page size. */
+function typicalHeight(rows: PageRow[]): number {
+  if (!rows.length) return 800;
+  const heights = rows.map((row) => row.height).sort((a, b) => a - b);
+  return heights[Math.floor(heights.length / 2)];
+}
+
+/** The page area that registered the gallery's page frames last; a snapshot an unmounted one
+ * leaves is cleared only while no other has registered since. */
+let framesOwner = 0;
 
 function PageArea(props: { doc: () => PdfInfo }) {
   let list: ListRef | undefined;
@@ -59,67 +158,260 @@ function PageArea(props: { doc: () => PdfInfo }) {
   let scrollY = 0;
   let eventMaxY: number | null = null;
   let measuring = 0;
-  let scrollX = 0;
+  const scrollX = signal(0);
   const viewport = signal({ width: 0, height: 0 });
   const tools = createToolsVisibility();
-  const rows = computed<PageRow[]>(() =>
-    props.doc().pages.map((size, index) => ({
-      key: `${props.doc().id}:${index}`,
-      docId: props.doc().id,
-      index,
-      widthPt: size.width,
-      heightPt: size.height,
-      scale: pageScale(),
-    })),
-  );
+  const rows = computed(() => buildRows(props.doc(), pageScale(), pagesPerRow()));
   const visibleHeight = () => Math.max(0, viewport().height - toolbarHeight());
-  /** The pages' width with their gutters: wider than the page area, the pages scroll sideways. */
-  const contentWidth = computed(() => {
-    const widest = Math.max(...props.doc().pages.map((page) => page.width), 0);
-    return Math.max(viewport().width, widest * pageScale() + PAGE_FRAME + 2 * PAGE_GUTTER);
-  });
+  const contentWidth = computed(() => fullWidth(rows(), viewport().width));
   const wide = () => contentWidth() > viewport().width + 0.5;
-  /** The list's last scroll offset as it reported it, else the length of the measured pages. */
+  /** The list's last scroll offset as it reported it, else the length of the measured rows. */
   const maxScrollY = () => {
     if (eventMaxY !== null) return eventMaxY;
     let length = toolbarHeight() + PAGE_GUTTER;
-    for (let index = 0; index < rows().length; index++) length += pageStep(props.doc(), index);
+    for (let index = 0; index < rows().length; index++) length += rowStep(rows(), index);
     return Math.max(0, length - viewport().height);
   };
+  /** Where the list's viewport starts: as last measured, else at the current page's row. */
+  const position = (): ScrollPosition =>
+    tab.scrollPosition ?? {
+      index: Math.floor(untracked(currentPage) / untracked(pagesPerRow)),
+      offset: -(untracked(toolbarHeight) + PAGE_GUTTER),
+    };
 
+  const moveAcross = (x: number) => {
+    scrollX.set(x);
+    scroller?.scrollTo({ x, animated: false });
+  };
+
+  /** The across offset a layout change chose, which the width follower below leaves alone. */
+  let placedWidth: number | null = null;
   let lastWidth = 0;
   effect(() => {
     const width = contentWidth();
     const shown = untracked(viewport).width;
-    if (lastWidth > 0 && width !== lastWidth && shown > 0) {
-      const x = clamp(((scrollX + shown / 2) * width) / lastWidth - shown / 2, 0, width - shown);
-      scrollX = x;
-      queueMicrotask(() => scroller?.scrollTo({ x, animated: false }));
+    if (placedWidth === width) placedWidth = null;
+    else if (lastWidth > 0 && width !== lastWidth && shown > 0) {
+      const x = clamp(
+        ((untracked(scrollX) + shown / 2) * width) / lastWidth - shown / 2,
+        0,
+        width - shown,
+      );
+      queueMicrotask(() => moveAcross(x));
     }
     lastWidth = width;
   });
 
-  /** Scrolls by page and points into it rather than to a content offset: the list resolves it
-   * natively, rows it has not measured yet included, and follows the page as they are measured. */
-  const navigate = (index: number, offsetPt?: number, leftPt?: number) => {
+  /** The reader's transform while a zoom or a layout change animates. */
+  const motionScale = createAnimatedValue(1);
+  const motionX = createAnimatedValue(0);
+  const motionY = createAnimatedValue(0);
+  const settle = () => {
+    motionScale.set(1);
+    motionX.set(0);
+    motionY.set(0);
+  };
+
+  let glide = 0;
+  let gliding = false;
+  const stopGlide = () => {
+    if (glide) cancelAnimationFrame(glide);
+    glide = 0;
+    gliding = false;
+  };
+
+  /** Glides the list so row `target`'s top ends `viewOffset` points down the viewport, as
+   * Electron's `animatePageScroll`; the last frame scrolls to the row itself, which the list
+   * resolves exactly whatever it has measured. */
+  const glideTo = (target: number, viewOffset: number) => {
+    stopGlide();
+    const from = scrollY;
+    const to = clamp(from + rowTop(rows(), position(), target) - viewOffset, 0, maxScrollY());
+    if (Math.abs(to - from) < 0.5) {
+      list?.scrollToIndex({ index: target, viewPosition: 0, viewOffset, animated: false });
+      return;
+    }
+    gliding = true;
+    let start: number | undefined;
+    const tick = (now: number) => {
+      start ??= now;
+      const progress = Math.min(1, (now - start) / PAGE_JUMP_MS);
+      if (progress < 1) {
+        list?.scrollToOffset({
+          offset: from + (to - from) * smoothstep(progress),
+          animated: false,
+        });
+        glide = requestAnimationFrame(tick);
+        return;
+      }
+      glide = 0;
+      gliding = false;
+      list?.scrollToIndex({ index: target, viewPosition: 0, viewOffset, animated: false });
+    };
+    glide = requestAnimationFrame(tick);
+  };
+
+  /** Scrolls by row and points into it rather than to a content offset: the list resolves it
+   * natively, rows it has not measured yet included, and follows the row as they are measured. */
+  const navigate = (index: number, offsetPt?: number, leftPt?: number, animate = false) => {
     const scale = pageScale();
+    const count = pagesPerRow();
+    const row = Math.floor(index / count);
     const viewOffset =
       offsetPt === undefined
         ? toolbarHeight() + PAGE_GUTTER
         : toolbarHeight() + REVEAL_DOWN * visibleHeight() - PAGE_FRAME / 2 - offsetPt * scale;
-    list?.scrollToIndex({ index, viewPosition: 0, viewOffset, animated: false });
-    const page = props.doc().pages[index];
-    if (leftPt === undefined || !page || !wide()) return;
-    const left = (contentWidth() - page.width * scale - PAGE_FRAME) / 2 + PAGE_FRAME / 2;
-    const x = clamp(
-      left + leftPt * scale - REVEAL_ACROSS * viewport().width,
-      0,
-      contentWidth() - viewport().width,
+    if (animate && !reduceMotion() && !restoring) glideTo(row, viewOffset);
+    else {
+      stopGlide();
+      list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset, animated: false });
+    }
+    if (leftPt === undefined || !wide()) return;
+    const left = pageLeft(rows(), contentWidth(), index, count) + PAGE_FRAME / 2;
+    moveAcross(
+      clamp(
+        left + leftPt * scale - REVEAL_ACROSS * viewport().width,
+        0,
+        contentWidth() - viewport().width,
+      ),
     );
-    scrollX = x;
-    scroller?.scrollTo({ x, animated: false });
   };
   setPageNavigator(navigate);
+
+  /** A zoom, fit or pages-per-row change, kept in place and animated as Electron's reader does:
+   * a zoom keeps the current page's top where it is and the point of it at the middle of the page
+   * area, and scales the pages there (`startZoomMotion`); a fit keeps the line of the current
+   * page at the top of the page area (`applyFit`); new pages per row put the current page's row at
+   * the top (`go`). Fits and rows morph the current page from its old frame (`captureLayoutMotion`). */
+  const changeLayout = (kind: LayoutChange, apply: () => void) => {
+    const doc = untracked(props.doc);
+    const page = untracked(currentPage);
+    const size = doc.pages[page];
+    const shown = untracked(viewport).width;
+    if (!size || shown <= 0 || restoring) {
+      batch(apply);
+      return;
+    }
+    stopGlide();
+    settle();
+    const before = {
+      scale: untracked(pageScale),
+      count: untracked(pagesPerRow),
+      rows: untracked(rows),
+      width: untracked(contentWidth),
+      x: untracked(scrollX),
+    };
+    const top0 = rowTop(before.rows, position(), Math.floor(page / before.count));
+    const left0 = pageLeft(before.rows, before.width, page, before.count) - before.x;
+    const width0 = size.width * before.scale + PAGE_FRAME;
+    const height0 = size.height * before.scale + PAGE_FRAME;
+    batch(apply);
+    const scale = untracked(pageScale);
+    const count = untracked(pagesPerRow);
+    if (Math.abs(scale - before.scale) < 0.00001 && count === before.count) return;
+    tab.scrollPosition = null;
+    const after = buildRows(doc, scale, count);
+    const width = fullWidth(after, shown);
+    const width1 = size.width * scale + PAGE_FRAME;
+    const height1 = size.height * scale + PAGE_FRAME;
+    const visibleTop = untracked(toolbarHeight);
+    let top1: number;
+    let left1: number;
+    if (kind === 'rows') {
+      top1 = visibleTop + PAGE_GUTTER;
+      left1 = PAGE_GUTTER;
+    } else {
+      const lineY = kind === 'fit' ? Math.max(top0, visibleTop) : top0;
+      top1 = lineY - ((lineY - top0) / height0) * height1;
+      const pointX = clamp(shown / 2, left0, left0 + width0);
+      left1 = pointX - ((pointX - left0) / width0) * width1;
+    }
+    const contentLeft = pageLeft(after, width, page, count);
+    const x = clamp(contentLeft - left1, 0, width - shown);
+    placedWidth = width;
+    moveAcross(x);
+    const row = Math.floor(page / count);
+    list?.scrollToIndex({ index: row, viewPosition: 0, viewOffset: top1, animated: false });
+    if (untracked(reduceMotion)) return;
+    const ratio = width0 / width1;
+    // The transform scales about the view's centre, as AppKit keeps it: mapping the page's new
+    // frame onto its old one (`old = shift + ratio · new`) takes a translation of
+    // `shift - centre · (1 - ratio)`, which shrinks with `1 - scale` as the scale reaches 1.
+    const shiftX = left0 + x - ratio * contentLeft - (width / 2) * (1 - ratio);
+    const shiftY = top0 - ratio * top1 - (untracked(viewport).height / 2) * (1 - ratio);
+    if (kind === 'zoom') {
+      const duration = zoomDuration(ratio);
+      const frames = (end: number) =>
+        ZOOM_OFFSETS.map((offset) => {
+          const scaleAt = zoomScaleAt(ratio, offset);
+          const share = Math.abs(1 - ratio) < 1e-6 ? 0 : (1 - scaleAt) / (1 - ratio);
+          return { offset, value: end === 1 ? scaleAt : end * share };
+        });
+      void motionScale.keyframes(frames(1), { duration, easing: 'linear' });
+      void motionX.keyframes(frames(shiftX), { duration, easing: 'linear' });
+      void motionY.keyframes(frames(shiftY), { duration, easing: 'linear' });
+    } else {
+      const timing = { duration: LAYOUT_MS, easing: LAYOUT_EASING };
+      void motionScale.keyframes([ratio, 1], timing);
+      void motionX.keyframes([shiftX, 0], timing);
+      void motionY.keyframes([shiftY, 0], timing);
+    }
+  };
+  setLayoutChanger(changeLayout);
+
+  /** Where page `index`'s image is in the page area now, as the gallery's flight starts from:
+   * from the row the list measured at the viewport's top, the rows above it laid out as the list
+   * lays them, and the sideways scroll; `null` while the page is off screen (not mounted). */
+  const frameOf =
+    (geometry: {
+      rows: PageRow[];
+      count: number;
+      width: number;
+      x: number;
+      at: ScrollPosition;
+      shown: { width: number; height: number };
+    }) =>
+    (index: number): Frame | null => {
+      const page = geometry.rows[Math.floor(index / geometry.count)]?.pages.find(
+        (each) => each.index === index,
+      );
+      if (!page) return null;
+      const frame = {
+        x:
+          pageLeft(geometry.rows, geometry.width, index, geometry.count) -
+          geometry.x +
+          PAGE_FRAME / 2,
+        y: rowTop(geometry.rows, geometry.at, Math.floor(index / geometry.count)) + PAGE_FRAME / 2,
+        width: page.widthPt * page.scale,
+        height: page.heightPt * page.scale,
+      };
+      const visible =
+        frame.x < geometry.shown.width &&
+        frame.x + frame.width > 0 &&
+        frame.y < geometry.shown.height &&
+        frame.y + frame.height > 0;
+      return visible ? frame : null;
+    };
+  const geometryNow = () => ({
+    rows: untracked(rows),
+    count: untracked(pagesPerRow),
+    width: untracked(contentWidth),
+    x: untracked(scrollX),
+    at: position(),
+    shown: untracked(viewport),
+  });
+  const owner = ++framesOwner;
+  setReaderPageFrames((index) => frameOf(geometryNow())(index));
+  cleanup(() => {
+    stopGlide();
+    releaseLayoutChanger(changeLayout);
+    // The gallery that replaces the pages asks where its page was after they unmount: leave
+    // their last geometry for it, and clear it a second later unless another reader came.
+    setReaderPageFrames(frameOf(geometryNow()));
+    setTimeout(() => {
+      if (framesOwner === owner) setReaderPageFrames(null);
+    }, 1000);
+  });
 
   let edge: { pageY: number; onScroll?: (deltaY: number) => void } | null = null;
   let areaTop: number | null = null;
@@ -163,18 +455,25 @@ function PageArea(props: { doc: () => PdfInfo }) {
     });
   });
 
-  /** The page the reader shows: the last one whose top is above a line a quarter down the pages,
-   * counted from where the list says its viewport starts. */
-  const pageAt = (position: ScrollPosition) => {
+  /** The page the reader shows: in the last row whose top is above a line a quarter down the
+   * pages, counted from where the list says its viewport starts; the current page while it is in
+   * that row (a search match or a jump on the row's second page keeps it), else the row's first. */
+  const pageAt = (at: ScrollPosition) => {
     const line = toolbarHeight() + PAGE_GUTTER + 0.25 * visibleHeight();
-    let index = position.index;
-    let top = -position.offset;
-    while (index + 1 < rows().length && top + pageStep(props.doc(), index) <= line) {
-      top += pageStep(props.doc(), index);
+    let index = at.index;
+    let top = -at.offset;
+    while (index + 1 < rows().length && top + rowStep(rows(), index) <= line) {
+      top += rowStep(rows(), index);
       index += 1;
     }
-    return index;
+    const count = pagesPerRow();
+    const current = untracked(currentPage);
+    return Math.floor(current / count) === index ? current : index * count;
   };
+
+  /** Pages wider than the page area put the list's scroll bar at the right of their full width;
+   * this inset brings it back to the right edge of the page area as the pages scroll sideways. */
+  const barInset = () => (wide() ? Math.max(0, contentWidth() - viewport().width - scrollX()) : 0);
 
   return (
     <View
@@ -186,6 +485,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
         areaTop = null;
         viewport.set({ width: event.bounds.size.width, height: event.bounds.size.height });
         pageAreaWidth.set(event.bounds.size.width);
+        pageAreaHeight.set(event.bounds.size.height);
       }}
     >
       <If when={viewport().width > 0}>
@@ -195,24 +495,33 @@ function PageArea(props: { doc: () => PdfInfo }) {
           horizontal
           scrollable={wide()}
           class="flex-1"
-          onScroll={(event) => (scrollX = event.offset.x)}
+          onScroll={(event) => scrollX.set(event.offset.x)}
         >
-          <View style={{ width: contentWidth(), height: viewport().height }}>
+          <View
+            testID="pages-motion"
+            style={{
+              width: contentWidth(),
+              height: viewport().height,
+              translate: [motionX, motionY],
+              scale: motionScale,
+            }}
+          >
             <List
               testID="pages"
               ref={(node) => (list = node)}
               class="flex-1"
               each={rows()}
               keyExtractor={(row) => row.key}
-              estimatedItemSize={800}
+              estimatedItemSize={typicalHeight(rows())}
+              scrollbarInset={{ right: barInset() }}
               onLayout={() => {
                 if (!restoring) return;
                 restoring = false;
-                const position = tab.scrollPosition;
-                if (position)
+                const at = tab.scrollPosition;
+                if (at)
                   list?.scrollToIndex({
-                    index: position.index,
-                    viewOffset: -position.offset,
+                    index: at.index,
+                    viewOffset: -at.offset,
                     animated: false,
                   });
                 else navigate(startPage);
@@ -224,6 +533,7 @@ function PageArea(props: { doc: () => PdfInfo }) {
                 gap: PAGE_GUTTER,
                 alignItems: 'center',
               }}
+              onScrollDragStart={stopGlide}
               onScroll={(event) => {
                 scrollY = event.offset.y;
                 eventMaxY = Math.max(0, event.contentSize.height - event.size.height);
@@ -233,15 +543,21 @@ function PageArea(props: { doc: () => PdfInfo }) {
                   event.offset.y > 0 &&
                   event.offset.y + event.size.height >= event.contentSize.height - 1;
                 const ticket = ++measuring;
-                void list?.measureScrollPosition().then((position) => {
-                  if (!position || ticket !== measuring) return;
-                  tab.scrollPosition = position;
-                  if (untracked(activeTab) === tab)
-                    showPage(end ? rows().length - 1 : pageAt(position));
+                void list?.measureScrollPosition().then((at) => {
+                  if (!at || ticket !== measuring) return;
+                  tab.scrollPosition = at;
+                  if (gliding || untracked(activeTab) !== tab) return;
+                  showPage(end ? props.doc().pages.length - 1 : pageAt(at));
                 });
               }}
             >
-              {(row) => <PageView page={row} />}
+              {(row) => (
+                <View style={{ flexDirection: 'row', alignItems: 'flex-start', gap: PAGE_GUTTER }}>
+                  {[0, 1, 2, 3].map((slot) => (
+                    <If when={row().pages[slot]}>{(page) => <PageView page={page} />}</If>
+                  ))}
+                </View>
+              )}
             </List>
           </View>
         </Scroll>

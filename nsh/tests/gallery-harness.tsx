@@ -6,6 +6,7 @@ import { GalleryView } from '../src/gallery/GalleryView';
 import { library } from '../src/library';
 import { viewMode } from '../src/reader/mode';
 import { currentDocument, currentPage, openFromLibrary } from '../src/session';
+import { appGlassMenu, GlassMenu } from '../src/ui-glass';
 import { samplePdf } from './sample-pdf';
 
 /** The page gallery over a generated five-page document whose pages read `Page 1` to `Page 5`,
@@ -71,6 +72,7 @@ function Harness() {
           </If>
         )}
       </If>
+      <GlassMenu menu={appGlassMenu} />
     </View>
   );
 }

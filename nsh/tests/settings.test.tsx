@@ -51,10 +51,11 @@ async function openHarness(
   requests: TranslateRequest[],
   storage: Record<string, string> = {},
   keychain: Keychain = new Map(),
+  routes: Record<string, unknown> = {},
 ) {
   return open('./settings-harness.tsx', {
     storage: { backend: JSON.stringify({ origin: ORIGIN, token: TOKEN }), ...storage },
-    network: backend(requests) as never,
+    network: { ...backend(requests), ...routes } as never,
     modules: {
       'pdf-native': {
         'Pdf.documentBytes': () => new Uint8Array([37, 80, 68, 70]),
@@ -80,8 +81,9 @@ function saved(app: { storage(): Record<string, string> }) {
 describe('preferences', () => {
   test('unknown or unsupported values fall back to the defaults', () => {
     expect(parsePreferences(null)).toEqual(DEFAULT_PREFERENCES);
+    expect(parsePreferences({ engine: 'pdf_math_precise' }).engine).toBe('pdf_math_precise');
     const parsed = parsePreferences({
-      engine: 'pdf_math_precise',
+      engine: 'pdf_math_unknown',
       service: 'chatgpt-subscription',
       targetLanguage: 'Klingon',
       sourceLanguage: 'German',
@@ -137,6 +139,58 @@ describe('panel', () => {
     await app.press('id:settings-category-appearance');
     await app.press('id:setting-appearance-dark');
     expect(saved(app).appearance).toBe('dark');
+  });
+  test('Liquid Glass and Reduce transparency are saved', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.press('id:settings-category-appearance');
+    expect(app.accessibility('id:setting-liquid-glass')?.checked).toBe('true');
+    expect(app.accessibility('id:setting-reduce-transparency')?.checked).toBe('false');
+    await app.press('id:setting-reduce-transparency');
+    expect(saved(app).reduceTransparency).toBe(true);
+    await app.press('id:setting-liquid-glass');
+    expect(saved(app).interfaceStyle).toBe('default');
+    expect(app.accessibility('id:setting-liquid-glass')?.checked).toBe('false');
+  });
+});
+
+describe('kernels', () => {
+  test('a kernel tile is chosen once installed; Install installs it', async () => {
+    const fast = { id: 'pdf_math_fast', label: 'Fast', installed: false, available: false };
+    const precise = {
+      id: 'pdf_math_precise',
+      label: 'Precise',
+      installed: true,
+      available: true,
+      version: '2.1.0',
+    };
+    const installs: string[] = [];
+    const app = await openHarness([], {}, new Map(), {
+      [`GET ${ORIGIN}/api/engines`]: () => ({
+        body: { uv: { available: true }, engines: [fast, precise] },
+      }),
+      [`POST ${ORIGIN}/api/engines/pdf_math_fast/install`]: () => {
+        installs.push('pdf_math_fast');
+        Object.assign(fast, { installed: true, available: true, version: '1.0.0' });
+        return { body: fast };
+      },
+    });
+    await app.press('id:gear');
+    await app.waitFor('id:settings-panel');
+    await app.waitUntil(() => app.enabled('id:setting-engine-pdf_math_precise'));
+    expect(app.texts()).toContain('Installed 2.1.0');
+    expect(app.shows('id:engine-install-pdf_math_precise')).toBe(false);
+    expect(app.enabled('id:setting-engine-pdf_math_fast')).toBe(false);
+    expect(app.texts()).toContain('Not installed');
+
+    await app.press('id:setting-engine-pdf_math_precise');
+    expect(saved(app).engine).toBe('pdf_math_precise');
+
+    await app.press('id:engine-install-pdf_math_fast');
+    await app.waitUntil(() => app.enabled('id:setting-engine-pdf_math_fast'));
+    expect(installs).toEqual(['pdf_math_fast']);
+    expect(app.texts()).toContain('Installed 1.0.0');
+    expect(app.shows('id:engine-install-pdf_math_fast')).toBe(false);
   });
 });
 
@@ -276,7 +330,9 @@ describe('interface', () => {
     expect(app.texts()).toContain('New Tab');
     expect(app.texts()).toContain('⌘T');
     expect(app.texts()).toContain('⇧⌘T');
-    expect(app.texts()).toContain('⌘1 – ⌘8');
     expect(app.texts()).toContain('Fit Width');
+    expect(app.texts()).toContain('Fit Height');
+    expect(app.texts()).toContain('⌘9');
+    expect(app.texts()).not.toContain('⌘1 – ⌘8');
   });
 });

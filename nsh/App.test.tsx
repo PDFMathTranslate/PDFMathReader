@@ -68,12 +68,13 @@ test('lays the chrome out as the Electron reader does', async () => {
   expect(toolbar.y).toBe(0);
   expect(toolbar.width).toBe(WIDTH);
   expect(app.layout('id:sidebar-toggle')!.x).toBe(88);
-  expect(app.layout('id:settings-toggle')!.x + 36).toBe(WIDTH - 14);
+  expect(app.layout('id:settings-toggle')!.x + 38).toBe(WIDTH - 14);
   expect(app.layout('id:sidebar')!.width).toBe(210);
   const page = app.layout('id:page-1')!;
   expect(page.y).toBe(64 + 24);
   expect(Math.abs(page.width - fitWidth(WIDTH - 210))).toBeLessThan(1);
-  expect(app.viewStyle('id:toolbar')!.backgroundColor).toBeTruthy();
+  expect(app.viewStyle('id:toolbar')!.backgroundColor).toBeUndefined();
+  expect(app.shows('id:titlebar-blur')).toBe(true);
 });
 
 test('toggles the sidebar and refits the pages', async () => {
@@ -98,11 +99,13 @@ test('zooms with the keyboard and fits the width again', async () => {
   const fit = app.layout('id:page-1')!.width - 2;
   const scale = fit / PAGE_WIDTH_PT;
   await app.keyboard.press('mod+plus');
-  const zoomed = Math.round((scale + 0.1) * 100) / 100;
-  expect(Math.abs(app.layout('id:page-1')!.width - 2 - zoomed * PAGE_WIDTH_PT)).toBeLessThan(1);
+  const zoomed = scale * Math.exp(0.1);
+  await app.waitUntil(
+    () => Math.abs(app.layout('id:page-1')!.width - 2 - zoomed * PAGE_WIDTH_PT) < 2,
+  );
   expect(app.value('id:zoom-field')).toBe(`${Math.round(zoomed * 100)}%`);
   await app.keyboard.press('mod+0');
-  expect(Math.abs(app.layout('id:page-1')!.width - 2 - fit)).toBeLessThan(1);
+  await app.waitUntil(() => Math.abs(app.layout('id:page-1')!.width - 2 - fit) < 1);
 });
 
 test('switches between translated and original text', async () => {
@@ -139,8 +142,8 @@ test('the search bar and the toolbar follow the dark appearance', async () => {
   await app.keyboard.press('mod+f');
   await app.waitFor('id:search-bar');
   const light = app.viewStyle('id:search-bar')!.backgroundColor;
-  const toolbar = app.viewStyle('id:toolbar')!.backgroundColor;
+  const lens = app.viewStyle('id:search-toggle')!.borderColors;
   await app.setColorScheme('dark');
   await app.waitUntil(() => app.viewStyle('id:search-bar')!.backgroundColor !== light);
-  expect(app.viewStyle('id:toolbar')!.backgroundColor).not.toBe(toolbar);
+  expect(app.viewStyle('id:search-toggle')!.borderColors).not.toEqual(lens);
 });

@@ -1,7 +1,9 @@
-import { keymap, Overlay, signal, Text, View } from 'nsh';
+import { createMotion, effect, keymap, Overlay, signal, Text, untracked, View } from 'nsh';
 import type { ViewRef } from 'nsh';
 import { Input } from 'nsh/base';
 import { uiLanguage } from '../shell/strings';
+import { colors, overlayGlass } from '../shell/theme';
+import { glassStyle, popoverIn, popoverOut } from '../ui-glass';
 import {
   commentDrafts,
   commentEditor,
@@ -13,17 +15,21 @@ import {
 } from './state';
 import { strings } from './strings';
 
-const panelStyle = {
-  width: 280,
-  padding: 12,
-  gap: 10,
-  borderRadius: 14,
-  borderWidth: 1,
-  borderColor: '#8884',
-  backgroundColor: 'rgba(250,250,250,0.92)',
-  backdropFilter: 'blur(30px) saturate(1.6)',
-  boxShadow: '0 8px 30px #0003',
-} as const;
+/** A comment popover's glass panel, read in JSX so that it follows the appearance. */
+const panelStyle = () => ({ ...glassStyle('popover'), width: 280, padding: 12, gap: 10 });
+
+type Side = 'top' | 'bottom' | 'left' | 'right';
+
+/** Fades a popover in from the side of its anchor it went on, and out while `closing()`. */
+function popoverMotion(closing: () => boolean, initial: Side) {
+  const side = signal<Side>(initial);
+  const motion = createMotion({ initial: { opacity: 0 } });
+  effect(() => {
+    const spec = closing() ? popoverOut(side()) : popoverIn(side());
+    untracked(() => void motion.play(spec));
+  });
+  return { side, style: motion.style };
+}
 
 function PanelButton(props: {
   testID: string;
@@ -41,10 +47,10 @@ function PanelButton(props: {
         paddingHorizontal: 12,
         paddingVertical: 5,
         borderRadius: 8,
-        backgroundColor: props.primary ? '#007aff' : 'rgba(0,0,0,0.06)',
+        backgroundColor: props.primary ? colors.accent : overlayGlass.hover,
       }}
     >
-      <Text style={{ fontSize: 13, color: props.primary ? '#ffffff' : '#1d1d1f' }}>
+      <Text style={{ fontSize: 13, color: props.primary ? '#ffffff' : overlayGlass.text }}>
         {props.label}
       </Text>
     </View>
@@ -53,7 +59,11 @@ function PanelButton(props: {
 
 /** Edits a highlight's comment: Save or ⌘Enter keeps it, Close or Escape
  * leaves it; what is typed is kept as a draft, across launches, until then. */
-export function CommentEditor(props: { annotation: () => Annotation; anchor: () => ViewRef }) {
+export function CommentEditor(props: {
+  annotation: () => Annotation;
+  anchor: () => ViewRef;
+  closing: () => boolean;
+}) {
   const id = props.annotation().id;
   const draft = signal(commentDrafts.get(id) ?? props.annotation().comment);
   const close = () => commentEditor.set(null);
@@ -63,7 +73,11 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
     setCommentDraft(id, null);
     close();
   };
-  keymap.bind('mod+enter', save, { when: 'always' });
+  const motion = popoverMotion(props.closing, 'bottom');
+  effect(() => {
+    if (props.closing()) return;
+    return keymap.bind('mod+enter', save, { when: 'always' });
+  });
   return (
     <Overlay
       anchor={props.anchor()}
@@ -71,11 +85,13 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
       align="start"
       offset={10}
       margin={12}
+      closing={props.closing()}
+      onPosition={(event) => motion.side.set(event.placement)}
       onCancel={close}
       onPressOutside={close}
     >
-      <View testID="comment-editor" style={panelStyle}>
-        <Text style={{ fontSize: 12, color: '#6e6e73', numberOfLines: 2 }}>
+      <View testID="comment-editor" style={{ ...panelStyle(), ...motion.style }}>
+        <Text style={{ fontSize: 12, color: overlayGlass.secondary, numberOfLines: 2 }}>
           {props.annotation().text}
         </Text>
         <Input
@@ -93,10 +109,10 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
             padding: 8,
             borderRadius: 8,
             borderWidth: 1,
-            borderColor: 'rgba(0,0,0,0.14)',
-            backgroundColor: '#ffffff',
+            borderColor: overlayGlass.fieldBorder,
+            backgroundColor: overlayGlass.field,
             fontSize: 13,
-            color: '#1d1d1f',
+            color: overlayGlass.text,
           }}
         />
         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
@@ -109,13 +125,18 @@ export function CommentEditor(props: { annotation: () => Annotation; anchor: () 
 }
 
 /** Shows a highlight's comment (or its quote) and when it was last changed. */
-export function CommentReader(props: { annotation: () => Annotation; anchor: () => ViewRef }) {
+export function CommentReader(props: {
+  annotation: () => Annotation;
+  anchor: () => ViewRef;
+  closing: () => boolean;
+}) {
   const close = () => commentReader.set(null);
   const date = () =>
     new Date(props.annotation().modifiedAt).toLocaleString(
       uiLanguage() === 'zh' ? 'zh-CN' : 'en-US',
       { dateStyle: 'medium', timeStyle: 'short' },
     );
+  const motion = popoverMotion(props.closing, 'left');
   return (
     <Overlay
       anchor={props.anchor()}
@@ -123,17 +144,19 @@ export function CommentReader(props: { annotation: () => Annotation; anchor: () 
       align="start"
       offset={8}
       margin={12}
+      closing={props.closing()}
+      onPosition={(event) => motion.side.set(event.placement)}
       onCancel={close}
       onPressOutside={close}
     >
-      <View testID="comment-reader" style={panelStyle}>
-        <Text style={{ fontSize: 13, fontWeight: '600', color: '#1d1d1f' }}>
+      <View testID="comment-reader" style={{ ...panelStyle(), ...motion.style }}>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: overlayGlass.text }}>
           {strings().originalHighlight}
         </Text>
-        <Text style={{ fontSize: 13, color: '#1d1d1f' }}>
+        <Text style={{ fontSize: 13, color: overlayGlass.text }}>
           {props.annotation().comment.trim() || props.annotation().text}
         </Text>
-        <Text style={{ fontSize: 11, color: '#6e6e73' }}>{date()}</Text>
+        <Text style={{ fontSize: 11, color: overlayGlass.secondary }}>{date()}</Text>
       </View>
     </Overlay>
   );

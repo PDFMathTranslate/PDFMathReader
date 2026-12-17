@@ -114,20 +114,25 @@ export function prepare(page: PageText, widthPt: number, heightPt: number): Prep
 }
 
 /** The caret position (a UTF-16 boundary of `text`) nearest to the point
- * `x, y` of the page as rendered: the line scoring least by dx² + (2·dy)²
- * (dx outside the line horizontally, dy to its vertical middle), then the
- * first glyph whose middle is right of the point. */
+ * `x, y` of the page as rendered: of the lines whose height holds the point,
+ * the nearest horizontally, so a drag past the end of a short line stays on
+ * it; else the line scoring least by dx² + (2·dy)² (dx outside the line
+ * horizontally, dy to its vertical middle); then the first glyph whose middle
+ * is right of the point. */
 export function caretAt(prepared: PreparedText, x: number, y: number): number {
   const [u, v] = unturnPoint(prepared, x, y);
   let best: TextLineBox | null = null;
   let bestScore = Infinity;
+  let bestInside = false;
   for (const line of prepared.lines) {
     const { box } = line;
     const dx = Math.max(0, box.x - u, u - (box.x + box.width));
     const dy = v - (box.y + box.height / 2);
-    const score = dx * dx + 4 * dy * dy;
-    if (score < bestScore) {
+    const inside = v >= box.y && v <= box.y + box.height;
+    const score = inside ? dx * dx : dx * dx + 4 * dy * dy;
+    if ((inside && !bestInside) || (inside === bestInside && score < bestScore)) {
       bestScore = score;
+      bestInside = inside;
       best = line;
     }
   }
@@ -137,6 +142,19 @@ export function caretAt(prepared: PreparedText, x: number, y: number): number {
     if (glyph && u < glyph.x + glyph.width / 2) return index;
   }
   return best.end;
+}
+
+/** How far the point is from the nearest of `prepared`'s lines, in points: 0 on one, `Infinity`
+ * when it has none. */
+export function lineDistance(prepared: PreparedText, x: number, y: number): number {
+  const [u, v] = unturnPoint(prepared, x, y);
+  let best = Infinity;
+  for (const { box } of prepared.lines) {
+    const dx = Math.max(0, box.x - u, u - (box.x + box.width));
+    const dy = Math.max(0, box.y - v, v - (box.y + box.height));
+    best = Math.min(best, Math.hypot(dx, dy));
+  }
+  return best;
 }
 
 /** The line holding the character at `index`, or the one just before it. */

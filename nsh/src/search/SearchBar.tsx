@@ -7,6 +7,7 @@ import { symbols } from '../shell/symbols';
 import { cards, chrome, colors } from '../shell/theme';
 import { showTranslations } from '../translation/state';
 import { Icon } from '../ui';
+import { glassStyle, PANEL_OUT_MS, panelMotion, presence } from '../ui-glass';
 import {
   clearSearch,
   scheduleSearch,
@@ -24,18 +25,15 @@ export function focusSearchField(): void {
   focusRequests.update((count) => count + 1);
 }
 
-/** The card's style, read in JSX so it follows the appearance. */
+/** The card's style, read in JSX so it follows the appearance: a Liquid Glass panel at the
+ * Electron search card's geometry. */
 const cardStyle = () => ({
+  ...glassStyle('popover'),
   right: 14,
   width: 360,
   padding: 14,
   gap: 12,
   borderRadius: 16,
-  backgroundColor: cards.card,
-  backdropFilter: 'blur(20px)',
-  borderWidth: 1,
-  borderColor: cards.cardBorder,
-  boxShadow: cards.cardShadow,
 });
 
 function ModeControl(props: { search: () => DocumentSearch }) {
@@ -114,7 +112,8 @@ function NavButton(props: {
 
 /** The search bar over the pages' top right corner, shown while
  * `searchOpen()`: a search field, the match mode, the count, previous and
- * next, Done. Return goes to the next match, Shift-Return (or ⇧⌘G) to the
+ * next, Done. It comes and goes with Electron's `settings-motion` (180 ms in,
+ * 140 ms out). Return goes to the next match, Shift-Return (or ⇧⌘G) to the
  * previous one, Escape closes. The query is kept per document; closing
  * clears the highlights. */
 export function SearchBar(props: { doc: () => PdfInfo }) {
@@ -170,113 +169,122 @@ export function SearchBar(props: { doc: () => PdfInfo }) {
     });
   };
 
+  const shown = presence(() => searchOpen() || null, PANEL_OUT_MS);
+
   return (
-    <If when={searchOpen()}>
-      <View
-        testID="search-bar"
-        role="search"
-        class="absolute"
-        style={{ ...cardStyle(), top: toolbarHeight() + 10 }}
-      >
-        <View
-          class="flex-row items-center"
-          style={{
-            height: 40,
-            gap: 8,
-            paddingLeft: 14,
-            paddingRight: 8,
-            borderRadius: 999,
-            backgroundColor: cards.field,
-            borderWidth: 1,
-            borderColor: cards.fieldBorder,
-          }}
-        >
-          <Icon src={symbols.magnifyingglass} size={16} color={colors.secondary} />
-          <Input
-            testID="search-field"
-            ref={(node) => (field = node)}
-            autoFocus
-            value={search().query()}
-            placeholder={showTranslations() ? s('searchTranslation') : s('searchOriginal')}
-            accessibilityLabel={s('documentText')}
-            autoCorrect={false}
-            autoCapitalize="none"
-            returnKeyType="search"
-            submitBehavior="submit"
-            onChange={({ value }) => search().query.set(value)}
-            onCompositionChange={(event) => {
-              composing = event.composing;
-              if (!composing) scheduleSearch(props.doc());
-            }}
-            onSubmit={() => step(1)}
-            class="flex-1"
-            style={{ fontSize: 15, color: colors.text, backgroundColor: 'transparent' }}
-          />
-          <If when={search().query() !== ''}>
+    <If when={shown.value()}>
+      {() => {
+        const motion = panelMotion(shown.closing);
+        return (
+          <View
+            testID="search-bar"
+            role="search"
+            class="absolute"
+            style={{ ...cardStyle(), top: toolbarHeight() + 10, ...motion }}
+          >
             <View
-              role="button"
-              testID="search-clear"
-              accessibilityLabel={s('clear')}
-              onPress={() => {
-                search().query.set('');
-                field?.focus();
+              class="flex-row items-center"
+              style={{
+                height: 40,
+                gap: 8,
+                paddingLeft: 14,
+                paddingRight: 8,
+                borderRadius: 999,
+                backgroundColor: cards.field,
+                borderWidth: 1,
+                borderColor: cards.fieldBorder,
               }}
-              class="items-center justify-center rounded-full"
-              style={{ width: 20, height: 20, backgroundColor: cards.clearButton }}
             >
-              <Icon src={symbols.xmark} size={9} color="#ffffff" />
+              <Icon src={symbols.magnifyingglass} size={16} color={colors.secondary} />
+              <Input
+                testID="search-field"
+                ref={(node) => (field = node)}
+                autoFocus
+                value={search().query()}
+                placeholder={showTranslations() ? s('searchTranslation') : s('searchOriginal')}
+                accessibilityLabel={s('documentText')}
+                autoCorrect={false}
+                autoCapitalize="none"
+                returnKeyType="search"
+                submitBehavior="submit"
+                onChange={({ value }) => search().query.set(value)}
+                onCompositionChange={(event) => {
+                  composing = event.composing;
+                  if (!composing) scheduleSearch(props.doc());
+                }}
+                onSubmit={() => step(1)}
+                class="flex-1"
+                style={{ fontSize: 15, color: colors.text, backgroundColor: 'transparent' }}
+              />
+              <If when={search().query() !== ''}>
+                <View
+                  role="button"
+                  testID="search-clear"
+                  accessibilityLabel={s('clear')}
+                  onPress={() => {
+                    search().query.set('');
+                    field?.focus();
+                  }}
+                  class="items-center justify-center rounded-full"
+                  style={{ width: 20, height: 20, backgroundColor: cards.clearButton }}
+                >
+                  <Icon src={symbols.xmark} size={9} color="#ffffff" />
+                </View>
+              </If>
             </View>
-          </If>
-        </View>
-        <ModeControl search={search} />
-        <View class="flex-row items-center" style={{ gap: 10, minHeight: 30 }}>
-          <Text
-            testID="search-count"
-            class="flex-1"
-            style={{ fontSize: 13, color: colors.secondary }}
-          >
-            {status()}
-          </Text>
-          <View
-            role="group"
-            accessibilityLabel={s('documentText')}
-            class="flex-row items-center"
-            style={{ borderRadius: 8, backgroundColor: chrome.hover, overflow: 'hidden' }}
-          >
-            <NavButton
-              testID="search-previous"
-              label={s('previousMatch')}
-              icon={symbols.chevronUp}
-              disabled={!search().hits().length}
-              onPress={() => step(-1)}
-            />
-            <View style={{ width: 1, height: 18, backgroundColor: cards.divider }} />
-            <NavButton
-              testID="search-next"
-              label={s('nextMatch')}
-              icon={symbols.chevronDown}
-              disabled={!search().hits().length}
-              onPress={() => step(1)}
-            />
+            <ModeControl search={search} />
+            <View class="flex-row items-center" style={{ gap: 10, minHeight: 30 }}>
+              <Text
+                testID="search-count"
+                class="flex-1"
+                style={{ fontSize: 13, color: colors.secondary }}
+              >
+                {status()}
+              </Text>
+              <View
+                role="group"
+                accessibilityLabel={s('documentText')}
+                class="flex-row items-center"
+                style={{ borderRadius: 8, backgroundColor: chrome.hover, overflow: 'hidden' }}
+              >
+                <NavButton
+                  testID="search-previous"
+                  label={s('previousMatch')}
+                  icon={symbols.chevronUp}
+                  disabled={!search().hits().length}
+                  onPress={() => step(-1)}
+                />
+                <View style={{ width: 1, height: 18, backgroundColor: cards.divider }} />
+                <NavButton
+                  testID="search-next"
+                  label={s('nextMatch')}
+                  icon={symbols.chevronDown}
+                  disabled={!search().hits().length}
+                  onPress={() => step(1)}
+                />
+              </View>
+              <View
+                role="button"
+                testID="search-done"
+                accessibilityLabel={s('close')}
+                onPress={close}
+                class="items-center justify-center"
+                hoverStyle={{ backgroundColor: chrome.pressed }}
+                style={{
+                  height: 30,
+                  paddingHorizontal: 14,
+                  borderRadius: 8,
+                  backgroundColor: chrome.hover,
+                }}
+              >
+                <Text style={{ fontSize: 13, fontWeight: 600, color: colors.text }}>
+                  {s('done')}
+                </Text>
+              </View>
+            </View>
           </View>
-          <View
-            role="button"
-            testID="search-done"
-            accessibilityLabel={s('close')}
-            onPress={close}
-            class="items-center justify-center"
-            hoverStyle={{ backgroundColor: chrome.pressed }}
-            style={{
-              height: 30,
-              paddingHorizontal: 14,
-              borderRadius: 8,
-              backgroundColor: chrome.hover,
-            }}
-          >
-            <Text style={{ fontSize: 13, fontWeight: 600, color: colors.text }}>{s('done')}</Text>
-          </View>
-        </View>
-      </View>
+        );
+      }}
     </If>
   );
 }

@@ -22,9 +22,12 @@ export const KEYS = {
   zoomIn: 'mod+plus',
   zoomOut: 'mod+minus',
   fitWidth: 'mod+0',
+  fitHeight: 'mod+9',
+  onePage: 'mod+1',
+  twoPages: 'mod+2',
+  fourPages: 'mod+3',
   previousTab: 'ctrl+shift+tab',
   nextTab: 'ctrl+tab',
-  lastTab: 'mod+9',
   nextMatch: 'mod+g',
   previousMatch: 'mod+shift+g',
 } as const;
@@ -70,6 +73,10 @@ export function shortcutGroups(): ShortcutGroup[] {
         { label: t('zoomIn'), keys: [KEYS.zoomIn] },
         { label: t('zoomOut'), keys: [KEYS.zoomOut] },
         { label: t('actualSize'), keys: [KEYS.fitWidth] },
+        { label: t('fitHeight'), keys: [KEYS.fitHeight] },
+        { label: `${t('pagesPerRow')}: ${t('oneSide')}`, keys: [KEYS.onePage] },
+        { label: `${t('pagesPerRow')}: ${t('twoSides')}`, keys: [KEYS.twoPages] },
+        { label: `${t('pagesPerRow')}: ${t('quadSide')}`, keys: [KEYS.fourPages] },
       ],
     },
     {
@@ -77,8 +84,6 @@ export function shortcutGroups(): ShortcutGroup[] {
       entries: [
         { label: tabText('showPreviousTab'), keys: [KEYS.previousTab] },
         { label: tabText('showNextTab'), keys: [KEYS.nextTab] },
-        { label: st('shortcutTabNumber'), keys: ['mod+1', 'mod+8'], range: true },
-        { label: st('shortcutLastTab'), keys: [KEYS.lastTab] },
       ],
     },
     {

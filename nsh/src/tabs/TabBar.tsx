@@ -1,8 +1,10 @@
 import {
   colorScheme,
+  createMotion,
   effect,
   Image,
   PanResponder,
+  type Point,
   Scroll,
   type ScrollRef,
   signal,
@@ -10,7 +12,6 @@ import {
   untracked,
   View,
 } from 'nsh';
-import { Menu } from 'nsh/desktop';
 import {
   activeTab,
   closeOtherTabs,
@@ -22,12 +23,23 @@ import {
   TAB_BAR_HEIGHT,
   tabs,
 } from '../session';
+import {
+  changeTabs,
+  ms,
+  slow,
+  TAB_BAR_MS,
+  TAB_CLOSE_MS,
+  TAB_COLOR_MS,
+  TAB_EASE,
+  TAB_MOVE_MS,
+} from '../shell/motion';
 import { t } from '../shell/strings';
 import { documentTitle } from '../shell/Toolbar';
 import { TOOLBAR_HEIGHT } from '../shell/theme';
 import closeIcon from './icons/close.svg';
 import plusIcon from './icons/plus.svg';
 import { tabText } from './strings';
+import { popupGlassMenu } from '../ui-glass';
 
 const TRACK_HEIGHT = 28;
 const TRACK_PADDING = 2;
@@ -64,15 +76,25 @@ export function tabTitle(tab: Tab): string {
   return doc ? documentTitle(doc.title) : t('appName');
 }
 
-function showTabMenu(tab: Tab) {
-  void Menu.popup([
-    { label: tabText('closeTab'), onSelect: () => closeTab(tab) },
-    {
-      label: tabText('closeOtherTabs'),
-      disabled: tabs().length < 2,
-      onSelect: () => closeOtherTabs(tab),
-    },
-  ]);
+/** A tab's context menu, in the app's glass menu as Electron's `.reader-glass-menu`: the arrow
+ * keys, Return and Escape work in it. */
+function showTabMenu(tab: Tab, at: Point) {
+  popupGlassMenu(
+    [
+      {
+        label: tabText('closeTab'),
+        testID: 'tab-menu-close',
+        onSelect: () => changeTabs(() => closeTab(tab)),
+      },
+      {
+        label: tabText('closeOtherTabs'),
+        testID: 'tab-menu-close-others',
+        disabled: tabs().length < 2,
+        onSelect: () => changeTabs(() => closeOtherTabs(tab)),
+      },
+    ],
+    at,
+  );
 }
 
 /** A tab being dragged: where it was, where it would land and how far it has moved. */
@@ -126,10 +148,47 @@ function dragHandlers(tab: () => Tab, index: () => number, width: () => number) 
   }).panHandlers;
 }
 
+/** A hovered tab's close button, fading in over Electron's 120 ms. */
+function CloseButton(props: { tab: () => Tab; index: () => number; active: () => boolean }) {
+  const appear = createMotion({
+    enter: { duration: slow(TAB_CLOSE_MS), keyframes: { opacity: [0, 1] } },
+  });
+  return (
+    <View
+      testID={`tab-close-${props.index() + 1}`}
+      role="button"
+      accessibilityLabel={tabText('closeTab')}
+      tooltip={tabText('closeTab')}
+      onPress={() => changeTabs(() => closeTab(props.tab()))}
+      class="absolute items-center justify-center rounded-[4px]"
+      hoverStyle={{ backgroundColor: tone().closeHover }}
+      style={{
+        left: 5,
+        top: (TAB_HEIGHT - 16) / 2,
+        width: 16,
+        height: 16,
+        ...appear.style,
+      }}
+    >
+      <Image
+        src={closeIcon}
+        style={{
+          width: 8,
+          height: 8,
+          tintColor: props.active() ? tone().activeText : tone().text,
+        }}
+      />
+    </View>
+  );
+}
+
+/** A tab, timed as Electron's `.window-tab`: its fill and text change over 140 ms, and while
+ * another tab is dragged it slides aside over 180 ms; the dragged one follows the pointer. */
 function TabItem(props: { tab: () => Tab; index: () => number; width: () => number }) {
   const hovered = signal(false);
   const active = () => activeTab() === props.tab();
   const dragging = () => tabDrag()?.id === props.tab().id;
+  const sliding = () => tabDrag() !== null && !dragging();
   return (
     <View
       {...dragHandlers(props.tab, props.index, props.width)}
@@ -141,8 +200,8 @@ function TabItem(props: { tab: () => Tab; index: () => number; width: () => numb
       onPress={() => selectTab(props.tab())}
       onMouseEnter={() => hovered.set(true)}
       onMouseLeave={() => hovered.set(false)}
-      onAuxClick={(event) => event.button === 'middle' && closeTab(props.tab())}
-      onContextMenu={() => showTabMenu(props.tab())}
+      onAuxClick={(event) => event.button === 'middle' && changeTabs(() => closeTab(props.tab()))}
+      onContextMenu={(event) => showTabMenu(props.tab(), event.pagePosition)}
       class="items-center justify-center"
       style={{
         width: props.width(),
@@ -155,31 +214,13 @@ function TabItem(props: { tab: () => Tab; index: () => number; width: () => numb
           : undefined,
         zIndex: dragging() ? 1 : 0,
         transform: [{ translateX: dragShift(props.index(), props.width()) }],
-        transitionProperty: tabDrag() && !dragging() ? 'transform' : 'none',
-        transitionDuration: 180,
-        transitionTimingFunction: 'ease-out',
+        transitionProperty: sliding() ? 'transform' : dragging() ? 'none' : 'colors, boxShadow',
+        transitionDuration: ms(sliding() ? TAB_MOVE_MS : TAB_COLOR_MS),
+        transitionTimingFunction: sliding() ? TAB_EASE : 'ease',
       }}
     >
       <If when={hovered()}>
-        <View
-          testID={`tab-close-${props.index() + 1}`}
-          role="button"
-          accessibilityLabel={tabText('closeTab')}
-          tooltip={tabText('closeTab')}
-          onPress={() => closeTab(props.tab())}
-          class="absolute items-center justify-center rounded-[4px]"
-          hoverStyle={{ backgroundColor: tone().closeHover }}
-          style={{ left: 5, top: (TAB_HEIGHT - 16) / 2, width: 16, height: 16 }}
-        >
-          <Image
-            src={closeIcon}
-            style={{
-              width: 8,
-              height: 8,
-              tintColor: active() ? tone().activeText : tone().text,
-            }}
-          />
-        </View>
+        <CloseButton tab={props.tab} index={props.index} active={active} />
       </If>
       <Text
         class="truncate"
@@ -197,8 +238,16 @@ function TabItem(props: { tab: () => Tab; index: () => number; width: () => numb
 
 /** The Finder-style tab bar under the toolbar's controls, shown while two or more tabs are open:
  * the tabs share a rounded track and grow to fill it, at least 100 points wide each, and the track
- * scrolls sideways when they do not fit. */
+ * scrolls sideways when they do not fit. It fades in over 200 ms as the second tab opens
+ * (Electron's `window-tab-bar-in`); opening and closing tabs here glide the others to their new
+ * widths. The track keeps Electron's plain fill inside the titlebar's glass. */
 export function TabBar() {
+  const appear = createMotion({
+    enter: {
+      duration: slow(TAB_BAR_MS),
+      keyframes: { opacity: [{ value: 0, easing: 'easeOut' }, 1] },
+    },
+  });
   let scroller: ScrollRef | undefined;
   const trackWidth = signal(0);
   const scrollX = signal(0);
@@ -222,6 +271,7 @@ export function TabBar() {
       testID="tab-bar"
       class="absolute left-0 right-0 flex-row items-center"
       style={{
+        ...appear.style,
         top: TOOLBAR_HEIGHT,
         height: TAB_BAR_HEIGHT,
         paddingHorizontal: 12,
@@ -264,10 +314,18 @@ export function TabBar() {
         accessibilityLabel={tabText('newTab')}
         tooltip={tabText('newTab')}
         desktop={{ windowDrag: false }}
-        onPress={() => newTab()}
+        onPress={() => changeTabs(() => newTab())}
         class="items-center justify-center rounded-full"
         hoverStyle={{ backgroundColor: tone().newHover }}
-        style={{ width: TRACK_HEIGHT, height: TRACK_HEIGHT, backgroundColor: tone().track }}
+        activeStyle={{ transform: [{ scale: 0.97 }] }}
+        style={{
+          width: TRACK_HEIGHT,
+          height: TRACK_HEIGHT,
+          backgroundColor: tone().track,
+          transitionProperty: 'colors, transform',
+          transitionDuration: ms(TAB_COLOR_MS),
+          transitionTimingFunction: 'ease',
+        }}
       >
         <Image src={plusIcon} style={{ width: 12, height: 12, tintColor: tone().newText }} />
       </View>

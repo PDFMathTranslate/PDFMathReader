@@ -57,11 +57,12 @@ export const LANGUAGES = [
   { name: 'Persian', label: 'فارسی' },
 ] as const;
 
-/** Translation kernels, as Electron's kernel mode switcher lists them. Only
- * `pdf_inspector` runs in this app; the others need the Python kernels. */
+/** Translation kernels, as Electron's kernel mode switcher lists them. Fast and Precise are the
+ * Python kernels: a stored choice of one is kept while it is not installed, and translations use
+ * `pdf_inspector` until it is (`activeEngine` in `translation/engines.ts`). */
 export const ENGINES = ['pdf_inspector', 'pdf_math_fast', 'pdf_math_precise'] as const;
 export type Engine = (typeof ENGINES)[number];
-export const SUPPORTED_ENGINES: readonly Engine[] = ['pdf_inspector'];
+export const SUPPORTED_ENGINES: readonly Engine[] = ENGINES;
 
 /** The services `/api/translate` takes for `pdf_inspector`
  * (`server/translation/provider-runtime.mjs`). ChatGPT Subscription needs the
@@ -98,6 +99,11 @@ export type DocumentOpenMode = (typeof DOCUMENT_OPEN_MODES)[number];
 export const APPEARANCES = ['light', 'dark', 'system'] as const;
 export type Appearance = (typeof APPEARANCES)[number];
 
+/** Electron's `interfaceStyle`: `liquid-glass` draws the macOS Liquid Glass surfaces, `default`
+ * solid ones. */
+export const INTERFACE_STYLES = ['default', 'liquid-glass'] as const;
+export type InterfaceStyle = (typeof INTERFACE_STYLES)[number];
+
 /** The interface languages this app has words for; `system` follows the system's locale. */
 export const INTERFACE_LANGUAGES = ['system', 'zh', 'en'] as const;
 export type InterfaceLanguage = (typeof INTERFACE_LANGUAGES)[number];
@@ -124,9 +130,12 @@ export interface Preferences {
   documentOpenMode: DocumentOpenMode;
   appearance: Appearance;
   interfaceLanguage: InterfaceLanguage;
+  interfaceStyle: InterfaceStyle;
+  reduceTransparency: boolean;
 }
 
-/** Electron's defaults (`preference-state.mjs`). */
+/** Electron's defaults (`preference-state.mjs`), but for `interfaceStyle`: Electron starts on
+ * `default`, this app on the Liquid Glass it is drawn for. */
 export const DEFAULT_PREFERENCES: Preferences = {
   engine: 'pdf_inspector',
   sourceLanguage: 'English',
@@ -141,6 +150,8 @@ export const DEFAULT_PREFERENCES: Preferences = {
   documentOpenMode: 'translation',
   appearance: 'system',
   interfaceLanguage: 'system',
+  interfaceStyle: 'liquid-glass',
+  reduceTransparency: false,
 };
 
 export const MIN_PARALLEL = 1;
@@ -152,6 +163,13 @@ export const PREFERENCES_KEY = 'preferences';
 const LEGACY_LANGUAGE_KEY = 'targetLanguage';
 
 export const preferences = signal<Preferences>(DEFAULT_PREFERENCES);
+/** Whether surfaces draw Liquid Glass: Settings › Appearance › Liquid Glass is on and Reduce
+ * transparency off. Otherwise every glass surface takes a solid fill, as Electron's
+ * `[data-reduce-transparency='true']` styles do. NSH reads no system reduce-transparency
+ * setting, so this is the app's own. */
+export const liquidGlass = computed(
+  () => preferences().interfaceStyle === 'liquid-glass' && !preferences().reduceTransparency,
+);
 /** Why the Keychain did not take the API key last time, shown under the key's field. */
 export const keychainError = signal<string | null>(null);
 
@@ -215,6 +233,11 @@ export function parsePreferences(saved: unknown): Preferences {
       value.interfaceLanguage,
       defaults.interfaceLanguage,
     ),
+    interfaceStyle: oneOf(INTERFACE_STYLES, value.interfaceStyle, defaults.interfaceStyle),
+    reduceTransparency:
+      typeof value.reduceTransparency === 'boolean'
+        ? value.reduceTransparency
+        : defaults.reduceTransparency,
   };
 }
 

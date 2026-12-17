@@ -1,6 +1,7 @@
 import {
   cleanup,
   Clipboard,
+  createMotion,
   effect,
   Image,
   keymap,
@@ -11,6 +12,9 @@ import {
   View,
 } from 'nsh';
 import type { Component, ViewRef } from 'nsh';
+import { colors, overlayGlass } from '../shell/theme';
+import { slow } from '../shell/motion';
+import { glassStyle, POPOVER_MS, popoverIn, popoverOut } from '../ui-glass';
 import bubble from './icons/bubble.svg';
 import trash from './icons/trash.svg';
 import {
@@ -26,7 +30,10 @@ import {
 } from './state';
 import { strings } from './strings';
 
-const AUTO_HIDE_MS = 3000;
+/** Electron's toolbar hides 3 s after it opens or was last used (`touch` in
+ * `useAnnotationSelection.mjs`). Here the 3 s count from the end of the fade-in, and not while
+ * the pointer rests on the toolbar. */
+export const AUTO_HIDE_MS = 3000;
 const DOUBLE_DELETE_MS = 600;
 
 /** `color` mixed `share` with white, as CSS `color-mix(in srgb, …)`. */
@@ -56,12 +63,12 @@ function ToolbarButton(props: {
       style={{
         width: 34,
         height: 34,
-        borderRadius: 12,
         alignItems: 'center',
         justifyContent: 'center',
+        borderRadius: 999,
         backgroundColor: props.danger?.() ? '#d92d20' : 'transparent',
       }}
-      hoverStyle={{ backgroundColor: props.danger?.() ? '#d92d20' : 'rgba(0,0,0,0.06)' }}
+      hoverStyle={{ backgroundColor: props.danger?.() ? '#b42318' : overlayGlass.hover }}
     >
       {props.children}
     </View>
@@ -92,23 +99,37 @@ function createFrom(target: ToolbarTarget, color: string) {
 }
 
 /** The floating toolbar over a selection or a highlight: five colours,
- * a comment button and, for a highlight, a delete button that asks twice. */
-export function HighlightToolbar(props: { target: () => ToolbarTarget; anchor: () => ViewRef }) {
+ * a comment button and, for a highlight, a delete button that asks twice.
+ * A Liquid Glass capsule that fades in from the side of the text it went on
+ * and out again while `closing()`, as Electron's `annotation-fade`.
+ *
+ * Its overlay has no `onPressOutside`: NSH swallows a secondary click outside an overlay that
+ * listens for one, so a right click on the page would only close the toolbar. Without it the click
+ * reaches the page, whose layer closes the toolbar and opens the glass menu, as in Electron; a
+ * press on any page closes it too, and elsewhere the auto-hide does. */
+export function HighlightToolbar(props: {
+  target: () => ToolbarTarget;
+  anchor: () => ViewRef;
+  closing: () => boolean;
+}) {
   const armedFor = signal<string | null>(null);
   const armed = () => !!props.target().highlightId && armedFor() === props.target().highlightId;
   let lastDeleteKey = 0;
   let hideTimer: number | undefined;
+  let hovered = false;
+  let opened = false;
   const highlight = () => findAnnotation(props.target().highlightId);
   const close = () => toolbar.set(null);
   const touch = () => {
     clearTimeout(hideTimer);
-    hideTimer = setTimeout(close, AUTO_HIDE_MS);
+    if (hovered) return;
+    hideTimer = setTimeout(close, AUTO_HIDE_MS + (opened ? 0 : slow(POPOVER_MS)));
   };
-  touch();
   cleanup(() => clearTimeout(hideTimer));
   effect(() => {
     props.target();
     untracked(touch);
+    opened = true;
   });
 
   const pick = (color: string) => {
@@ -147,21 +168,32 @@ export function HighlightToolbar(props: { target: () => ToolbarTarget; anchor: (
     }
   };
 
-  keymap.bind(
-    {
-      ...Object.fromEntries(
-        HIGHLIGHT_COLORS.map((color, index) => [String(index + 1), () => pick(color)]),
-      ),
-      '6': comment,
-      'mod+c': () => {
-        touch();
-        copyTarget(props.target());
+  const side = signal<'top' | 'bottom' | 'left' | 'right'>('bottom');
+  const motion = createMotion({ initial: { opacity: 0 } });
+  effect(() => {
+    const placement = side();
+    const spec = props.closing() ? popoverOut(placement) : popoverIn(placement);
+    untracked(() => void motion.play(spec));
+  });
+
+  effect(() => {
+    if (props.closing()) return;
+    return keymap.bind(
+      {
+        ...Object.fromEntries(
+          HIGHLIGHT_COLORS.map((color, index) => [String(index + 1), () => pick(color)]),
+        ),
+        '6': comment,
+        'mod+c': () => {
+          touch();
+          copyTarget(props.target());
+        },
+        backspace: deleteKey,
+        delete: deleteKey,
       },
-      backspace: deleteKey,
-      delete: deleteKey,
-    },
-    { when: 'notEditing' },
-  );
+      { when: 'notEditing' },
+    );
+  });
 
   return (
     <Overlay
@@ -170,24 +202,27 @@ export function HighlightToolbar(props: { target: () => ToolbarTarget; anchor: (
       align="start"
       offset={10}
       margin={12}
-      onPressOutside={close}
+      closing={props.closing()}
+      onPosition={(event) => side.set(event.placement)}
       onCancel={close}
     >
       <View
         testID="highlight-toolbar"
-        onMouseMove={touch}
-        onMouseEnter={touch}
+        onMouseEnter={() => {
+          hovered = true;
+          touch();
+        }}
+        onMouseLeave={() => {
+          hovered = false;
+          touch();
+        }}
         style={{
+          ...glassStyle('palette'),
           flexDirection: 'row',
           alignItems: 'center',
           gap: 2,
           padding: 8,
-          borderRadius: 20,
-          borderWidth: 1,
-          borderColor: '#8884',
-          backgroundColor: 'rgba(250,250,250,0.64)',
-          backdropFilter: 'blur(30px) saturate(1.6)',
-          boxShadow: '0 8px 30px #0003',
+          ...motion.style,
         }}
       >
         {HIGHLIGHT_COLORS.map((color, index) => (
@@ -203,14 +238,21 @@ export function HighlightToolbar(props: { target: () => ToolbarTarget; anchor: (
                 borderRadius: 10,
                 backgroundColor: mixWithWhite(color, 0.42),
                 borderWidth: highlight()?.color === color ? 2 : 1,
-                borderColor: highlight()?.color === color ? '#007aff' : 'rgba(0,0,0,0.12)',
+                borderColor: highlight()?.color === color ? colors.accent : overlayGlass.divider,
               }}
             />
           </ToolbarButton>
         ))}
-        <View style={{ width: 1, height: 22, marginHorizontal: 4, backgroundColor: '#8884' }} />
+        <View
+          style={{
+            width: 1,
+            height: 20,
+            marginHorizontal: 4,
+            backgroundColor: overlayGlass.divider,
+          }}
+        />
         <ToolbarButton testID="comment-highlight" label={strings().comment} onPress={comment}>
-          <Image src={bubble} style={{ width: 20, height: 20 }} />
+          <Image src={bubble} style={{ width: 20, height: 20, tintColor: overlayGlass.text }} />
         </ToolbarButton>
         <If when={props.target().highlightId}>
           <ToolbarButton
@@ -219,7 +261,15 @@ export function HighlightToolbar(props: { target: () => ToolbarTarget; anchor: (
             onPress={remove}
             danger={armed}
           >
-            <If when={armed()} else={<Image src={trash} style={{ width: 20, height: 20 }} />}>
+            <If
+              when={armed()}
+              else={
+                <Image
+                  src={trash}
+                  style={{ width: 20, height: 20, tintColor: overlayGlass.text }}
+                />
+              }
+            >
               <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '700' }}>?</Text>
             </If>
           </ToolbarButton>

@@ -188,8 +188,9 @@ describe('the gallery', () => {
     await app.keyboard.press('mod+d');
     await until(app, 'order 1,3,1,4,5,1');
     await app.rightClick('id:gallery-page-1');
-    expect(app.menu()?.map((item) => item.label)).toContain('Move to End');
-    await app.chooseMenuItem('Move to End');
+    await app.waitFor('id:glass-menu');
+    expect(app.shows('label:Move to End')).toBe(true);
+    await app.press('label:Move to End');
     await until(app, 'order 3,1,4,5,1,1');
     await app.keyboard.press('mod+z');
     await until(app, 'order 1,3,1,4,5,1');
@@ -220,19 +221,22 @@ describe('the gallery', () => {
     await until(app, 'order 1,4,5');
   });
 
+  /** Dragged down and to the left: on `--target macos`, `app.drag` down and to the right across
+   * rows loses its drop (AppKit stops sending drag updates and the session never ends; 8 of 8
+   * tries, while down-left, up-right and same-row drags drop), a limit of the harness's input. */
   test('a page dragged into the next row moves there and back with undo', async () => {
     const app = await openGallery();
-    const from = app.layout('id:gallery-page-1')!;
+    const from = app.layout('id:gallery-page-4')!;
     const to = app.layout('id:gallery-page-5')!;
     expect(to.y).toBeGreaterThan(from.y);
-    await app.drag('id:gallery-page-1', {
+    await app.drag('id:gallery-page-4', {
       x: to.x + to.width * 0.8 - (from.x + from.width / 2),
       y: to.y + to.height / 3 - (from.y + from.height / 2),
     });
-    await until(app, 'order 2,3,4,5,1 notes kept@5');
+    await until(app, 'order 1,2,3,5,4 notes kept@1');
     expect(selected(app)).toEqual([5]);
     await app.keyboard.press('mod+z');
     await until(app, 'order 1,2,3,4,5 notes kept@1');
-    expect(selected(app)).toEqual([1]);
+    expect(selected(app)).toEqual([4]);
   });
 });

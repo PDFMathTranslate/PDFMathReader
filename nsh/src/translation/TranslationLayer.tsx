@@ -1,19 +1,57 @@
-import { cleanup, computed, effect, linkedSignal, Text, untracked, View } from 'nsh';
+import {
+  cleanup,
+  computed,
+  createMotion,
+  effect,
+  linkedSignal,
+  type MotionSpec,
+  Text,
+  untracked,
+  View,
+} from 'nsh';
 import type { TextLayoutLine } from 'nsh';
 import { backendState, type LayoutParagraph } from '../backend';
+import { pageColor, paperColor } from '../reader/PageView';
+import { slow } from '../shell/motion';
 import { targetLanguage } from '../languages';
 import type { PageGeometry, PageLayerProps } from '../reader/types';
 import { acquire, pageJob, release } from './scheduler';
 import { setShownParagraph, showTranslations } from './state';
 
 const TEXT_COLOR = '#202024';
-const COVER_COLOR = '#ffffff';
 const LINE_HEIGHT = 1.2;
 /** The smallest font a translation shrinks to, in PDF points. */
 const MIN_FONT_PT = 8;
 /** How much a font shrinks per step while a translation overflows its box. */
 const FONT_STEP = 0.5;
 const ALIGNMENTS = ['left', 'center', 'right', 'justify'] as const;
+
+/** Electron's `clear-old-text`: the original text goes in 40 ms as the cover comes. */
+const coverIn = (): MotionSpec => ({
+  duration: slow(40),
+  easing: 'easeOut',
+  keyframes: { opacity: [0, 1] },
+});
+
+/** Electron's `glyph-rise` (`text.css`): the new text rises into its box from 115 % of a line
+ * below, passes 7 % above and settles, fading in by 72 %, over 300 ms after 40 ms. */
+function glyphRise(lineHeight: number): MotionSpec {
+  return {
+    duration: slow(300),
+    delay: slow(40),
+    easing: [0.2, 0.75, 0.25, 1.12],
+    keyframes: [
+      { offset: 0, opacity: 0, translateY: 1.15 * lineHeight },
+      { offset: 0.72, opacity: 1, translateY: -0.07 * lineHeight },
+      { offset: 1, opacity: 1, translateY: 0 },
+    ],
+  };
+}
+
+const REVEALED_LIMIT = 5000;
+/** Translations already revealed since translations were last shown: a page that scrolls back
+ * into view draws them at once, a new translation or ⌘R reveals them again. */
+const revealed = new Set<string>();
 
 interface PlacedParagraph {
   paragraph: LayoutParagraph;
@@ -79,6 +117,19 @@ function TranslatedParagraph(props: { placed: () => PlacedParagraph; page: () =>
     });
   };
   cleanup(() => queueMicrotask(() => setShownParagraph(docId, index, id, null)));
+  const cover = createMotion();
+  const rise = createMotion();
+  effect(() => {
+    const placed = props.placed();
+    const key = `${docId}\u0000${index}\u0000${id}\u0000${placed.language}\u0000${placed.translation}`;
+    if (revealed.has(key)) return;
+    if (revealed.size >= REVEALED_LIMIT) revealed.clear();
+    revealed.add(key);
+    untracked(() => {
+      void cover.play(coverIn());
+      void rise.play(glyphRise(fontSize() * LINE_HEIGHT));
+    });
+  });
   return (
     <>
       <View
@@ -89,7 +140,8 @@ function TranslatedParagraph(props: { placed: () => PlacedParagraph; page: () =>
           top: top() - margin(),
           width: width() + 2 * margin(),
           height: height() + 2 * margin(),
-          backgroundColor: COVER_COLOR,
+          backgroundColor: paperColor(),
+          ...cover.style,
         }}
       />
       <View
@@ -101,7 +153,8 @@ function TranslatedParagraph(props: { placed: () => PlacedParagraph; page: () =>
           width: width(),
           height: height(),
           overflow: 'hidden',
-          backgroundColor: COVER_COLOR,
+          backgroundColor: paperColor(),
+          opacity: cover.opacity,
         }}
       >
         <Text
@@ -115,7 +168,8 @@ function TranslatedParagraph(props: { placed: () => PlacedParagraph; page: () =>
             lineHeight: fontSize() * LINE_HEIGHT,
             fontWeight: paragraph().bold ? 600 : 400,
             textAlign: alignment(paragraph()),
-            color: TEXT_COLOR,
+            color: pageColor(TEXT_COLOR),
+            ...rise.style,
           }}
         >
           {props.placed().translation}
@@ -129,6 +183,9 @@ function TranslatedParagraph(props: { placed: () => PlacedParagraph; page: () =>
  * text (the reader's default display: pdf_inspector boxes, reading mode).
  * Untranslated paragraphs show the page image as it is. */
 export function TranslationLayer(props: PageLayerProps) {
+  effect(() => {
+    if (!showTranslations()) revealed.clear();
+  });
   const job = computed(() => {
     if (!showTranslations() || backendState().status !== 'ready') return null;
     const page = props.page();

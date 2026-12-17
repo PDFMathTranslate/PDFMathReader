@@ -1,4 +1,16 @@
-import { colorScheme, Image, type JSX, keymap, Scroll, signal, Text, View, windowSize } from 'nsh';
+import {
+  colorScheme,
+  Image,
+  type JSX,
+  keymap,
+  linkedSignal,
+  reduceMotion,
+  Scroll,
+  signal,
+  Text,
+  View,
+  windowSize,
+} from 'nsh';
 import { Dialog, Input, Select, Slider, Switch } from 'nsh/base';
 import boltFill from '../../assets/symbols/bolt-fill@2x.png';
 import bookClosedFill from '../../assets/symbols/character-book-closed-fill@2x.png';
@@ -28,7 +40,6 @@ import {
   type Service,
   setOpenAI,
   setPreference,
-  SUPPORTED_ENGINES,
   SUPPORTED_INTERACTION_MODES,
   SUPPORTED_SERVICES,
   SUPPORTED_TRANSLATION_MODES,
@@ -36,6 +47,9 @@ import {
 } from './preferences';
 import { shortcutGroups } from './shortcuts';
 import { type SettingsKey, st } from './strings';
+import { slow } from '../shell/motion';
+import { engineAvailability, engineSelectable, installEngine } from '../translation/engines';
+import { PANEL_OUT_MS, panelMotion } from '../ui-glass';
 
 const SECTIONS = [
   { id: 'general', label: 'general', icon: gearshapeFill, tile: '#959599' },
@@ -402,6 +416,73 @@ function Field(props: {
   );
 }
 
+type PythonEngine = Exclude<(typeof ENGINES)[number], 'pdf_inspector'>;
+
+/** What a Python kernel's row says: installing, installed (with its version), not installed (with
+ * the backend's reason), or still being checked. */
+function kernelStatus(id: PythonEngine): string {
+  const state = engineAvailability();
+  if (state.installing === id) return st('kernelInstalling');
+  if (state.installing === 'uv') return st('kernelInstallingUv');
+  const engine = state.engines[id];
+  if (!state.checked && !engine) return st('kernelChecking');
+  if (engine?.available)
+    return engine.version
+      ? st('kernelInstalledVersion', { version: engine.version })
+      : st('kernelInstalled');
+  return engine?.reason
+    ? `${st('kernelNotInstalled')} · ${engine.reason}`
+    : st('kernelNotInstalled');
+}
+
+/** The Fast and Precise kernels' install state, each with Install while it is not available. */
+function KernelInstalls() {
+  const python = ENGINES.filter((engine): engine is PythonEngine => engine !== 'pdf_inspector');
+  return (
+    <View style={{ gap: 6 }}>
+      {python.map((id) => (
+        <Row label={`${st(ENGINE_TILES[id].mode)} · ${st(ENGINE_TILES[id].name)}`}>
+          <View class="flex-row items-center" style={{ gap: 10 }}>
+            <Text testID={`engine-status-${id}`} style={{ fontSize: 12, color: colors.secondary }}>
+              {kernelStatus(id)}
+            </Text>
+            <If when={!engineAvailability().engines[id]?.available}>
+              <View
+                role="button"
+                testID={`engine-install-${id}`}
+                accessibilityLabel={`${st('kernelInstall')} ${st(ENGINE_TILES[id].name)}`}
+                accessibilityState={{ disabled: !!engineAvailability().installing }}
+                disabled={!!engineAvailability().installing}
+                onPress={() => void installEngine(id).catch(() => undefined)}
+                class="items-center justify-center"
+                hoverStyle={{ backgroundColor: palette().hover }}
+                style={{
+                  minHeight: 24,
+                  paddingHorizontal: 10,
+                  borderRadius: 6,
+                  borderWidth: 1,
+                  borderColor: palette().border,
+                  backgroundColor: palette().control,
+                  opacity: engineAvailability().installing ? 0.45 : 1,
+                }}
+              >
+                <Text style={{ fontSize: 12, color: colors.text }}>{st('kernelInstall')}</Text>
+              </View>
+            </If>
+          </View>
+        </Row>
+      ))}
+      <If when={engineAvailability().error}>
+        {(error) => (
+          <Text testID="engine-error" style={{ fontSize: 12, color: '#d92d20' }}>
+            {st('kernelInstallFailed', { error: error() })}
+          </Text>
+        )}
+      </If>
+    </View>
+  );
+}
+
 function GeneralPage() {
   return (
     <>
@@ -416,10 +497,11 @@ function GeneralPage() {
             title: st(ENGINE_TILES[engine].mode),
             caption: st(ENGINE_TILES[engine].name),
             icon: ENGINE_TILES[engine].icon,
-            disabled: !SUPPORTED_ENGINES.includes(engine),
+            disabled: !engineSelectable(engine),
           }))}
         />
-        <Muted>{st('kernelUnavailable')}</Muted>
+        <KernelInstalls />
+        <Muted>{st('kernelInstallNote')}</Muted>
       </Section>
       <Section title={st('interaction')}>
         <Row label={st('documentOpenMode')}>
@@ -479,6 +561,27 @@ function AppearancePage() {
               title:
                 language === 'system' ? st('systemLanguage') : INTERFACE_LANGUAGE_TITLES[language],
             }))}
+          />
+        </Row>
+      </Section>
+      <Section title={st('effects')}>
+        <Row label={st('liquidGlass')}>
+          <Toggle
+            testID="setting-liquid-glass"
+            label={st('liquidGlass')}
+            checked={preferences().interfaceStyle === 'liquid-glass'}
+            onChange={(checked) =>
+              setPreference('interfaceStyle', checked ? 'liquid-glass' : 'default')
+            }
+          />
+        </Row>
+        <Muted>{st('liquidGlassDescription')}</Muted>
+        <Row label={st('reduceTransparency')}>
+          <Toggle
+            testID="setting-reduce-transparency"
+            label={st('reduceTransparency')}
+            checked={preferences().reduceTransparency}
+            onChange={(checked) => setPreference('reduceTransparency', checked)}
           />
         </Row>
       </Section>
@@ -704,14 +807,41 @@ function summary(): string {
   return `${st(ENGINE_TILES[prefs.engine].name)} · ${st(SERVICE_LABELS[prefs.service])} · ${language}`;
 }
 
-function close() {
-  settingsOpen.set(false);
+/** Whether the workspace is on its way out; set again by every change of `settingsOpen`. */
+const closing = linkedSignal(() => {
+  settingsOpen();
+  return false;
+});
+
+/** Closes the settings workspace after its exit (Electron's `settings-motion`, 140 ms), or at
+ * once when the user asks for less motion. Use it in place of `settingsOpen.set(false)`. */
+export function closeSettings(): void {
+  if (!settingsOpen() || closing()) return;
+  if (reduceMotion()) {
+    settingsOpen.set(false);
+    return;
+  }
+  closing.set(true);
+  setTimeout(() => {
+    if (closing()) settingsOpen.set(false);
+  }, slow(PANEL_OUT_MS));
 }
+
+/** ⌘, and the gear: opens the workspace, or closes it after its exit. */
+export function toggleSettings(): void {
+  if (settingsOpen() && !closing()) closeSettings();
+  else settingsOpen.set(true);
+}
+
+const close = closeSettings;
 
 /** The settings workspace, over the window while `settingsOpen()`: the
  * categories on the left, the chosen one's sections on the right. Escape,
- * the close button, a press outside it and ⌘, close it. */
+ * the close button, a press outside it and ⌘, close it. It comes in with
+ * Electron's `settings-motion` (180 ms from 5 points up at 98.5 %) and goes
+ * with it through `closeSettings`. */
 export function SettingsPanel() {
+  const motion = panelMotion(closing);
   const width = () => Math.min(1080, windowSize().width - 36);
   const top = () => toolbarHeight() + 12;
   const height = () => Math.max(240, Math.min(740, windowSize().height - top() - 22));
@@ -719,7 +849,7 @@ export function SettingsPanel() {
   return (
     <Dialog
       open
-      animation="fade"
+      animation="none"
       onOpenChange={({ open }) => !open && close()}
       accessibilityLabel={st('title')}
       backdropStyle={{ backgroundColor: 'rgba(0,0,0,0.08)' }}
@@ -729,14 +859,21 @@ export function SettingsPanel() {
         left: (windowSize().width - width()) / 2,
         width: width(),
         height: height(),
-        flexDirection: 'row',
-        overflow: 'hidden',
-        borderRadius: 26,
-        backgroundColor: palette().card,
-        boxShadow: '0 18px 70px rgba(0,0,0,0.2), 0 2px 9px rgba(0,0,0,0.13)',
+        backgroundColor: 'transparent',
       }}
     >
-      <View testID="settings-panel" class="flex-1 flex-row">
+      <View
+        testID="settings-panel"
+        class="flex-1 flex-row"
+        style={{
+          overflow: 'hidden',
+          borderRadius: 26,
+          borderCurve: 'continuous',
+          backgroundColor: palette().card,
+          boxShadow: '0 18px 70px rgba(0,0,0,0.2), 0 2px 9px rgba(0,0,0,0.13)',
+          ...motion,
+        }}
+      >
         <View
           testID="settings-categories"
           role="navigation"

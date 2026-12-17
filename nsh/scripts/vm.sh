@@ -38,6 +38,6 @@ fi
    ln -sfn /Users/rongxin/Developer/oss/PDFMathReader/node_modules ~/$remote/node_modules; \
    cd ~/$remote/nsh && $*"
 code=$?
-rsync -a -e "${ssh_cmd[*]}" --exclude nsh-dist --exclude nshdocs --exclude ref \
+rsync -a --update -e "${ssh_cmd[*]}" --exclude nsh-dist --exclude nshdocs --exclude ref \
   "admin@$IP:$remote/nsh/.shots/" "$root/nsh/.shots/" 2>/dev/null
 exit $code

@@ -2,7 +2,7 @@ import { batch, computed, Picker, signal, type Signal, untracked } from 'nsh';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
 import { remember } from './library';
-import type { ViewMode } from './reader/mode';
+import type { FitMode, PagesPerRow, ViewMode } from './reader/mode';
 import { PAGE_GUTTER, TOOLBAR_HEIGHT } from './shell/theme';
 import { setCurrentPage } from './translation/scheduler';
 
@@ -22,13 +22,18 @@ export interface Tab {
   zoom: Signal<number | null>;
   searchOpen: Signal<boolean>;
   viewMode: Signal<ViewMode>;
+  /** Pages side by side in each row of the reader: 1, 2 or 4 (Electron's Pages per Row). */
+  pagesPerRow: Signal<PagesPerRow>;
+  /** The edge the pages fit while `zoom` is `null`. */
+  fit: Signal<FitMode>;
   /** Where the page list was when the tab was last shown, restored when it is shown again: the
-   * page at the top of the list and how far into it, as `ListRef.measureScrollPosition` says.
+   * row of pages at the top of the list and how far into it, as `ListRef.measureScrollPosition`
+   * says (a row holds `pagesPerRow` pages).
    * `null` opens the reader at the top of the tab's current page. */
   scrollPosition: ScrollPosition | null;
 }
 
-/** A place in the page list that holds while rows are measured: page `index`, `offset` points in. */
+/** A place in the page list that holds while rows are measured: row `index`, `offset` points in. */
 export interface ScrollPosition {
   index: number;
   offset: number;
@@ -38,10 +43,14 @@ interface ClosedTab {
   document: PdfInfo;
   page: number;
   zoom: number | null;
+  pagesPerRow: PagesPerRow;
+  fit: FitMode;
   index: number;
 }
 
 let nextTabId = 1;
+/** The layout last chosen in any tab, which new tabs start with, as Electron's saved view. */
+const lastLayout: { pagesPerRow: PagesPerRow; fit: FitMode } = { pagesPerRow: 1, fit: 'width' };
 
 function createTab(document: PdfInfo | null = null): Tab {
   return {
@@ -51,6 +60,8 @@ function createTab(document: PdfInfo | null = null): Tab {
     zoom: signal<number | null>(null),
     searchOpen: signal(false),
     viewMode: signal<ViewMode>('pages'),
+    pagesPerRow: signal<PagesPerRow>(lastLayout.pagesPerRow),
+    fit: signal<FitMode>(lastLayout.fit),
     scrollPosition: null,
   };
 }
@@ -84,17 +95,33 @@ export const currentDocument = activeTabSignal((tab) => tab.document);
 export const notice = signal<string | null>(null);
 /** View points per PDF point chosen by the user; `null` fits the page width. */
 export const zoom = activeTabSignal((tab) => tab.zoom);
-/** The page area's width, kept by the reader. */
+/** The page area's width and height, kept by the reader. */
 export const pageAreaWidth = signal(0);
+export const pageAreaHeight = signal(0);
 /** The 1-point frame around each page, both sides together. */
 export const PAGE_FRAME = 2;
-/** The scale that fits the widest page in the page area, inside its gutters and frame. */
+const fitMode = activeTabSignal((tab) => tab.fit);
+const pagesPerRow = activeTabSignal((tab) => tab.pagesPerRow);
+/** The scale of Fit Width or Fit Height, as Electron's `applyFit`: Fit Width shares the page
+ * area's width, inside its gutters, among the pages of a row (a gutter between them) and fits the
+ * widest page to its share; Fit Height fits the tallest page between the toolbar and the bottom,
+ * inside a gutter at each end. Each page keeps its 1-point frame. */
 export const fitScale = computed(() => {
   const doc = currentDocument();
-  const available = pageAreaWidth() - 2 * PAGE_GUTTER - PAGE_FRAME;
-  if (!doc || available <= 0) return 1;
-  const widest = Math.max(...doc.pages.map((page) => page.width), 1);
-  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / widest));
+  if (!doc) return 1;
+  let available: number;
+  let extent: number;
+  if (fitMode() === 'height') {
+    available = pageAreaHeight() - toolbarHeight() - 2 * PAGE_GUTTER - PAGE_FRAME;
+    extent = Math.max(...doc.pages.map((page) => page.height), 1);
+  } else {
+    const count = Math.min(pagesPerRow(), doc.pages.length) || 1;
+    available =
+      (pageAreaWidth() - 2 * PAGE_GUTTER - (count - 1) * PAGE_GUTTER) / count - PAGE_FRAME;
+    extent = Math.max(...doc.pages.map((page) => page.width), 1);
+  }
+  if (available <= 0) return 1;
+  return Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / extent));
 });
 export const currentPage = activeTabSignal((tab) => tab.page);
 export const sidebarVisible = signal(true);
@@ -102,10 +129,26 @@ export const searchOpen = activeTabSignal((tab) => tab.searchOpen);
 export const settingsOpen = signal(false);
 
 /** How the reader scrolls to page `index`; with `offsetPt` (and `leftPt`), to that point of it,
- * in page points from the page's top (and left) edge. */
-export type PageNavigator = (index: number, offsetPt?: number, leftPt?: number) => void;
+ * in page points from the page's top (and left) edge. `animate` glides there as Electron's page
+ * steps do (300 ms, smoothstep) unless the system reduces motion. */
+export type PageNavigator = (
+  index: number,
+  offsetPt?: number,
+  leftPt?: number,
+  animate?: boolean,
+) => void;
 
 let pageNavigator: PageNavigator | null = null;
+
+/** What changes the pages' layout: a zoom (scaled about the current page's top, 140–360 ms), a
+ * fit, or the pages per row (both morph the current page from its old frame, 300 ms). */
+export type LayoutChange = 'zoom' | 'fit' | 'rows';
+
+/** How the reader applies a layout change: it notes where the current page is, calls `apply`,
+ * then keeps the page in place and animates the change, as Electron's reader does. */
+export type LayoutChanger = (kind: LayoutChange, apply: () => void) => void;
+
+let layoutChanger: LayoutChanger | null = null;
 
 /** How the reader scrolls while text is drag-selected near its top or bottom edge. */
 export type EdgeScroller = (pageY: number | null, onScroll?: (deltaY: number) => void) => void;
@@ -116,31 +159,77 @@ export function pageScale(): number {
   return zoom() ?? fitScale();
 }
 
-/** How far the reader's page list advances per page of `doc` at `scale`: the page, its frame and
- * the gutter under it. */
-export function pageStep(doc: PdfInfo, index: number, scale = pageScale()): number {
-  return (doc.pages[index]?.height ?? 0) * scale + PAGE_FRAME + PAGE_GUTTER;
-}
-
 export function clampScale(value: number): number {
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, Math.round(value * 100) / 100));
 }
 
+/** Applies a change to the pages' layout through the reader, which keeps the current page in
+ * place and animates it; without a reader showing, it just applies it. */
+export function changeLayout(kind: LayoutChange, apply: () => void): void {
+  if (layoutChanger && untracked(currentDocument)) layoutChanger(kind, apply);
+  else batch(apply);
+}
+
+/** Zooms to `value` view points per PDF point (10–400%), animated about the current page's top. */
 export function zoomTo(value: number): void {
-  zoom.set(clampScale(value));
+  const target = clampScale(value);
+  if (Math.abs(target - untracked(pageScale)) < 0.00001 && untracked(zoom) !== null) return;
+  changeLayout('zoom', () => zoom.set(target));
 }
 
+/** Zooms in (`delta` > 0) or out by a step that feels the same at every scale, as Electron's
+ * `zoomStep`: the scale times e^±|delta| (±10.5% for `ZOOM_STEP`). */
 export function zoomBy(delta: number): void {
-  zoomTo(pageScale() + delta);
+  const sign = delta >= 0 ? 1 : -1;
+  zoomTo(untracked(pageScale) * Math.exp(sign * Math.abs(delta)));
 }
 
+function fit(mode: FitMode): void {
+  lastLayout.fit = mode;
+  if (untracked(zoom) === null && untracked(fitMode) === mode) return;
+  changeLayout('fit', () => {
+    fitMode.set(mode);
+    zoom.set(null);
+  });
+}
+
+/** Lays the active tab's pages out `count` to a row (1, 2 or 4), with the current page's row at
+ * the top, morphing the current page from where it was (Electron's Pages per Row). */
+export function setPagesPerRow(count: PagesPerRow): void {
+  if (![1, 2, 4].includes(count)) return;
+  lastLayout.pagesPerRow = count;
+  const tab = untracked(activeTab);
+  if (untracked(tab.viewMode) !== 'pages') tab.viewMode.set('pages');
+  if (untracked(tab.pagesPerRow) === count) return;
+  changeLayout('rows', () => {
+    tab.pagesPerRow.set(count);
+    tab.scrollPosition = null;
+  });
+}
+
+/** Fit Width (⌘0): the widest page, a row's share of the page area's width, fills it. */
 export function fitWidth(): void {
-  zoom.set(null);
+  fit('width');
+}
+
+/** Fit Height (⌘9): the tallest page fills the page area's height below the toolbar. */
+export function fitHeight(): void {
+  fit('height');
 }
 
 /** The reader registers how it scrolls to a page; the sidebar and pager call `goToPage`. */
 export function setPageNavigator(navigate: PageNavigator | null): void {
   pageNavigator = navigate;
+}
+
+/** The reader registers how it applies zooms, fits and pages per row; `changeLayout` calls it. */
+export function setLayoutChanger(change: LayoutChanger | null): void {
+  layoutChanger = change;
+}
+
+/** A reader going away gives up `change`, unless another reader has registered since. */
+export function releaseLayoutChanger(change: LayoutChanger): void {
+  if (layoutChanger === change) layoutChanger = null;
 }
 
 /** The reader registers how it scrolls while a text selection is dragged near its edges. */
@@ -170,6 +259,27 @@ export function goToPage(index: number, offsetPt?: number, leftPt?: number): voi
   const target = Math.min(doc.pages.length - 1, Math.max(0, index));
   showPage(target);
   pageNavigator?.(target, offsetPt, leftPt);
+}
+
+/** Glides to the top of page `index` as Electron's Go menu, page field and First/Last Page do:
+ * 300 ms, smoothstep, or at once while the system reduces motion. */
+export function jumpToPage(index: number): void {
+  const doc = untracked(currentDocument);
+  if (!doc) return;
+  const target = Math.min(doc.pages.length - 1, Math.max(0, index));
+  showPage(target);
+  pageNavigator?.(target, undefined, undefined, true);
+}
+
+/** Previous (`-1`) or Next Page (`1`), as Electron steps: by a whole row of pages (the first page
+ * of the row above or below), gliding there. Nothing happens past the first or last row. */
+export function stepPage(delta: 1 | -1): void {
+  const doc = untracked(currentDocument);
+  if (!doc) return;
+  const count = untracked(pagesPerRow);
+  const row = Math.floor(untracked(currentPage) / count) + delta;
+  if (row < 0 || row * count >= doc.pages.length) return;
+  jumpToPage(row * count);
 }
 
 /** Replaces the active tab's document (after its pages were edited), keeping the current page in range. */
@@ -226,7 +336,14 @@ function rememberClosed(tab: Tab): void {
   const document = untracked(tab.document);
   if (!document) return;
   const index = untracked(tabs).indexOf(tab);
-  closedTabs.push({ document, page: untracked(tab.page), zoom: untracked(tab.zoom), index });
+  closedTabs.push({
+    document,
+    page: untracked(tab.page),
+    zoom: untracked(tab.zoom),
+    pagesPerRow: untracked(tab.pagesPerRow),
+    fit: untracked(tab.fit),
+    index,
+  });
   if (closedTabs.length > CLOSED_TABS_KEPT) closedTabs.shift();
 }
 
@@ -272,6 +389,8 @@ export function reopenClosedTab(): void {
   const tab = createTab(entry.document);
   tab.page.set(entry.page);
   tab.zoom.set(entry.zoom);
+  tab.pagesPerRow.set(entry.pagesPerRow);
+  tab.fit.set(entry.fit);
   const lone = all.length === 1 && !untracked(all[0].document);
   const at = Math.min(entry.index, all.length);
   batch(() => {

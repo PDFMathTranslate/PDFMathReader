@@ -93,12 +93,19 @@ export async function startBackend(): Promise<void> {
   }
 }
 
-/** Sends one POST to the backend. Resolves with the response, or `null` for
- * 204; rejects with a `BackendError` for other failures. `signal` aborts it;
- * it gives up by itself after 90 seconds. */
+/** Sends one request (POST unless `method` says otherwise) to the backend.
+ * Resolves with the response, or `null` for 204; rejects with a
+ * `BackendError` for other failures. `signal` aborts it; it gives up by
+ * itself after `timeoutMs` (90 seconds unless given). */
 async function request(
   path: string,
-  init: { body: string | Uint8Array; headers?: Record<string, string>; signal?: AbortSignal },
+  init: {
+    method?: 'GET' | 'POST';
+    body?: string | Uint8Array;
+    headers?: Record<string, string>;
+    signal?: AbortSignal;
+    timeoutMs?: number;
+  },
 ): Promise<Response | null> {
   const state = backendState();
   if (state.status !== 'ready')
@@ -107,10 +114,11 @@ async function request(
   const abort = () => controller.abort();
   if (init.signal?.aborted) abort();
   init.signal?.addEventListener('abort', abort);
-  const timer = setTimeout(abort, REQUEST_TIMEOUT_MS);
+  const timeout = init.timeoutMs ?? REQUEST_TIMEOUT_MS;
+  const timer = setTimeout(abort, timeout);
   try {
     const response = await fetch(`${state.origin}${path}`, {
-      method: 'POST',
+      method: init.method ?? 'POST',
       headers: { 'content-type': 'application/json', ...init.headers, 'x-preview-token': token },
       body: init.body,
       signal: controller.signal,
@@ -126,7 +134,7 @@ async function request(
     return response;
   } catch (error) {
     if (controller.signal.aborted && !init.signal?.aborted)
-      throw new Error(`${path} did not answer within 90 seconds.`);
+      throw new Error(`${path} did not answer within ${Math.round(timeout / 1000)} seconds.`);
     throw error;
   } finally {
     clearTimeout(timer);
@@ -194,4 +202,178 @@ export async function translateText(
     break;
   }
   throw new Error('No translation came back.');
+}
+
+/** The translation kernels: `pdf_inspector` in Node, and the Python kernels
+ * Fast (`pdf_math_fast`, pdf2zh) and Precise (`pdf_math_precise`,
+ * pdf2zh-next) that uv installs. */
+export type EngineId = 'pdf_inspector' | 'pdf_math_fast' | 'pdf_math_precise';
+
+/** One kernel as `/api/engines` reports it: `available` when it can
+ * translate now, else `reason` says why. */
+export interface EngineState {
+  id: EngineId;
+  label: string;
+  installed: boolean;
+  available: boolean;
+  version?: string;
+  reason?: string;
+}
+
+/** `/api/engines`: whether uv is there (the Python kernels need it to
+ * install) and each kernel's state. */
+export interface EnginesReport {
+  uv: { available: boolean; path?: string; version?: string | null; message?: string };
+  engines: EngineState[];
+}
+
+async function getJson<T>(path: string, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
+  const response = await request(path, { method: 'GET', signal, timeoutMs });
+  if (!response) throw new Error(`${path} answered without content.`);
+  return (await response.json()) as T;
+}
+
+async function postJson<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
+  const response = await request(path, { body: JSON.stringify(body), timeoutMs });
+  if (!response) throw new Error(`${path} answered without content.`);
+  return (await response.json()) as T;
+}
+
+/** The kernels' states (`GET /api/engines`). */
+export function fetchEngines(signal?: AbortSignal): Promise<EnginesReport> {
+  return getJson<EnginesReport>('/api/engines', signal);
+}
+
+/** Installs uv into the backend's engines directory (`/api/runtime/uv/install`). */
+export function installUvRuntime(): Promise<EnginesReport['uv']> {
+  return postJson('/api/runtime/uv/install', {}, 10 * 60_000);
+}
+
+/** Installs a Python kernel with uv (`/api/engines/:id/install`); resolves
+ * with its state afterwards. Takes minutes on a first install. */
+export function installEngineRuntime(id: EngineId): Promise<EngineState> {
+  return postJson(`/api/engines/${id}/install`, {}, 20 * 60_000);
+}
+
+/** A field of a kernel's translation service, as `/api/engines/:id/services`
+ * lists it. */
+export interface ServiceField {
+  id: string;
+  label?: string;
+  secret?: boolean;
+  required?: boolean;
+}
+
+/** The services a kernel offers and their fields. */
+export function engineServices(
+  id: EngineId,
+): Promise<{ services: { id: string; fields?: ServiceField[] }[] }> {
+  return getJson(`/api/engines/${id}/services`, undefined, 60_000);
+}
+
+/** A page a Python kernel translated (`/api/math-page`): a one-page PDF with
+ * the translation typeset in place of the original text, and the key of its
+ * paragraph layout. */
+export interface MathPage {
+  pdf: Uint8Array;
+  layoutKey: string;
+  cached: boolean;
+  model: string;
+}
+
+/** What `/api/math-page` takes besides the page and the language. */
+export interface MathPageOptions {
+  sourceLanguage?: string;
+  translationService?: { id: string; values?: Record<string, string> };
+  reuseTranslations?: boolean;
+  threads?: number;
+  pageLimit?: number;
+  /** Answer only from the cache: `null` when the page is not there. */
+  cacheOnly?: boolean;
+  /** An id (16 to 80 letters, digits, `-`) to poll `mathProgress` with. */
+  progressId?: string;
+}
+
+/** Translates page `page` (one-based) of a registered document with a
+ * Python kernel. Resolves with `null` when `cacheOnly` found nothing. A
+ * first page can take minutes (models load), so it waits up to 15 minutes. */
+export async function mathPage(
+  documentId: string,
+  engine: Exclude<EngineId, 'pdf_inspector'>,
+  page: number,
+  language: string,
+  options: MathPageOptions = {},
+  signal?: AbortSignal,
+): Promise<MathPage | null> {
+  const { threads = 4, pageLimit = 2, ...body } = options;
+  const query = new URLSearchParams({
+    engine,
+    page: String(page),
+    language,
+    threads: String(threads),
+    pageLimit: String(pageLimit),
+  });
+  const response = await request(`/api/math-page?${query}`, {
+    body: JSON.stringify({ ...body, documentId }),
+    signal,
+    timeoutMs: 15 * 60_000,
+  });
+  if (!response) return null;
+  const layoutKey = response.headers.get('x-layout-key');
+  if (!layoutKey) throw new Error('The kernel answered without a layout key.');
+  return {
+    pdf: new Uint8Array(await response.arrayBuffer()),
+    layoutKey,
+    cached: response.headers.get('x-translation-cache') === 'hit',
+    model: response.headers.get('x-translation-model') ?? '',
+  };
+}
+
+/** A box in PDF points with a top-left origin. */
+export interface PointBox {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+/** A paragraph of a translated page (`/api/math-layout/:key`): the source
+ * text and its box, and the translation and the box it was typeset in
+ * (Fast gives one; Precise keeps the source box). */
+export interface MathParagraph {
+  id: string;
+  page: number;
+  text: string;
+  translation?: string;
+  sourceBox: PointBox;
+  translatedBox?: PointBox;
+  fontSize?: number;
+}
+
+/** The paragraphs of a page `mathPage` translated. */
+export async function mathLayout(key: string, signal?: AbortSignal): Promise<MathParagraph[]> {
+  const body = await getJson<{ paragraphs?: MathParagraph[] }>(
+    `/api/math-layout/${encodeURIComponent(key)}`,
+    signal,
+  );
+  return body.paragraphs ?? [];
+}
+
+/** A kernel's progress on a page: its stage, `completed` of `total` steps
+ * and, when it knows, `percent` (0 to 100). */
+export interface KernelProgress {
+  stage: string;
+  completed: number;
+  total: number;
+  percent: number | null;
+}
+
+/** How far the kernel is with the page `progressId` names, or `null` before
+ * it reports (`/api/math-progress/:id`). */
+export async function mathProgress(
+  progressId: string,
+  signal?: AbortSignal,
+): Promise<KernelProgress | null> {
+  const response = await request(`/api/math-progress/${progressId}`, { method: 'GET', signal });
+  return response ? ((await response.json()) as KernelProgress) : null;
 }
