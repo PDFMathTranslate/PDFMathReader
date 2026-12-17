@@ -11,8 +11,10 @@ import {
   View,
   windowSize,
 } from 'nsh';
-import { Dialog, Input, Select, Slider, Switch } from 'nsh/base';
+import { Dialog, Input, Slider } from 'nsh/base';
 import boltFill from '../../assets/symbols/bolt-fill@2x.png';
+import cpuFill from '../../assets/symbols/cpu-fill@2x.png';
+import flaskFill from '../../assets/symbols/flask-fill@2x.png';
 import bookClosedFill from '../../assets/symbols/character-book-closed-fill@2x.png';
 import circleLefthalf from '../../assets/symbols/circle-lefthalf-filled@2x.png';
 import gauge from '../../assets/symbols/gauge-with-dots-needle-67percent@2x.png';
@@ -45,7 +47,25 @@ import {
   SUPPORTED_TRANSLATION_MODES,
   TRANSLATION_MODES,
 } from './preferences';
-import { shortcutGroups } from './shortcuts';
+import { Muted, palette, PopUp, Row, Section, Tiles, Toggle } from './controls';
+import { AboutPage } from './pages/AboutPage';
+import { AdvancedPage, KernelError, kernelStatus } from './pages/AdvancedPage';
+import { ExperimentalPage } from './pages/ExperimentalPage';
+import { PerformancePage } from './pages/PerformancePage';
+import { ShortcutsPage } from './pages/ShortcutsPage';
+import { normalize, type SettingsSectionId, settingsIndex } from './search';
+import { GlossarySection } from './sections/GlossarySection';
+import { CustomServicesSection } from './sections/CustomServicesSection';
+import { ProviderModelsSection } from './sections/ProviderModelsSection';
+import { ReadingAidsSection } from './sections/ReadingAidsSection';
+import { TranslationScopeSection } from './sections/TranslationScopeSection';
+import { AppearanceStyleRows } from './sections/AppearanceStyleRows';
+import { AutoAlignSection } from './sections/AutoAlignSection';
+import { DocumentFontsSection } from './sections/DocumentFontsSection';
+import { KernelShortcutSection } from './sections/KernelShortcutSection';
+import { DocumentProcessingRows, ReadingBehaviorRows } from './sections/NavigationSection';
+import { PaddingAndBoundaryRows, WindowModeRows } from './sections/WindowBehaviorRows';
+import { navText } from '../navigation/strings';
 import { type SettingsKey, st } from './strings';
 import { slow } from '../shell/motion';
 import { engineAvailability, engineSelectable, installEngine } from '../translation/engines';
@@ -57,9 +77,17 @@ const SECTIONS = [
   { id: 'translation', label: 'translationBehavior', icon: bookClosedFill, tile: '#0a8cff' },
   { id: 'providers', label: 'providers', icon: network, tile: '#0a8cff' },
   { id: 'shortcuts', label: 'shortcuts', icon: keyboard, tile: '#68686d' },
+  { id: 'kernel', label: 'advancedCategory', icon: cpuFill, tile: '#5e5ce6' },
+  { id: 'performance', label: 'performance', icon: gauge, tile: '#ff9500' },
+  { id: 'experimental', label: 'experimentalCategory', icon: flaskFill, tile: '#34c759' },
   { id: 'about', label: 'about', icon: infoCircleFill, tile: '#7257fa' },
-] as const;
-type SectionId = (typeof SECTIONS)[number]['id'];
+] as const satisfies readonly {
+  id: SettingsSectionId;
+  label: SettingsKey;
+  icon: unknown;
+  tile: string;
+}[];
+type SectionId = SettingsSectionId;
 
 /** The category shown, kept while the app runs as Electron keeps it. */
 export const settingsSection = signal<SectionId>('general');
@@ -88,226 +116,6 @@ const INTERACTION_LABELS = { reading: 'readingMode', comparison: 'comparisonMode
 const APPEARANCE_LABELS = { light: 'light', dark: 'dark', system: 'auto' } as const;
 /** The interface languages by their own names, as Electron's language pop-up lists them. */
 const INTERFACE_LANGUAGE_TITLES = { zh: '简体中文', en: 'English' } as const;
-
-/** The Electron settings workspace's `--chrome*` tokens. */
-const palette = () =>
-  colorScheme() === 'dark'
-    ? {
-        card: '#28282b',
-        sidebar: '#303033',
-        section: '#2d2d30',
-        border: 'rgba(255,255,255,0.12)',
-        control: 'rgba(255,255,255,0.1)',
-        hover: 'rgba(255,255,255,0.09)',
-        popup: '#323235',
-        track: 'rgba(255,255,255,0.22)',
-      }
-    : {
-        card: '#f7f7f9',
-        sidebar: '#ececee',
-        section: '#f2f2f4',
-        border: 'rgba(0,0,0,0.095)',
-        control: '#ffffff',
-        hover: 'rgba(0,0,0,0.055)',
-        popup: '#ffffff',
-        track: 'rgba(0,0,0,0.14)',
-      };
-
-function Muted(props: { children: JSX.Element; testID?: string }) {
-  return (
-    <Text testID={props.testID} style={{ fontSize: 12, lineHeight: 18, color: colors.secondary }}>
-      {props.children}
-    </Text>
-  );
-}
-
-function Section(props: { title: string; children: JSX.Element }) {
-  return (
-    <View
-      role="group"
-      accessibilityLabel={props.title}
-      style={{
-        gap: 12,
-        paddingHorizontal: 16,
-        paddingVertical: 14,
-        borderRadius: 18,
-        borderWidth: 1,
-        borderColor: palette().border,
-        backgroundColor: palette().section,
-      }}
-    >
-      <Text role="header" style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>
-        {props.title}
-      </Text>
-      {props.children}
-    </View>
-  );
-}
-
-function Row(props: { label: string; children: JSX.Element }) {
-  return (
-    <View class="flex-row items-center justify-between" style={{ minHeight: 32, gap: 16 }}>
-      <Text class="flex-1" style={{ fontSize: 13, color: colors.text }}>
-        {props.label}
-      </Text>
-      {props.children}
-    </View>
-  );
-}
-
-interface Choice {
-  value: string;
-  title: string;
-  disabled?: boolean;
-}
-
-/** An AppKit-style pop-up button over NSH's `Select`. */
-function PopUp(props: {
-  testID: string;
-  label: string;
-  items: Choice[];
-  value: string;
-  onChange: (value: string) => void;
-  searchable?: boolean;
-  width?: number;
-}) {
-  const title = () => props.items.find((item) => item.value === props.value)?.title ?? '';
-  return (
-    <Select
-      testID={props.testID}
-      items={props.items}
-      value={props.value}
-      onChange={({ value }) => value !== null && props.onChange(value)}
-      accessibilityLabel={props.label}
-      searchable={props.searchable}
-      searchPlaceholder={props.searchable ? st('searchLanguages') : undefined}
-      offset={4}
-      popupStyle={{
-        maxHeight: 360,
-        padding: 4,
-        borderRadius: 10,
-        borderWidth: 1,
-        borderColor: palette().border,
-        backgroundColor: palette().popup,
-      }}
-      itemClass="rounded-md px-2 py-1 text-[13px] focus:bg-[#007aff] focus:text-white selected:font-semibold disabled:opacity-40"
-      itemStyle={{ color: colors.text }}
-      trigger={
-        <View
-          class="flex-row items-center justify-between rounded-[7px] px-2.5"
-          style={{
-            width: props.width ?? 260,
-            height: 26,
-            gap: 8,
-            borderWidth: 1,
-            borderColor: palette().border,
-            backgroundColor: palette().control,
-          }}
-        >
-          <Text class="flex-1 truncate" style={{ fontSize: 13, color: colors.text }}>
-            {title()}
-          </Text>
-          <Image
-            src={symbols.chevronDown}
-            style={{ width: 10, height: 10, tintColor: colors.secondary }}
-          />
-        </View>
-      }
-    />
-  );
-}
-
-function Toggle(props: {
-  testID: string;
-  label: string;
-  checked: boolean;
-  onChange: (checked: boolean) => void;
-}) {
-  return (
-    <Switch
-      testID={props.testID}
-      checked={props.checked}
-      onChange={({ checked }) => props.onChange(checked)}
-      accessibilityLabel={props.label}
-      trackStyle={{
-        width: 38,
-        height: 22,
-        padding: 2,
-        borderRadius: 11,
-        backgroundColor: props.checked ? colors.accent : palette().track,
-      }}
-      thumbStyle={{
-        width: 18,
-        height: 18,
-        borderRadius: 9,
-        backgroundColor: '#ffffff',
-        transform: [{ translateX: props.checked ? 16 : 0 }],
-      }}
-    />
-  );
-}
-
-/** A row of tiles that act as radio buttons, as Electron's kernel and
- * appearance pickers. */
-function Tiles(props: {
-  label: string;
-  testID: string;
-  options: { value: string; title: string; caption?: string; icon?: unknown; disabled?: boolean }[];
-  value: string;
-  onChange: (value: string) => void;
-}) {
-  return (
-    <View
-      role="radiogroup"
-      testID={props.testID}
-      accessibilityLabel={props.label}
-      class="flex-row"
-      style={{ gap: 10 }}
-    >
-      {props.options.map((option) => {
-        const checked = () => props.value === option.value;
-        return (
-          <View
-            role="radio"
-            testID={`${props.testID}-${option.value}`}
-            accessibilityLabel={option.title}
-            accessibilityState={{ checked: checked(), disabled: option.disabled }}
-            disabled={option.disabled}
-            onPress={() => props.onChange(option.value)}
-            class="flex-1 items-center justify-center"
-            style={{
-              minHeight: 64,
-              gap: 4,
-              paddingVertical: 10,
-              borderRadius: 12,
-              borderWidth: 2,
-              borderColor: checked() ? colors.accent : palette().border,
-              backgroundColor: palette().control,
-              opacity: option.disabled ? 0.45 : 1,
-            }}
-          >
-            {option.icon ? (
-              <Image
-                src={option.icon as never}
-                style={{
-                  width: 18,
-                  height: 18,
-                  tintColor: checked() ? colors.accent : colors.secondary,
-                }}
-              />
-            ) : undefined}
-            <Text style={{ fontSize: 13, fontWeight: '600', color: colors.text }}>
-              {option.title}
-            </Text>
-            {option.caption ? (
-              <Text style={{ fontSize: 11, color: colors.secondary }}>{option.caption}</Text>
-            ) : undefined}
-          </View>
-        );
-      })}
-    </View>
-  );
-}
 
 function ParallelSlider(props: {
   testID: string;
@@ -418,23 +226,6 @@ function Field(props: {
 
 type PythonEngine = Exclude<(typeof ENGINES)[number], 'pdf_inspector'>;
 
-/** What a Python kernel's row says: installing, installed (with its version), not installed (with
- * the backend's reason), or still being checked. */
-function kernelStatus(id: PythonEngine): string {
-  const state = engineAvailability();
-  if (state.installing === id) return st('kernelInstalling');
-  if (state.installing === 'uv') return st('kernelInstallingUv');
-  const engine = state.engines[id];
-  if (!state.checked && !engine) return st('kernelChecking');
-  if (engine?.available)
-    return engine.version
-      ? st('kernelInstalledVersion', { version: engine.version })
-      : st('kernelInstalled');
-  return engine?.reason
-    ? `${st('kernelNotInstalled')} · ${engine.reason}`
-    : st('kernelNotInstalled');
-}
-
 /** The Fast and Precise kernels' install state, each with Install while it is not available. */
 function KernelInstalls() {
   const python = ENGINES.filter((engine): engine is PythonEngine => engine !== 'pdf_inspector');
@@ -502,6 +293,7 @@ function GeneralPage() {
         />
         <KernelInstalls />
         <Muted>{st('kernelInstallNote')}</Muted>
+        <KernelError />
       </Section>
       <Section title={st('interaction')}>
         <Row label={st('documentOpenMode')}>
@@ -530,6 +322,25 @@ function GeneralPage() {
           />
         </Row>
       </Section>
+      <Section title={navText('readingBehavior')}>
+        <WindowModeRows />
+        <ReadingBehaviorRows />
+        <Row label={st('optimizeParagraphGaps')}>
+          <Toggle
+            testID="setting-optimize-paragraph-gaps"
+            label={st('optimizeParagraphGaps')}
+            checked={preferences().optimizeParagraphGaps}
+            onChange={(checked) => setPreference('optimizeParagraphGaps', checked)}
+          />
+        </Row>
+        <Muted>{st('optimizeParagraphGapsHint')}</Muted>
+        <PaddingAndBoundaryRows />
+      </Section>
+      <Section title={navText('documentProcessing')}>
+        <DocumentProcessingRows />
+        <AutoAlignSection />
+      </Section>
+      <ReadingAidsSection />
     </>
   );
 }
@@ -548,6 +359,7 @@ function AppearancePage() {
             title: st(APPEARANCE_LABELS[appearance]),
           }))}
         />
+        <AppearanceStyleRows />
       </Section>
       <Section title={st('interface')}>
         <Row label={st('interfaceLanguage')}>
@@ -563,28 +375,10 @@ function AppearancePage() {
             }))}
           />
         </Row>
+        <KernelShortcutSection />
       </Section>
-      <Section title={st('effects')}>
-        <Row label={st('liquidGlass')}>
-          <Toggle
-            testID="setting-liquid-glass"
-            label={st('liquidGlass')}
-            checked={preferences().interfaceStyle === 'liquid-glass'}
-            onChange={(checked) =>
-              setPreference('interfaceStyle', checked ? 'liquid-glass' : 'default')
-            }
-          />
-        </Row>
-        <Muted>{st('liquidGlassDescription')}</Muted>
-        <Row label={st('reduceTransparency')}>
-          <Toggle
-            testID="setting-reduce-transparency"
-            label={st('reduceTransparency')}
-            checked={preferences().reduceTransparency}
-            onChange={(checked) => setPreference('reduceTransparency', checked)}
-          />
-        </Row>
-      </Section>
+      <DocumentFontsSection />
+      <DocumentFontsSection cjk />
     </>
   );
 }
@@ -631,10 +425,13 @@ function TranslationPage() {
           />
         </Row>
         <Muted testID="translation-mode-description">
-          {preferences().translationMode === 'reading'
-            ? st('readingDescription')
-            : st('readingAheadDescription')}
+          {preferences().translationMode === 'full'
+            ? st('fullDescription')
+            : preferences().translationMode === 'reading'
+              ? st('readingDescription')
+              : st('readingAheadDescription')}
         </Muted>
+        <TranslationScopeSection />
         <Row label={st('reuseTranslations')}>
           <Toggle
             testID="setting-reuse-translations"
@@ -658,6 +455,9 @@ function TranslationPage() {
           value={preferences().concurrency}
           onChange={(value) => setPreference('concurrency', value)}
         />
+      </Section>
+      <Section title={st('glossary')}>
+        <GlossarySection />
       </Section>
     </>
   );
@@ -731,6 +531,7 @@ function ProvidersPage() {
             field="baseUrl"
             placeholder="https://api.openai.com/v1"
           />
+          <ProviderModelsSection />
           <If
             when={keychainError()}
             else={<Muted testID="openai-key-storage">{st('apiKeyKeychain')}</Muted>}
@@ -751,51 +552,147 @@ function ProvidersPage() {
           </If>
         </View>
       </If>
+      <View style={{ height: 1, marginVertical: 8, backgroundColor: palette().border }} />
+      <CustomServicesSection />
     </Section>
   );
 }
 
-/** A keystroke as the menus show it (⌘⇧T), for each key of an entry. */
-function keysLabel(keys: string[], range = false): string {
-  return keys.map((key) => keymap.label(key)).join(range ? ' – ' : ' / ');
-}
+type Category = (typeof SECTIONS)[number];
 
-/** Electron's Keyboard Shortcuts page, read-only: the shortcuts are fixed in this build. */
-function ShortcutsPage() {
+/** A category of the settings sidebar: its colored tile, its name, selected while shown; with a
+ * search result's setting name under it as `detail`. */
+function CategoryButton(props: { section: Category; detail?: string; onPress?: () => void }) {
+  const section = props.section;
+  const current = () => !props.detail && settingsSection() === section.id;
   return (
-    <>
-      <Muted>{st('shortcutsDescription')}</Muted>
-      {shortcutGroups().map((group) => (
-        <Section title={group.title}>
-          {group.entries.map((entry) => (
-            <Row label={entry.label}>
-              <Text
-                testID={`shortcut-${entry.keys[0]}`}
-                style={{
-                  fontSize: 13,
-                  color: colors.secondary,
-                  fontVariant: ['tabular-nums'],
-                }}
-              >
-                {keysLabel(entry.keys, entry.range)}
-              </Text>
-            </Row>
-          ))}
-        </Section>
-      ))}
-    </>
+    <View
+      role="tab"
+      testID={
+        props.detail
+          ? `settings-result-${section.id}-${props.detail}`
+          : `settings-category-${section.id}`
+      }
+      accessibilityLabel={
+        props.detail ? `${props.detail} · ${st(section.label)}` : st(section.label)
+      }
+      accessibilityState={{ selected: current() }}
+      onPress={props.onPress ?? (() => settingsSection.set(section.id))}
+      class="flex-row items-center rounded-[10px]"
+      style={{
+        minHeight: 32,
+        gap: 10,
+        paddingHorizontal: 9,
+        paddingVertical: 5,
+        backgroundColor: current() ? colors.accent : 'transparent',
+      }}
+    >
+      <View
+        class="items-center justify-center"
+        style={{ width: 22, height: 22, borderRadius: 5, backgroundColor: section.tile }}
+      >
+        <Image src={section.icon} style={{ width: 14, height: 14, tintColor: '#ffffff' }} />
+      </View>
+      <View class="flex-1">
+        <Text
+          class="truncate"
+          style={{
+            fontSize: 13,
+            fontWeight: current() ? '600' : '400',
+            color: current() ? '#ffffff' : colors.text,
+          }}
+        >
+          {props.detail ?? st(section.label)}
+        </Text>
+        <If when={props.detail}>
+          <Text class="truncate" style={{ fontSize: 11, color: colors.secondary }}>
+            {st(section.label)}
+          </Text>
+        </If>
+      </View>
+    </View>
   );
 }
 
-function AboutPage() {
+/** What the settings search field holds; cleared when the workspace closes. */
+const settingsQuery = signal('');
+
+/** Electron's sidebar search field (`AppSearchField`) above the categories. */
+function SettingsSearchField() {
   return (
-    <Section title={st('about')}>
-      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>PDFMathReader</Text>
-      <Muted>{`${st('version')} 0.1.0 (NSH)`}</Muted>
-      <Text style={{ fontSize: 13, color: colors.accent }}>
-        https://github.com/PDFMathTranslate/PDFMathReader
-      </Text>
-    </Section>
+    <View
+      class="flex-row items-center rounded-[8px]"
+      style={{
+        height: 28,
+        marginBottom: 8,
+        paddingHorizontal: 8,
+        gap: 6,
+        backgroundColor: palette().control,
+        borderWidth: 1,
+        borderColor: palette().border,
+      }}
+    >
+      <Image
+        src={symbols.magnifyingglass}
+        style={{ width: 12, height: 12, tintColor: colors.secondary }}
+      />
+      <Input
+        testID="settings-search"
+        class="flex-1"
+        value={settingsQuery()}
+        onChange={({ value }) => settingsQuery.set(value)}
+        placeholder={st('searchSettings')}
+        accessibilityLabel={st('searchSettings')}
+        style={{ fontSize: 13, color: colors.text, backgroundColor: 'transparent' }}
+      />
+    </View>
+  );
+}
+
+/** The search's matches, as Electron's `visibleSections`: each category whose name matches, then
+ * the settings in it whose captions match, each opening its category. */
+function SearchResults() {
+  const results = () => {
+    const query = normalize(settingsQuery());
+    const index = settingsIndex();
+    return SECTIONS.flatMap((section) => [
+      ...(normalize(st(section.label)).includes(query) ? [{ section, detail: undefined }] : []),
+      ...[
+        ...new Set(
+          index
+            .filter(
+              (entry) => entry.section === section.id && normalize(entry.label).includes(query),
+            )
+            .map((entry) => entry.label),
+        ),
+      ].map((label) => ({ section, detail: label })),
+    ]);
+  };
+  return (
+    <If
+      when={results().length}
+      else={
+        <Text
+          testID="settings-search-empty"
+          style={{ padding: 10, fontSize: 12, color: colors.secondary }}
+        >
+          {st('searchNoResults')}
+        </Text>
+      }
+    >
+      <Scroll class="flex-1" contentStyle={{ gap: 3 }}>
+        {results().map((result) => (
+          <CategoryButton
+            section={result.section}
+            detail={result.detail}
+            onPress={() => {
+              settingsSection.set(result.section.id);
+              settingsQuery.set('');
+            }}
+          />
+        ))}
+      </Scroll>
+    </If>
   );
 }
 
@@ -817,6 +714,7 @@ const closing = linkedSignal(() => {
  * once when the user asks for less motion. Use it in place of `settingsOpen.set(false)`. */
 export function closeSettings(): void {
   if (!settingsOpen() || closing()) return;
+  settingsQuery.set('');
   if (reduceMotion()) {
     settingsOpen.set(false);
     return;
@@ -879,7 +777,7 @@ export function SettingsPanel() {
           role="navigation"
           accessibilityLabel={st('title')}
           style={{
-            width: 190,
+            width: 220,
             paddingTop: 22,
             paddingHorizontal: 10,
             paddingBottom: 12,
@@ -889,46 +787,15 @@ export function SettingsPanel() {
             borderRightColor: palette().border,
           }}
         >
-          {SECTIONS.map((section) => {
-            const current = () => settingsSection() === section.id;
-            return (
-              <View
-                role="tab"
-                testID={`settings-category-${section.id}`}
-                accessibilityLabel={st(section.label)}
-                accessibilityState={{ selected: current() }}
-                onPress={() => settingsSection.set(section.id)}
-                class="flex-row items-center rounded-[10px]"
-                style={{
-                  minHeight: 32,
-                  gap: 10,
-                  paddingHorizontal: 9,
-                  paddingVertical: 5,
-                  backgroundColor: current() ? colors.accent : 'transparent',
-                }}
-              >
-                <View
-                  class="items-center justify-center"
-                  style={{ width: 22, height: 22, borderRadius: 5, backgroundColor: section.tile }}
-                >
-                  <Image
-                    src={section.icon}
-                    style={{ width: 14, height: 14, tintColor: '#ffffff' }}
-                  />
-                </View>
-                <Text
-                  class="flex-1 truncate"
-                  style={{
-                    fontSize: 13,
-                    fontWeight: current() ? '600' : '400',
-                    color: current() ? '#ffffff' : colors.text,
-                  }}
-                >
-                  {st(section.label)}
-                </Text>
-              </View>
-            );
-          })}
+          <SettingsSearchField />
+          <If
+            when={normalize(settingsQuery())}
+            else={SECTIONS.map((section) => (
+              <CategoryButton section={section} />
+            ))}
+          >
+            <SearchResults />
+          </If>
           <View class="flex-1" />
           <Text
             testID="settings-summary"
@@ -985,6 +852,15 @@ export function SettingsPanel() {
             </If>
             <If when={settingsSection() === 'shortcuts'}>
               <ShortcutsPage />
+            </If>
+            <If when={settingsSection() === 'kernel'}>
+              <AdvancedPage />
+            </If>
+            <If when={settingsSection() === 'performance'}>
+              <PerformancePage />
+            </If>
+            <If when={settingsSection() === 'experimental'}>
+              <ExperimentalPage />
             </If>
             <If when={settingsSection() === 'about'}>
               <AboutPage />

@@ -20,7 +20,129 @@ pub fn validate(pages: &[PageRef]) -> Result<(), String> {
     if pages.len() > MAX_PAGES {
         return Err("Too many pages.".into());
     }
+    if pages
+        .iter()
+        .any(|page| !page.scale.is_finite() || page.scale < 0.05 || page.scale > 20.0)
+    {
+        return Err("A page scale must be between 0.05 and 20.".into());
+    }
     Ok(())
+}
+
+/// The page boxes Electron's `scalePage` scales with the page.
+const BOXES: [&[u8]; 5] = [b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox"];
+
+/// Scales the pages of the PDF `data` by `scales` (one per page, in order) as
+/// Electron's `scalePage` does: the content is drawn `scale` times as large
+/// from the origin, the page's boxes (inherited ones made its own) and its
+/// annotations' rects grow with it. Returns `data` itself when every scale is
+/// 1.
+pub fn scale_pages(data: Vec<u8>, scales: &[f64]) -> Result<Vec<u8>, String> {
+    use lopdf::{Document, Object, Stream, dictionary};
+
+    if scales.iter().all(|scale| (scale - 1.0).abs() <= 1e-12) {
+        return Ok(data);
+    }
+    let mut document = Document::load_mem(&data).map_err(|error| error.to_string())?;
+    let pages: Vec<_> = document.get_pages().into_values().collect();
+    if pages.len() != scales.len() {
+        return Err("The edited document has an unexpected page count.".into());
+    }
+    let scaled_box = |value: &Object, scale: f64| -> Option<Object> {
+        let numbers = value.as_array().ok()?;
+        let scaled: Option<Vec<Object>> = numbers
+            .iter()
+            .map(|number| number.as_float_f64().ok().map(|n| Object::Real(n * scale)))
+            .collect();
+        scaled.filter(|values| values.len() == 4).map(Object::Array)
+    };
+    for (page_id, &scale) in pages.iter().zip(scales) {
+        if (scale - 1.0).abs() <= 1e-12 {
+            continue;
+        }
+        let mut boxes = Vec::new();
+        for name in BOXES {
+            let mut node = Some(*page_id);
+            while let Some(id) = node {
+                let dictionary = document
+                    .get_dictionary(id)
+                    .map_err(|error| error.to_string())?;
+                if let Ok(value) = dictionary.get(name) {
+                    let value = match value {
+                        Object::Reference(reference) => document
+                            .get_object(*reference)
+                            .map_err(|error| error.to_string())?
+                            .clone(),
+                        other => other.clone(),
+                    };
+                    if let Some(scaled) = scaled_box(&value, scale) {
+                        boxes.push((name, scaled));
+                    }
+                    break;
+                }
+                node = dictionary
+                    .get(b"Parent")
+                    .and_then(Object::as_reference)
+                    .ok();
+            }
+        }
+        let annotations: Vec<_> = document
+            .get_dictionary(*page_id)
+            .ok()
+            .and_then(|page| page.get(b"Annots").ok())
+            .and_then(|value| match value {
+                Object::Reference(reference) => document.get_object(*reference).ok(),
+                other => Some(other),
+            })
+            .and_then(|value| value.as_array().ok())
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(|item| item.as_reference().ok())
+                    .collect()
+            })
+            .unwrap_or_default();
+        for id in annotations {
+            if let Ok(annotation) = document.get_dictionary_mut(id) {
+                for key in [b"Rect".as_slice(), b"QuadPoints".as_slice()] {
+                    let scaled = annotation.get(key).ok().and_then(|value| {
+                        let numbers = value.as_array().ok()?;
+                        numbers
+                            .iter()
+                            .map(|n| n.as_float_f64().ok().map(|n| Object::Real(n * scale)))
+                            .collect::<Option<Vec<_>>>()
+                    });
+                    if let Some(values) = scaled {
+                        annotation.set(key, Object::Array(values));
+                    }
+                }
+            }
+        }
+        let before = document.add_object(Stream::new(
+            dictionary! {},
+            format!("q {scale} 0 0 {scale} 0 0 cm\n").into_bytes(),
+        ));
+        let after = document.add_object(Stream::new(dictionary! {}, b"\nQ\n".to_vec()));
+        let page = document
+            .get_dictionary_mut(*page_id)
+            .map_err(|error| error.to_string())?;
+        let mut contents = vec![Object::Reference(before)];
+        match page.get(b"Contents") {
+            Ok(Object::Array(items)) => contents.extend(items.iter().cloned()),
+            Ok(other) => contents.push(other.clone()),
+            Err(_) => {}
+        }
+        contents.push(Object::Reference(after));
+        page.set("Contents", Object::Array(contents));
+        for (name, value) in boxes {
+            page.set(name, value);
+        }
+    }
+    let mut bytes = Vec::new();
+    document
+        .save_to(&mut bytes)
+        .map_err(|error| error.to_string())?;
+    Ok(bytes)
 }
 
 /// Whether position `index` takes a copy of its page: pages of another
@@ -106,6 +228,8 @@ pub fn edit(base: &str, pages: &[PageRef]) -> Result<PdfInfo, String> {
     let data = unsafe { document.dataRepresentation() }
         .ok_or("PDFKit could not write the edited document.")?
         .to_vec();
+    let scales: Vec<f64> = pages.iter().map(|page| page.scale).collect();
+    let data = scale_pages(data, &scales)?;
     let fresh = !store::document_path(&store::document_id(&data))?.exists();
     let id = store::save(&data)?;
     if fresh {
@@ -130,7 +254,15 @@ mod tests {
             doc: doc.into(),
             page,
             turns: 0,
+            scale: 1.0,
         }
+    }
+
+    #[test]
+    fn a_scale_out_of_range_is_refused() {
+        let mut tiny = page("a", 0);
+        tiny.scale = 0.0;
+        assert!(validate(&[tiny]).is_err());
     }
 
     #[test]
@@ -301,6 +433,25 @@ mod tests {
                     .all(|id| id != &edited.id)
             );
             assert!(store::document_path(&edited.id).unwrap().exists());
+        }
+
+        #[test]
+        fn a_scaled_page_grows_with_its_text() {
+            let _serial = configure();
+            let base = store::save(&labelled_pdf(&["small", "large"])).unwrap();
+            let mut large = page(&base, 1);
+            large.scale = 2.0;
+            let edited = edit(&base, &[page(&base, 0), large]).unwrap();
+            assert_eq!(
+                (edited.pages[0].width, edited.pages[0].height),
+                (612.0, 792.0)
+            );
+            assert_eq!(
+                (edited.pages[1].width, edited.pages[1].height),
+                (1224.0, 1584.0)
+            );
+            let text = crate::platform::page_text(&edited.id, 1).unwrap();
+            assert!(text.text.contains("large"));
         }
     }
 }

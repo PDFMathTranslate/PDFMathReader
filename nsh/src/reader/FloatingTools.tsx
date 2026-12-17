@@ -15,7 +15,7 @@ const HIDE_AFTER_MS = 1000;
  * with its rim, shadow and 22-point corners, tinted with `--reader-glass-fill`; the blur stands in
  * before macOS 26. With `liquidGlass()` off they take Electron's solid `--chrome-solid` fill and
  * edge instead. Read inside JSX, so the theme's colours and the setting follow. */
-const islandStyle = () =>
+export const islandStyle = () =>
   liquidGlass()
     ? ({
         minHeight: 40,

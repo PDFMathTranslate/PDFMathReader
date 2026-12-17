@@ -120,10 +120,44 @@ test('remembers opened documents on the start page', async () => {
   const app = await openPaper();
   await app.keyboard.press('mod+shift+l');
   await app.waitFor('text:Recent documents');
+  await app.waitFor('id:recent-gallery');
   expect(app.texts()).toContain('paper.pdf');
+  await app.press('id:recent-view-list');
+  await app.waitFor('id:recent-list');
   expect(app.texts()).toContain('2 pages');
   await app.press('label:Remove paper');
   expect(app.texts()).not.toContain('Recent documents');
+});
+
+test('a recent cover’s secondary click offers Electron’s document actions', async () => {
+  const app = await openPaper();
+  await app.keyboard.press('mod+shift+l');
+  await app.waitFor('id:recent-gallery');
+  const cover = app.accessibility('label:Open paper');
+  expect(cover).not.toBeNull();
+  await app.rightClick('label:Open paper');
+  const labels = (app.menu() ?? []).map((entry) => entry.label);
+  expect(labels).toContain('Open in New Tab');
+  expect(labels).toContain('Continue Reading in Another App > Default App');
+  expect(labels).toContain('View Original File in Finder');
+  expect(labels).toContain('Remove from Recents');
+  await app.chooseMenuItem('Remove from Recents');
+  await app.waitUntil(() => !app.texts().includes('Recent documents'));
+});
+
+test('a highlight shows in the sidebar’s annotation browser, which searches and jumps', async () => {
+  const app = await openPaper();
+  await app.drag('id:text-surface-1', { x: 160, y: 0 });
+  await app.waitFor('id:highlight-toolbar');
+  await app.press('id:swatch-1');
+  await app.waitFor('id:sidebar-tab-annotations');
+  await app.press('id:sidebar-tab-annotations');
+  await app.waitFor('id:annotation-browser');
+  expect(app.count('id:annotation-browser-list')).toBe(1);
+  await app.type('id:annotation-browser-search', 'zzzz');
+  await app.waitFor('id:annotation-browser-empty');
+  await app.clear('id:annotation-browser-search');
+  await app.waitFor('id:annotation-browser-list');
 });
 
 test('Find while the search bar is open puts the focus back in its field, the query selected', async () => {
@@ -146,4 +180,105 @@ test('the search bar and the toolbar follow the dark appearance', async () => {
   await app.setColorScheme('dark');
   await app.waitUntil(() => app.viewStyle('id:search-bar')!.backgroundColor !== light);
   expect(app.viewStyle('id:search-toggle')!.borderColors).not.toEqual(lens);
+});
+
+test('a tab moves to a window of its own, which takes the reader; closing it hands it back', async () => {
+  const app = await openPaper();
+  await app.keyboard.press('mod+t');
+  await app.waitFor('id:tab-2');
+  await app.rightClick('id:tab-1');
+  await app.press('id:tab-menu-move-to-window');
+  await app.waitUntil(() => app.windowIds().length === 2);
+  const [, moved] = app.windowIds();
+  await app.waitFor('id:parked-window-main');
+  expect(app.shows('id:page-1')).toBe(true);
+  await app.window(moved).pressClose();
+  await app.waitUntil(() => app.windowIds().length === 1);
+  await app.waitFor('id:parked-window-main', { state: 'gone' });
+  await app.keyboard.press('mod+n');
+  await app.waitUntil(() => app.windowIds().length === 2);
+});
+
+test('each window’s documents come back in a window of their own at the next launch', async () => {
+  const app = await openPaper();
+  await app.keyboard.press('mod+t');
+  await app.waitFor('id:tab-2');
+  await app.rightClick('id:tab-2');
+  await app.press('id:tab-menu-move-to-window');
+  await app.waitUntil(() => app.windowIds().length === 2);
+  await app.waitUntil(() => {
+    const saved = JSON.parse(app.storage()['document-session'] ?? '{}');
+    return saved.windows?.[0]?.documents?.length === 1;
+  });
+  const storage = app.storage();
+  const relaunched = await open('./App.tsx', {
+    storage,
+    network: NETWORK as never,
+    width: WIDTH,
+    height: 860,
+    platform: 'macos',
+    locale: 'en-US',
+  });
+  await relaunched.waitUntil(() => relaunched.windowIds().length === 2, { timeout: 10000 });
+  await relaunched.waitFor('id:page-1', { timeout: 10000 });
+  expect(relaunched.shows('id:parked-window-main')).toBe(true);
+});
+
+test('Rotate Current Page and Align Page Widths and Heights edit the pages; the gallery undoes each', async () => {
+  const bindings = { rotatePage: 'mod+alt+r', alignWidths: 'mod+alt+w', alignHeights: 'mod+alt+j' };
+  const app = await open('./App.tsx', {
+    storage: {
+      backend: BACKEND,
+      preferences: JSON.stringify({ general: { shortcutBindings: bindings } }),
+    },
+    network: NETWORK as never,
+    width: WIDTH,
+    height: 860,
+    platform: 'macos',
+    locale: 'en-US',
+  });
+  app.onPick(() => [{ name: 'paper.pdf', type: 'application/pdf', data: PAPER }]);
+  await app.press('text:Open PDF…');
+  await app.waitFor('id:page-1');
+  const frame = (page: number) => app.layout(`id:page-${page}`);
+  const landscape = (page: number) => {
+    const shown = frame(page);
+    return !!shown && shown.width > shown.height;
+  };
+  const sameWidths = () => {
+    const [first, second] = [frame(1), frame(2)];
+    return !!first && !!second && Math.abs(first.width - second.width) < 1;
+  };
+  const sameHeights = () => {
+    const [first, second] = [frame(1), frame(2)];
+    return !!first && !!second && Math.abs(first.height - second.height) < 1;
+  };
+  expect(landscape(1) || landscape(2)).toBe(false);
+  expect(sameWidths()).toBe(true);
+
+  await app.keyboard.press('mod+alt+r');
+  await app.waitUntil(() => landscape(1) && !landscape(2) && !sameWidths(), { timeout: 10000 });
+
+  await app.keyboard.press('mod+alt+w');
+  await app.waitUntil(() => landscape(1) && sameWidths(), { timeout: 10000 });
+  await app.waitUntil(() => app.texts().includes('Page Changes Saved'));
+
+  const undoInGallery = async () => {
+    await app.press('id:gallery-toggle');
+    await app.waitFor('id:gallery-status', { state: 'gone', timeout: 10000 });
+    await app.waitFor('id:gallery-page-1');
+    await app.keyboard.press('mod+z');
+    await app.waitUntil(() => app.texts().includes('Page Edit Undone'), { timeout: 10000 });
+    await app.press('id:gallery-toggle');
+    await app.waitFor('id:page-1');
+  };
+  await undoInGallery();
+  await app.waitUntil(() => landscape(1) && !sameWidths(), { timeout: 10000 });
+
+  await app.keyboard.press('mod+alt+j');
+  await app.waitUntil(() => landscape(1) && sameHeights(), { timeout: 10000 });
+  await undoInGallery();
+  await app.waitUntil(() => landscape(1) && !sameHeights(), { timeout: 10000 });
+  await undoInGallery();
+  await app.waitUntil(() => !landscape(1) && sameWidths(), { timeout: 10000 });
 });

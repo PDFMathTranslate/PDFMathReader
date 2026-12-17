@@ -33,7 +33,9 @@ import {
   TAB_EASE,
   TAB_MOVE_MS,
 } from '../shell/motion';
+import { menuText } from '../shell/menu-strings';
 import { t } from '../shell/strings';
+import { moveTabToWindow } from '../shell/windows';
 import { documentTitle } from '../shell/Toolbar';
 import { TOOLBAR_HEIGHT } from '../shell/theme';
 import closeIcon from './icons/close.svg';
@@ -91,6 +93,13 @@ function showTabMenu(tab: Tab, at: Point) {
         testID: 'tab-menu-close-others',
         disabled: tabs().length < 2,
         onSelect: () => changeTabs(() => closeOtherTabs(tab)),
+      },
+      'separator',
+      {
+        label: menuText('moveTabToNewWindow'),
+        testID: 'tab-menu-move-to-window',
+        disabled: tabs().length < 2,
+        onSelect: () => moveTabToWindow(tab),
       },
     ],
     at,

@@ -2,8 +2,13 @@ import { batch, computed, Picker, signal, type Signal, untracked } from 'nsh';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
 import { remember } from './library';
-import type { FitMode, PagesPerRow, ViewMode } from './reader/mode';
-import { PAGE_GUTTER, TOOLBAR_HEIGHT } from './shell/theme';
+import { croppedSize, NO_CROP, normalizeCrop, type PageCrop } from './reader/crop-geometry';
+import type { FitMode, PagesPerRow, ReadingDirection, ViewMode } from './reader/mode';
+import { at } from './aids/strings';
+import { importEpubPath, isEpub, openableExtensions, openablePath } from './epub/epub';
+import { preferences } from './settings/preferences';
+import { opensWindows, pageFrame, pageGutter, pageTopInset } from './aids/display';
+import { TOOLBAR_HEIGHT } from './shell/theme';
 import { setCurrentPage } from './translation/scheduler';
 
 export const MIN_SCALE = 0.1;
@@ -26,11 +31,19 @@ export interface Tab {
   pagesPerRow: Signal<PagesPerRow>;
   /** The edge the pages fit while `zoom` is `null`. */
   fit: Signal<FitMode>;
+  /** What the reader hides of every page's edges (View › Page Crop). */
+  crop: Signal<PageCrop>;
+  /** Electron's View › Layout: pages one under another (`vertical`, in rows of `pagesPerRow`)
+   * or one beside another (`horizontal`, one page per column, scrolling sideways). */
+  direction: Signal<ReadingDirection>;
   /** Where the page list was when the tab was last shown, restored when it is shown again: the
    * row of pages at the top of the list and how far into it, as `ListRef.measureScrollPosition`
    * says (a row holds `pagesPerRow` pages).
    * `null` opens the reader at the top of the tab's current page. */
   scrollPosition: ScrollPosition | null;
+  /** Where the reader opens the tab the next time it shows it, before `scrollPosition`: a place a
+   * restored session or a returned-to reference left. Consumed by the reader. */
+  pendingView: ReadingView | null;
 }
 
 /** A place in the page list that holds while rows are measured: row `index`, `offset` points in. */
@@ -39,8 +52,19 @@ export interface ScrollPosition {
   offset: number;
 }
 
+/** A reading position as Electron's `readingView` keeps it: the current page and how far its
+ * top-left corner is above and left of the page area's visible top-left corner, in fractions of
+ * the page's height and width (negative while the page starts lower, in the gutter). */
+export interface ReadingView {
+  page: number;
+  offsetX: number;
+  offsetY: number;
+}
+
 interface ClosedTab {
   document: PdfInfo;
+  crop: PageCrop;
+  direction: ReadingDirection;
   page: number;
   zoom: number | null;
   pagesPerRow: PagesPerRow;
@@ -50,7 +74,19 @@ interface ClosedTab {
 
 let nextTabId = 1;
 /** The layout last chosen in any tab, which new tabs start with, as Electron's saved view. */
-const lastLayout: { pagesPerRow: PagesPerRow; fit: FitMode } = { pagesPerRow: 1, fit: 'width' };
+const lastLayout: { pagesPerRow: PagesPerRow; fit: FitMode; direction: ReadingDirection } = {
+  pagesPerRow: 1,
+  fit: 'width',
+  direction: 'vertical',
+};
+
+/** The crop a document opens with: Electron's Default page crop when it is on, else none. */
+export function defaultCrop(): PageCrop {
+  const settings = untracked(preferences);
+  return settings.defaultPageCropEnabled
+    ? normalizeCrop({ x: settings.defaultPageCropX, y: settings.defaultPageCropY })
+    : NO_CROP;
+}
 
 function createTab(document: PdfInfo | null = null): Tab {
   return {
@@ -62,7 +98,10 @@ function createTab(document: PdfInfo | null = null): Tab {
     viewMode: signal<ViewMode>('pages'),
     pagesPerRow: signal<PagesPerRow>(lastLayout.pagesPerRow),
     fit: signal<FitMode>(lastLayout.fit),
+    crop: signal<PageCrop>(document ? defaultCrop() : NO_CROP),
+    direction: signal<ReadingDirection>(lastLayout.direction),
     scrollPosition: null,
+    pendingView: null,
   };
 }
 
@@ -102,23 +141,32 @@ export const pageAreaHeight = signal(0);
 export const PAGE_FRAME = 2;
 const fitMode = activeTabSignal((tab) => tab.fit);
 const pagesPerRow = activeTabSignal((tab) => tab.pagesPerRow);
+/** The active tab's page crop: `pageCrop()` reads it; change it with `applyCrop` and the Page Crop
+ * commands of `reader/crop`, which keep the reading position. */
+export const pageCrop = activeTabSignal((tab) => tab.crop);
+/** The active tab's reading direction (View › Layout); change it with `setReadingDirection`. */
+export const readingDirection = activeTabSignal((tab) => tab.direction);
 /** The scale of Fit Width or Fit Height, as Electron's `applyFit`: Fit Width shares the page
  * area's width, inside its gutters, among the pages of a row (a gutter between them) and fits the
  * widest page to its share; Fit Height fits the tallest page between the toolbar and the bottom,
- * inside a gutter at each end. Each page keeps its 1-point frame. */
+ * inside a gutter at each end. Each page keeps its 1-point frame. Pages are measured cropped,
+ * and the horizontal layout fits one page across. */
 export const fitScale = computed(() => {
   const doc = currentDocument();
   if (!doc) return 1;
+  const crop = pageCrop();
+  const pages = doc.pages.map((page) => croppedSize(page, crop));
   let available: number;
   let extent: number;
   if (fitMode() === 'height') {
-    available = pageAreaHeight() - toolbarHeight() - 2 * PAGE_GUTTER - PAGE_FRAME;
-    extent = Math.max(...doc.pages.map((page) => page.height), 1);
+    available = pageAreaHeight() - toolbarHeight() - pageTopInset() - pageGutter() - pageFrame();
+    extent = Math.max(...pages.map((page) => page.height), 1);
   } else {
-    const count = Math.min(pagesPerRow(), doc.pages.length) || 1;
+    const perRow = readingDirection() === 'horizontal' ? 1 : pagesPerRow();
+    const count = Math.min(perRow, doc.pages.length) || 1;
     available =
-      (pageAreaWidth() - 2 * PAGE_GUTTER - (count - 1) * PAGE_GUTTER) / count - PAGE_FRAME;
-    extent = Math.max(...doc.pages.map((page) => page.width), 1);
+      (pageAreaWidth() - 2 * pageGutter() - (count - 1) * pageGutter()) / count - pageFrame();
+    extent = Math.max(...pages.map((page) => page.width), 1);
   }
   if (available <= 0) return 1;
   return Math.min(MAX_SCALE, Math.max(MIN_SCALE, available / extent));
@@ -130,15 +178,27 @@ export const settingsOpen = signal(false);
 
 /** How the reader scrolls to page `index`; with `offsetPt` (and `leftPt`), to that point of it,
  * in page points from the page's top (and left) edge. `animate` glides there as Electron's page
- * steps do (300 ms, smoothstep) unless the system reduces motion. */
+ * steps do (300 ms, smoothstep) unless the system reduces motion. `align` says where the point
+ * lands, in fractions of the visible page area down and across: by default 35% down and a quarter
+ * across, as Electron reveals a match; `{ down: 0, across: 0 }` puts it at the top-left corner,
+ * as Electron follows a link and restores a reading view. */
 export type PageNavigator = (
   index: number,
   offsetPt?: number,
   leftPt?: number,
   animate?: boolean,
+  align?: { down: number; across: number },
 ) => void;
 
 let pageNavigator: PageNavigator | null = null;
+
+/** How the reader reports where the active tab is being read; `null` while no reader shows. */
+export type ViewReader = () => ReadingView | null;
+
+let viewReader: ViewReader | null = null;
+
+/** Counts the reader's settled scrolls, so the session saver hears of moves within a page. */
+export const scrollTick = signal(0);
 
 /** What changes the pages' layout: a zoom (scaled about the current page's top, 140–360 ms), a
  * fit, or the pages per row (both morph the current page from its old frame, 300 ms). */
@@ -222,6 +282,60 @@ export function setPageNavigator(navigate: PageNavigator | null): void {
   pageNavigator = navigate;
 }
 
+/** The reader registers how it measures the reading position (`readingView`). */
+export function setViewReader(read: ViewReader | null): void {
+  viewReader = read;
+}
+
+/** A reader going away gives up `read`, unless another reader has registered since. */
+export function releaseViewReader(read: ViewReader): void {
+  if (viewReader === read) viewReader = null;
+}
+
+/** Where the reader showing the active tab measures it is being read; `null` without one. */
+export function measuredView(): ReadingView | null {
+  return untracked(currentDocument) ? (viewReader?.() ?? null) : null;
+}
+
+/** Where the active tab is being read, as Electron's `readingView`; without a reader showing,
+ * the top of its current page. */
+export function readingView(): ReadingView | null {
+  if (!untracked(currentDocument)) return null;
+  return measuredView() ?? { page: untracked(currentPage), offsetX: 0, offsetY: 0 };
+}
+
+/** Puts the active tab back at `view` (Electron's `restoreReadingView`): the same point of the
+ * same page at the top-left corner of the page area. */
+export function showReadingView(view: ReadingView, animate = false): void {
+  const doc = untracked(currentDocument);
+  if (!doc) return;
+  const index = Math.min(doc.pages.length - 1, Math.max(0, view.page));
+  const size = doc.pages[index];
+  showPage(index);
+  if (!pageNavigator) {
+    const tab = untracked(activeTab);
+    tab.pendingView = { ...view, page: index };
+    tab.scrollPosition = null;
+    return;
+  }
+  pageNavigator(index, view.offsetY * size.height, view.offsetX * size.width, animate, {
+    down: 0,
+    across: 0,
+  });
+}
+
+/** Shows the point (`topPt`, `leftPt`) of page `index` at the top-left corner of the page area,
+ * as Electron's `followReference` scrolls to a link's destination; without a point, the top of
+ * the page. */
+export function revealPoint(index: number, topPt?: number, leftPt?: number): void {
+  const doc = untracked(currentDocument);
+  if (!doc) return;
+  const target = Math.min(doc.pages.length - 1, Math.max(0, index));
+  showPage(target);
+  if (topPt === undefined && leftPt === undefined) pageNavigator?.(target);
+  else pageNavigator?.(target, topPt ?? 0, leftPt, false, { down: 0, across: 0 });
+}
+
 /** The reader registers how it applies zooms, fits and pages per row; `changeLayout` calls it. */
 export function setLayoutChanger(change: LayoutChanger | null): void {
   layoutChanger = change;
@@ -272,11 +386,11 @@ export function jumpToPage(index: number): void {
 }
 
 /** Previous (`-1`) or Next Page (`1`), as Electron steps: by a whole row of pages (the first page
- * of the row above or below), gliding there. Nothing happens past the first or last row. */
+ * of the row above or below; one page in the horizontal layout), gliding there. Nothing happens past the first or last row. */
 export function stepPage(delta: 1 | -1): void {
   const doc = untracked(currentDocument);
   if (!doc) return;
-  const count = untracked(pagesPerRow);
+  const count = untracked(readingDirection) === 'horizontal' ? 1 : untracked(pagesPerRow);
   const row = Math.floor(untracked(currentPage) / count) + delta;
   if (row < 0 || row * count >= doc.pages.length) return;
   jumpToPage(row * count);
@@ -333,15 +447,20 @@ export function moveTab(tab: Tab, to: number): void {
 }
 
 function rememberClosed(tab: Tab): void {
+  rememberClosedTab(tab, untracked(tabs).indexOf(tab));
+}
+
+function rememberClosedTab(tab: Tab, index = 0): void {
   const document = untracked(tab.document);
   if (!document) return;
-  const index = untracked(tabs).indexOf(tab);
   closedTabs.push({
     document,
     page: untracked(tab.page),
     zoom: untracked(tab.zoom),
     pagesPerRow: untracked(tab.pagesPerRow),
     fit: untracked(tab.fit),
+    crop: untracked(tab.crop),
+    direction: untracked(tab.direction),
     index,
   });
   if (closedTabs.length > CLOSED_TABS_KEPT) closedTabs.shift();
@@ -391,6 +510,8 @@ export function reopenClosedTab(): void {
   tab.zoom.set(entry.zoom);
   tab.pagesPerRow.set(entry.pagesPerRow);
   tab.fit.set(entry.fit);
+  tab.crop.set(entry.crop);
+  tab.direction.set(entry.direction);
   const lone = all.length === 1 && !untracked(all[0].document);
   const at = Math.min(entry.index, all.length);
   batch(() => {
@@ -409,6 +530,17 @@ function deliver(info: PdfInfo): void {
     return;
   }
   const active = untracked(activeTab);
+  if (untracked(opensWindows) && windowControls) {
+    for (const [id, entry] of untracked(parked))
+      if (entry.tabs.some((tab) => untracked(tab.document)?.id === info.id)) {
+        windowControls.focus(id);
+        return;
+      }
+    if (untracked(active.document)) {
+      windowControls.open(addWindow([createTab(info)]));
+      return;
+    }
+  }
   const blank = [active, ...all].find((tab) => !untracked(tab.document));
   batch(() => {
     if (blank) {
@@ -416,6 +548,8 @@ function deliver(info: PdfInfo): void {
       blank.zoom.set(null);
       blank.viewMode.set('pages');
       blank.scrollPosition = null;
+      blank.pendingView = null;
+      blank.crop.set(defaultCrop());
       blank.document.set(info);
       selectTab(blank);
     } else {
@@ -425,15 +559,25 @@ function deliver(info: PdfInfo): void {
   setCurrentPage(0);
 }
 
-async function show(load: () => Promise<PdfInfo>): Promise<void> {
+async function show(load: () => Promise<PdfInfo>, sourcePath?: string): Promise<void> {
   try {
     const info = await load();
-    await remember(info);
+    await remember(info, sourcePath);
     deliver(info);
     notice.set(null);
+    for (const listener of openedListeners) listener(info);
   } catch (error) {
     notice.set(errorMessage(error));
   }
+}
+
+const openedListeners = new Set<(info: PdfInfo) => void>();
+
+/** Calls `listener` each time the user opens a document (library, picker, Finder), after its
+ * tab shows it; page edits and restored tabs do not count. Returns the unsubscribe. */
+export function onDocumentOpened(listener: (info: PdfInfo) => void): () => void {
+  openedListeners.add(listener);
+  return () => openedListeners.delete(listener);
 }
 
 export function openFromLibrary(id: string): Promise<void> {
@@ -442,7 +586,7 @@ export function openFromLibrary(id: string): Promise<void> {
 
 export async function openFromPicker(): Promise<void> {
   const [picked] = await Picker.pickFiles({
-    filters: [{ name: 'PDF documents', extensions: ['pdf'] }],
+    filters: [{ name: 'PDF documents', extensions: openableExtensions() }],
     maxSize: MAX_PDF_BYTES,
   });
   if (!picked) return;
@@ -451,22 +595,33 @@ export async function openFromPicker(): Promise<void> {
     return;
   }
   const data = new Uint8Array(await picked.file.arrayBuffer());
-  await show(() => Pdf.importBytes(picked.name, data));
+  await show(() =>
+    isEpub(picked.name)
+      ? Pdf.importEpubBytes(picked.name, data)
+      : Pdf.importBytes(picked.name, data),
+  );
 }
 
 function pathOf(uri: string): string {
   return uri.startsWith('file:') ? decodeURIComponent(new URL(uri).pathname) : uri;
 }
 
-/** Opens the first PDF among dropped files or, with `opened`, files the system handed over
- * (which NSH does not grant `fs.read`, so they go through `Pdf.importOpenedPath`). */
+/** Opens the first PDF (or EPUB book, while EPUB support is on) among dropped files or, with
+ * `opened`, files the system handed over (which NSH does not grant `fs.read`, so they go
+ * through `Pdf.importOpenedPath`). */
 export async function openPaths(uris: readonly string[], opened = false): Promise<void> {
-  const path = uris.map(pathOf).find((candidate) => candidate.toLowerCase().endsWith('.pdf'));
+  const paths = uris.map(pathOf);
+  const path = paths.find(openablePath);
   if (!path) {
-    if (uris.length) notice.set('Only PDF documents can be opened.');
+    if (paths.some(isEpub)) notice.set(at('epubDisabled'));
+    else if (uris.length) notice.set('Only PDF documents can be opened.');
     return;
   }
-  await show(() => (opened ? Pdf.importOpenedPath(path) : Pdf.importPath(path)));
+  if (isEpub(path)) {
+    await show(() => importEpubPath(path, opened), path);
+    return;
+  }
+  await show(() => (opened ? Pdf.importOpenedPath(path) : Pdf.importPath(path)), path);
 }
 
 /** Closes the active tab's document and shows its start page, remembering the document for
@@ -481,10 +636,268 @@ export function closeDocument(): void {
     tab.searchOpen.set(false);
     tab.viewMode.set('pages');
     tab.scrollPosition = null;
+    tab.pendingView = null;
   });
+}
+
+/** A document a saved session reopens, and how its tab was being read. */
+export interface RestoredTab {
+  document: PdfInfo;
+  crop: PageCrop;
+  direction: ReadingDirection;
+  view: ReadingView;
+  zoom: number | null;
+  fit: FitMode;
+  pagesPerRow: PagesPerRow;
+}
+
+/** A tab for a saved session's document, at its page, place, zoom, fit, pages per row, crop and
+ * layout. */
+function restoredTab(entry: RestoredTab): Tab {
+  const tab = createTab(entry.document);
+  const last = entry.document.pages.length - 1;
+  const page = Math.min(last, Math.max(0, entry.view.page));
+  tab.page.set(page);
+  tab.zoom.set(entry.zoom === null ? null : clampScale(entry.zoom));
+  tab.fit.set(entry.fit);
+  tab.pagesPerRow.set(entry.pagesPerRow);
+  tab.crop.set(entry.crop);
+  tab.direction.set(entry.direction);
+  tab.pendingView = { ...entry.view, page };
+  return tab;
+}
+
+/** Reopens a saved session's documents as Electron's `restoreDocuments` does at launch: each in a
+ * tab of its own, in order, at its page, place, zoom, fit and pages per row, after the tabs
+ * already showing a document (a file the system opened meanwhile, which keeps the focus); a lone
+ * start page gives way.
+ * Documents already open are left where they are. The tab at `active` is shown. */
+export function restoreTabs(entries: readonly RestoredTab[], active = 0): void {
+  const all = untracked(tabs);
+  const open = new Set(all.map((tab) => untracked(tab.document)?.id).filter(Boolean));
+  const restored = entries
+    .filter((entry) => !open.has(entry.document.id))
+    .map((entry) => ({ tab: restoredTab(entry), entry }));
+  if (!restored.length) return;
+  const kept = all.filter((tab) => untracked(tab.document));
+  const shown = restored.find(({ entry }) => entry === entries[active])?.tab ?? restored[0].tab;
+  const focusRestored = kept.length === 0;
+  batch(() => {
+    tabs.set([...kept, ...restored.map(({ tab }) => tab)]);
+    if (focusRestored) {
+      activeTabId.set(shown.id);
+      setCurrentPage(untracked(shown.page));
+    }
+  });
+  const last = restored[restored.length - 1].entry;
+  lastLayout.fit = last.fit;
+  lastLayout.pagesPerRow = last.pagesPerRow;
+  lastLayout.direction = last.direction;
+}
+
+/** View › Layout › Vertical or Horizontal for the active tab, which new tabs then start with:
+ * the reader lays its pages out anew and puts the current page where the page area starts, as
+ * Electron's `layout:` command does. */
+export function setReadingDirection(direction: ReadingDirection): void {
+  lastLayout.direction = direction;
+  const tab = untracked(activeTab);
+  if (untracked(tab.direction) === direction) return;
+  const view = readingView();
+  batch(() => {
+    if (untracked(tab.viewMode) !== 'pages') tab.viewMode.set('pages');
+    tab.direction.set(direction);
+    tab.scrollPosition = null;
+    tab.pendingView = view;
+  });
+}
+
+/** Crops the active tab's pages to `crop` and keeps the line at the top of the page area there,
+ * as Electron's `applyCrop` restores the reading view after the pages change size. */
+export function applyCrop(crop: PageCrop): void {
+  const tab = untracked(activeTab);
+  if (!untracked(tab.document)) return;
+  const next = normalizeCrop(crop);
+  const view = readingView();
+  batch(() => tab.crop.set(next));
+  if (view) showReadingView(view);
 }
 
 /** The Library command: a new start-page tab while a document is open, as Electron's Recents does. */
 export function showLibrary(): void {
   if (untracked(currentDocument)) newTab();
+}
+
+/** A window's tabs while another window is the live one: its tabs in tab bar order and the id of
+ * the tab it shows. */
+export interface WindowTabs {
+  tabs: Tab[];
+  activeId: number;
+}
+
+/** The window whose tabs are `tabs` and whose shown tab every per-document export describes: the
+ * one the user works in, as only one reader runs at a time. Other windows keep their tabs parked
+ * and show a still preview until they take the focus. */
+export const liveWindow = signal('main');
+
+/** Opens a parked window (`addWindow`'s id) on screen, and brings an open one to the front. */
+export interface WindowControls {
+  open(id: string): void;
+  focus(id: string): void;
+}
+
+let windowControls: WindowControls | null = null;
+
+/** Registers how windows open and take the focus (`shell/windows.tsx`), for Electron's Open
+ * documents in Windows: while it is chosen, a document opened over another one opens in a window
+ * of its own, and one already open in another window brings that window to the front. */
+export function setWindowControls(controls: WindowControls | null): void {
+  windowControls = controls;
+}
+/** The open windows' ids in the order they opened, the live one among them. */
+export const openWindows = signal<string[]>(['main']);
+const parked = signal<ReadonlyMap<string, WindowTabs>>(new Map());
+let nextWindow = 2;
+
+/** The tabs of window `id` and the tab it shows; `null` for a window that is not open. */
+export function windowTabs(id: string): { tabs: Tab[]; active: Tab } | null {
+  if (id === liveWindow()) return { tabs: tabs(), active: activeTab() };
+  const entry = parked().get(id);
+  if (!entry) return null;
+  return {
+    tabs: entry.tabs,
+    active: entry.tabs.find((tab) => tab.id === entry.activeId) ?? entry.tabs[0],
+  };
+}
+
+function park(id: string, entry: WindowTabs | null): void {
+  const next = new Map(untracked(parked));
+  if (entry) next.set(id, entry);
+  else next.delete(id);
+  parked.set(next);
+}
+
+/** Makes window `id` the live one: the live window's tabs are parked, and `id`'s become `tabs`,
+ * its shown tab the active one. The reader moves there, as a tab switch moves it. */
+export function activateWindow(id: string): void {
+  const live = untracked(liveWindow);
+  const entry = untracked(parked).get(id);
+  if (id === live || !entry) return;
+  batch(() => {
+    const next = new Map(untracked(parked));
+    next.delete(id);
+    if (untracked(openWindows).includes(live))
+      next.set(live, { tabs: untracked(tabs), activeId: untracked(activeTabId) });
+    parked.set(next);
+    tabs.set(entry.tabs);
+    activeTabId.set(entry.activeId);
+    liveWindow.set(id);
+  });
+  setCurrentPage(untracked(untracked(activeTab).page));
+}
+
+/** Opens a window with `windowTabs` (a start page without them), parked until it takes the focus;
+ * returns its id. */
+export function addWindow(windowTabs: Tab[] = [createTab()]): string {
+  const id = `window-${nextWindow++}`;
+  batch(() => {
+    park(id, { tabs: windowTabs, activeId: windowTabs[windowTabs.length - 1].id });
+    openWindows.set([...untracked(openWindows), id]);
+  });
+  return id;
+}
+
+/** Whether the live window's shown tab can move to a window of its own: it has others beside it. */
+export const canMoveTabToNewWindow = computed(() => tabs().length > 1);
+
+/** Window › Move Tab to New Window: takes `tab` out of the live window into a new window, its
+ * neighbour taking its place; returns the new window's id, or `null` for a window's only tab. */
+export function moveTabToNewWindow(tab: Tab = untracked(activeTab)): string | null {
+  const all = untracked(tabs);
+  const index = all.indexOf(tab);
+  if (index < 0 || all.length < 2) return null;
+  return batch(() => {
+    if (untracked(activeTab) === tab) selectTab(all[index + 1] ?? all[index - 1]);
+    tabs.set(all.filter((other) => other !== tab));
+    return addWindow([tab]);
+  });
+}
+
+/** Window › Merge All Windows: every other window's tabs join the live window's, after its own,
+ * start pages left out; returns the ids of the windows emptied, for the caller to close. */
+export function mergeAllWindows(): string[] {
+  const others = [...untracked(parked).entries()];
+  if (!others.length) return [];
+  const joined = others.flatMap(([, entry]) => entry.tabs.filter((tab) => untracked(tab.document)));
+  batch(() => {
+    const own = untracked(tabs);
+    const lone = own.length === 1 && !untracked(own[0].document);
+    if (joined.length) tabs.set(lone ? joined : [...own, ...joined]);
+    if (lone && joined.length) activeTabId.set(joined[0].id);
+    parked.set(new Map());
+    openWindows.set([untracked(liveWindow)]);
+  });
+  return others.map(([id]) => id);
+}
+
+/** A window closed: its documents are remembered for Reopen Closed Tab and its tabs dropped, and
+ * when it was the live one, `next` (another open window) becomes live. The last window keeps its
+ * tabs, for the Dock's reopen to show them again in the main window. */
+export function windowClosed(id: string, next?: string): void {
+  const open = untracked(openWindows);
+  if (!open.includes(id)) return;
+  const rest = open.filter((other) => other !== id);
+  if (!rest.length) {
+    batch(() => {
+      openWindows.set([]);
+      liveWindow.set('main');
+    });
+    return;
+  }
+  const live = untracked(liveWindow);
+  const closing = id === live ? untracked(tabs) : (untracked(parked).get(id)?.tabs ?? []);
+  for (const tab of closing) rememberClosedTab(tab);
+  batch(() => {
+    openWindows.set(rest);
+    if (id !== live) {
+      park(id, null);
+      return;
+    }
+    const successor = next && rest.includes(next) ? next : rest[0];
+    const entry = untracked(parked).get(successor)!;
+    park(successor, null);
+    tabs.set(entry.tabs);
+    activeTabId.set(entry.activeId);
+    liveWindow.set(successor);
+  });
+  setCurrentPage(untracked(untracked(activeTab).page));
+}
+
+/** The main window opened again (the Dock's reopen after the last window closed): it is live,
+ * with the tabs the last window had. */
+export function mainWindowReopened(): void {
+  batch(() => {
+    if (!untracked(openWindows).includes('main'))
+      openWindows.set([...untracked(openWindows), 'main']);
+    if (untracked(openWindows).length === 1) liveWindow.set('main');
+  });
+}
+
+/** Reopens a saved window of the last session as a window of its own, its tabs restored; returns
+ * its id, or `null` when none of its documents could be opened. */
+export function restoreWindow(entries: readonly RestoredTab[], active = 0): string | null {
+  if (!entries.length) return null;
+  const restored = entries.map(restoredTab);
+  const id = addWindow(restored);
+  const shown = restored[Math.min(active, restored.length - 1)];
+  park(id, { tabs: restored, activeId: shown.id });
+  return id;
+}
+
+/** The parked windows' tabs, for the session saver: each window's tabs and the one it shows. */
+export function parkedWindows(): { id: string; tabs: Tab[]; active: Tab }[] {
+  return [...parked().entries()].map(([id, entry]) => ({
+    id,
+    tabs: entry.tabs,
+    active: entry.tabs.find((tab) => tab.id === entry.activeId) ?? entry.tabs[0],
+  }));
 }

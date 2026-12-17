@@ -127,8 +127,12 @@ function selected(app: App): number[] {
   );
 }
 
+/** Waits until the status shows `text` and no edit is saving, as the gallery drops edit
+ * commands (⌘D, ⌘V, Delete…) while one is. */
 async function until(app: App, text: string) {
-  await app.waitUntil(() => status(app).includes(text), { timeout: 15000 });
+  await app.waitUntil(() => status(app).includes(text) && status(app).endsWith('edit idle'), {
+    timeout: 15000,
+  });
 }
 
 describe('the gallery', () => {

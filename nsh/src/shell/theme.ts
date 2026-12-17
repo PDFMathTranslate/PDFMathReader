@@ -12,6 +12,7 @@ function adaptive<T extends Record<string, string>>(light: T, dark: T): T {
   for (const key of Object.keys(light) as (keyof T)[])
     Object.defineProperty(result, key, {
       enumerable: true,
+      configurable: true,
       get: () => (colorScheme() === 'dark' ? dark[key] : light[key]),
     });
   return result;
@@ -34,6 +35,30 @@ export const colors = adaptive(
     thumbnailLabel: '#c7c7cc',
   },
 );
+
+let accentSource: () => string | null = () => null;
+
+/** Settings › Appearance › Accent colour (`src/aids/display.ts`): `source` gives the chosen
+ * accent as `#rrggbb`, or `null` for the light or dark blue above. `colors.accent` and the
+ * glass's pressed tint read it, so everything drawn in the accent follows it live. */
+export function setAccentSource(source: () => string | null): void {
+  accentSource = source;
+}
+
+function accentRgba(alpha: number): string | null {
+  const hex = /^#([0-9a-f]{6})$/i.exec(accentSource() ?? '')?.[1];
+  if (!hex) return null;
+  const [red, green, blue] = [0, 2, 4].map((at) => parseInt(hex.slice(at, at + 2), 16));
+  return `rgba(${red},${green},${blue},${alpha})`;
+}
+
+{
+  const base = Object.getOwnPropertyDescriptor(colors, 'accent')!.get!;
+  Object.defineProperty(colors, 'accent', {
+    enumerable: true,
+    get: () => accentSource() ?? base(),
+  });
+}
 
 /** The Electron app's `--chrome*` fills, light and dark. */
 export const fills = adaptive(
@@ -154,6 +179,14 @@ export const glass = adaptive(
       'linear-gradient(to bottom, rgba(28,28,32,0.48), rgba(28,28,32,0.18) 60%, rgba(28,28,32,0))',
   },
 );
+
+{
+  const base = Object.getOwnPropertyDescriptor(glass, 'pressed')!.get!;
+  Object.defineProperty(glass, 'pressed', {
+    enumerable: true,
+    get: () => accentRgba(0.18) ?? base(),
+  });
+}
 
 /** The Electron app's overlay materials, light and dark: the annotation palette and comment
  * popovers (`--annotation-*` in `ReadingAnnotations.vue` and `liquid-glass-details.css`), the

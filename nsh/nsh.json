@@ -1,7 +1,7 @@
 {
   "name": "PDFMathReader NSH",
   "id": "com.pdfmathtranslate.pdfmathreader.nsh",
-  "version": "0.1.0",
+  "version": "0.1.21",
   "build": 1,
   "window": {
     "title": "PDFMathReader",
@@ -34,6 +34,12 @@
       "extensions": ["pdf"],
       "mimeTypes": ["application/pdf"],
       "contentTypes": ["com.adobe.pdf"]
+    },
+    {
+      "name": "EPUB Book",
+      "extensions": ["epub"],
+      "mimeTypes": ["application/epub+zip"],
+      "contentTypes": ["org.idpf.epub-container"]
     }
   ],
   "capabilities": {
@@ -42,11 +48,21 @@
         {
           "host": "127.0.0.1",
           "schemes": ["http"]
+        },
+        {
+          "host": "api.github.com",
+          "schemes": ["https"]
         }
       ]
     },
     "process": {
-      "execute": ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"]
+      "execute": [
+        "node",
+        "/opt/homebrew/bin/node",
+        "/usr/local/bin/node",
+        "/usr/bin/osascript",
+        "/usr/bin/open"
+      ]
     },
     "fs": {
       "read": ["${dataDir}", "${cacheDir}"],
@@ -56,8 +72,12 @@
     "application": true,
     "windows": {
       "kinds": ["normal"],
-      "max": 1
+      "max": 16
     },
-    "clipboard": true
+    "clipboard": true,
+    "openUrl": {
+      "schemes": ["https", "http", "mailto"]
+    },
+    "homeDir": true
   }
 }

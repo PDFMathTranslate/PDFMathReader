@@ -9,6 +9,11 @@ export type FitMode = 'width' | 'height';
 
 /** The layouts of Electron's View › Pages per Row: One Side (⌘1), Two Sides (⌘2), Quad Side (⌘3). */
 export const PAGES_PER_ROW = [1, 2, 4] as const;
+
+/** Electron's View › Layout: Vertical (pages one under another) or Horizontal (one beside
+ * another, scrolling sideways). */
+export const READING_DIRECTIONS = ['vertical', 'horizontal'] as const;
+export type ReadingDirection = (typeof READING_DIRECTIONS)[number];
 export type PagesPerRow = (typeof PAGES_PER_ROW)[number];
 
 /** The active tab's view mode: `viewMode()` reads it, `viewMode.set(mode)` changes it. */
@@ -30,4 +35,12 @@ export function toggleViewMode(): void {
 /** `setPagesPerRow(n)` for ⌘1/⌘2/⌘3 (1, 2, 4), `fitWidth()` for ⌘0 and `fitHeight()` for ⌘9,
  * kept in the session beside the zoom they change; `jumpToPage(i)` and `stepPage(±1)` move by
  * page and by row with Electron's glide. */
-export { fitHeight, fitWidth, jumpToPage, setPagesPerRow, stepPage } from '../session';
+export {
+  fitHeight,
+  fitWidth,
+  jumpToPage,
+  readingDirection,
+  setPagesPerRow,
+  setReadingDirection,
+  stepPage,
+} from '../session';

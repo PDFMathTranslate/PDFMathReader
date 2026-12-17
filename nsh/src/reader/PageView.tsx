@@ -1,8 +1,13 @@
-import { colorScheme, computed, Image, pixelRatio, resource, Text, View } from 'nsh';
+import { colorScheme, computed, effect, Image, pixelRatio, resource, Text, View } from 'nsh';
 import { Pdf } from 'pdf-native';
+import { foreground, pageImagesReleased } from '../activity/activity';
+import { pageFrame } from '../aids/display';
+import { renderRevision } from '../aids/watermark';
+import { preferences } from '../settings/preferences';
 import { chrome } from '../shell/theme';
+import { compactY, keptBands, requestPageScan } from '../translation/compaction';
 import { pageLayers } from './layers';
-import type { PageGeometry } from './types';
+import { type PageGeometry, shownHeight, shownWidth } from './types';
 
 const RENDER_STEP = 256;
 
@@ -54,16 +59,56 @@ export function paperColor(): string {
   return pageColor('#ffffff');
 }
 
-/** One page: its rendered image with every page layer over it, in a 1-point frame. As in
+/** One page: its rendered image with every page layer over it, in a 1-point frame around what
+ * the page crop leaves of it (the whole page, shifted and clipped). As in
  * Electron, where a page's canvas is repainted in place, a page shows its last image (stretched
- * to a new zoom) until the sharper one arrives, and an image appears without a fade. */
+ * to a new zoom) until the sharper one arrives, and an image appears without a fade. Outside the
+ * foreground with Reduce resource usage on, it renders nothing new, and once the page images are
+ * released (`pageImagesReleased`) it shows its paper alone until the reader comes back. */
 export function PageView(props: { page: () => PageGeometry }) {
   const width = () => props.page().widthPt * props.page().scale;
-  const height = () => props.page().heightPt * props.page().scale;
+  const fullHeight = () => props.page().heightPt * props.page().scale;
+  /** The page's height as drawn: shorter by Optimize Paragraph Gaps' cuts. */
+  const height = () =>
+    props.page().cuts?.length ? shownHeight(props.page()) * props.page().scale : fullHeight();
+  /** The bands of the page image the cuts keep, each placed where it shows. */
+  const bands = computed(() => {
+    const page = props.page();
+    if (!page.cuts?.length) return null;
+    return keptBands(page.heightPt, page.cuts).map((band) => ({
+      key: `${band.start}`,
+      top: compactY(page, band.start) * page.scale,
+      start: band.start * page.scale,
+      height: (band.end - band.start) * page.scale,
+    }));
+  });
+  effect(() => {
+    if (preferences().optimizeParagraphGaps)
+      requestPageScan(props.page().docId, props.page().index);
+  });
+  const shown = () => ({
+    width: shownWidth(props.page()) * props.page().scale,
+    height: shownHeight(props.page()) * props.page().scale,
+    left: -(props.page().crop?.left ?? 0) * width(),
+    top: -(props.page().crop?.top ?? 0) * height(),
+  });
   const pixels = () => Math.ceil((width() * pixelRatio()) / RENDER_STEP) * RENDER_STEP;
   const pageKey = () => `${props.page().docId}:${props.page().index}`;
+  /** What to render: the page at its size, except outside the foreground with Reduce resource
+   * usage on, where the request stays as it was (Electron's `suspendRendering`). */
+  let request: { id: string; index: number; pixels: number; revision: number } | undefined;
   const image = resource(
-    () => ({ id: props.page().docId, index: props.page().index, pixels: pixels() }),
+    () => {
+      const next = {
+        id: props.page().docId,
+        index: props.page().index,
+        pixels: pixels(),
+        revision: renderRevision(),
+      };
+      if (!foreground() && request?.id === next.id && request.index === next.index) return request;
+      request = next;
+      return next;
+    },
     async (request) => ({
       key: `${request.id}:${request.index}`,
       src: await Pdf.renderPage(request.id, request.index, request.pixels),
@@ -81,7 +126,7 @@ export function PageView(props: { page: () => PageGeometry }) {
       last = loaded;
     }
     const key = pageKey();
-    if (last?.key !== key) return undefined;
+    if (last?.key !== key || pageImagesReleased()) return undefined;
     return { src: last.src, placeholder: before?.key === key ? before.src : undefined };
   });
   return (
@@ -89,37 +134,80 @@ export function PageView(props: { page: () => PageGeometry }) {
       testID={`page-${props.page().index + 1}`}
       accessibilityLabel={`Page ${props.page().index + 1}`}
       style={{
-        width: width() + 2,
-        height: height() + 2,
-        borderWidth: 1,
+        width: shown().width + pageFrame(),
+        height: shown().height + pageFrame(),
+        borderWidth: pageFrame() / 2,
         borderColor: chrome.pageEdge,
         borderRadius: 1,
         backgroundColor: paperColor(),
         boxShadow: '0 2px 8px rgba(0,0,0,0.08), 0 14px 34px rgba(0,0,0,0.11)',
       }}
     >
-      <View style={{ width: width(), height: height() }}>
-        <If when={current()}>
-          {(shown) => (
-            <Image
-              src={shown().src}
-              placeholder={shown().placeholder}
-              fadeDuration={0}
-              class="absolute inset-0"
-              style={{ width: width(), height: height(), filter: pageFilter() }}
-            />
-          )}
-        </If>
-        <If when={image.error()}>
-          <View class="absolute inset-0 items-center justify-center p-4">
-            <Text class="text-sm text-destructive">{String(image.error())}</Text>
-          </View>
-        </If>
-        {pageLayers.map((Layer) => (
-          <View class="absolute inset-0" style={{ pointerEvents: 'box-none' }}>
-            <Layer page={props.page} />
-          </View>
-        ))}
+      <View style={{ width: shown().width, height: shown().height, overflow: 'hidden' }}>
+        <View
+          class="absolute"
+          style={{ left: shown().left, top: shown().top, width: width(), height: height() }}
+        >
+          <If when={current()}>
+            {(shown) => (
+              <If
+                when={bands()}
+                else={
+                  <Image
+                    testID={`page-image-${props.page().index + 1}`}
+                    src={shown().src}
+                    placeholder={shown().placeholder}
+                    fadeDuration={0}
+                    class="absolute inset-0"
+                    style={{ width: width(), height: height(), filter: pageFilter() }}
+                  />
+                }
+              >
+                {(list) => (
+                  <Each of={list()} key={(band) => band.key}>
+                    {(band) => (
+                      <View
+                        class="absolute"
+                        style={{
+                          left: 0,
+                          top: band().top,
+                          width: width(),
+                          height: band().height,
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <Image
+                          testID={`page-image-${props.page().index + 1}`}
+                          src={shown().src}
+                          placeholder={shown().placeholder}
+                          fadeDuration={0}
+                          class="absolute"
+                          style={{
+                            left: 0,
+                            top: -band().start,
+                            width: width(),
+                            height: fullHeight(),
+                            filter: pageFilter(),
+                          }}
+                        />
+                      </View>
+                    )}
+                  </Each>
+                )}
+              </If>
+            )}
+          </If>
+          <If when={image.error()}>
+            <View class="absolute inset-0 items-center justify-center p-4">
+              <Text class="text-sm text-destructive">{String(image.error())}</Text>
+            </View>
+          </If>
+          {pageLayers.map((Layer) => (
+            <View class="absolute inset-0" style={{ pointerEvents: 'box-none' }}>
+              <Layer page={props.page} />
+            </View>
+          ))}
+        </View>
       </View>
     </View>
   );

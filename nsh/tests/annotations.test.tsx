@@ -253,7 +253,8 @@ describe('the page', () => {
     const app = await openPage(`zoom-${Date.now()}`);
     await selectAcrossTwoLines(app);
     await app.press('id:zoom');
-    expect(app.shows('id:highlight-toolbar')).toBe(false);
+    // The toolbar fades out over its exit motion; it must be gone once that ends.
+    await app.waitFor('id:highlight-toolbar', { state: 'gone', timeout: 2000 });
   });
 
   test('a comment draft outlives a relaunch until it is saved', async () => {

@@ -2,6 +2,7 @@ import process from 'process';
 import { mount, resource, Storage, Text, View } from 'nsh';
 import { Window } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
+import { editing } from '../src/gallery/edits';
 import { GalleryView } from '../src/gallery/GalleryView';
 import { library } from '../src/library';
 import { viewMode } from '../src/reader/mode';
@@ -12,7 +13,8 @@ import { samplePdf } from './sample-pdf';
 /** The page gallery over a generated five-page document whose pages read `Page 1` to `Page 5`,
  * with a highlight on page 1. `seed` in storage names the document. The status line tells
  * the open document's page labels, which pages carry annotations, the view mode, the reader
- * page and whether the library still lists the first id. Entry of `gallery.test.tsx`. */
+ * page, whether the library still lists the first id and whether an edit is still saving (the
+ * gallery takes no edit command until it is idle). Entry of `gallery.test.tsx`. */
 
 const opened = resource(async () => {
   Pdf.configure(process.dataDir, process.cacheDir);
@@ -63,7 +65,7 @@ function Harness() {
       <Text testID="status">
         {`${described() ?? 'loading'} mode ${viewMode()} page ${currentPage() + 1} first ${
           library().some((entry) => entry.id === opened()) ? 'listed' : 'gone'
-        }`}
+        } edit ${editing() ? 'saving' : 'idle'}`}
       </Text>
       <If when={currentDocument()}>
         {(doc) => (

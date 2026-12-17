@@ -15,9 +15,14 @@ import type { ContextMenuEvent, GestureResponderEvent, PressEvent, ViewRef } fro
 import { Clipboard } from 'nsh';
 import { Pdf } from 'pdf-native';
 import { pageColor } from '../reader/PageView';
-import type { PageLayerProps } from '../reader/types';
+import { preferences } from '../settings/preferences';
+import type { PageGeometry, PageLayerProps } from '../reader/types';
+import { compactRect, compactY, expandY } from '../translation/compaction';
 import { dragNearEdge } from '../session';
-import { shownParagraphs } from '../translation/state';
+import { openQuickGlossary } from '../translation/commands';
+import { pageTranslation } from '../translation/scheduler';
+import { type ParagraphDetail, selectedParagraph, shownParagraphs } from '../translation/state';
+import { tr } from '../translation/strings';
 import { createGlassMenu, GlassMenu, glassStyle, POPOVER_MS, presence } from '../ui-glass';
 import { CommentEditor, CommentReader } from './CommentPopovers';
 import {
@@ -50,6 +55,7 @@ import {
   loadAnnotations,
   removeAnnotation,
   selection,
+  setSelectionReader,
   toolbar,
   type Annotation,
   type TextSelection,
@@ -70,6 +76,15 @@ const measured = new Map<string, number>();
 
 /** The width of `text` in `font` from the platform's text engine, with a
  * rough estimate where it cannot measure. */
+
+/** Comparison mode: Electron hides highlights and comments and gives the page to the translated
+ * paragraphs' buttons (`interactionMode === 'reading' && showAnnotations`). */
+const comparing = () => preferences().interactionMode === 'comparison';
+
+/** Whether highlights and comments are drawn and hit: the toolbar's eye is on, outside
+ * comparison mode. */
+const annotationsShown = () => annotationsVisible() && !comparing();
+
 function measure(text: string, font: string): number {
   const key = `${font}\u0000${text}`;
   let width = measured.get(key);
@@ -87,10 +102,19 @@ function measure(text: string, font: string): number {
   return width;
 }
 
-/** One highlight's line boxes, wiping in left to right when just made. */
-function HighlightMark(props: { annotation: () => Annotation; scale: () => number }) {
+/** One highlight's line boxes, wiping in left to right when just made; placed where the page's
+ * cuts (translation_flow's paragraph gap compaction) leave its lines. */
+function HighlightMark(props: {
+  annotation: () => Annotation;
+  scale: () => number;
+  page: () => PageGeometry;
+}) {
   const fresh = freshHighlights.delete(props.annotation().id);
-  const shapes = () => highlightShapes(props.annotation().rects, props.scale());
+  const shapes = () =>
+    highlightShapes(
+      props.annotation().rects.map((rect) => compactRect(props.page(), rect)),
+      props.scale(),
+    );
   const timings = wipeTimings(shapes().map((shape) => shape.width));
   return (
     <Each of={shapes()} key="index">
@@ -286,11 +310,18 @@ export function AnnotationLayer(props: PageLayerProps) {
     return keymap.bind('mod+c', copySelection, { when: 'notEditing' });
   });
 
-  const copySelection = () => {
+  const textOfSelection = (): string => {
     const range = selectionRange();
     const text = activeText();
-    if (range && text)
-      void Clipboard.writeText(selectedText(text, range[0], range[1])).catch(() => undefined);
+    return range && text ? selectedText(text, range[0], range[1]) : '';
+  };
+  effect(() => {
+    if (ownSelection()) setSelectionReader(textOfSelection);
+  });
+
+  const copySelection = () => {
+    const text = textOfSelection();
+    if (text) void Clipboard.writeText(text).catch(() => undefined);
   };
 
   const highlightAt = (x: number, y: number) =>
@@ -338,7 +369,7 @@ export function AnnotationLayer(props: PageLayerProps) {
 
   const pointOf = (event: { locationX: number; locationY: number }) => ({
     x: event.locationX / scale(),
-    y: event.locationY / scale(),
+    y: expandY(page(), event.locationY / scale()),
   });
 
   const extend = (caret: number) => {
@@ -422,7 +453,7 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
 
   const click = (point: { x: number; y: number }) => {
-    const hit = annotationsVisible() ? highlightAt(point.x, point.y) : undefined;
+    const hit = annotationsShown() ? highlightAt(point.x, point.y) : undefined;
     selection.set(null);
     if (hit) openForHighlight(hit);
     else toolbar.set(null);
@@ -430,7 +461,7 @@ export function AnnotationLayer(props: PageLayerProps) {
 
   const onPress = (event: PressEvent) => {
     if (dragged || event.clickCount > 1 || event.modifiers.shift) return;
-    click({ x: event.position.x / scale(), y: event.position.y / scale() });
+    click({ x: event.position.x / scale(), y: expandY(page(), event.position.y / scale()) });
   };
 
   const onRelease = (event: GestureResponderEvent) => {
@@ -453,8 +484,11 @@ export function AnnotationLayer(props: PageLayerProps) {
     }) ?? null;
 
   const onContextMenu = (event: ContextMenuEvent) => {
-    const point = { x: event.position.x / scale(), y: event.position.y / scale() };
-    const hit = annotationsVisible() ? highlightAt(point.x, point.y) : undefined;
+    const point = {
+      x: event.position.x / scale(),
+      y: expandY(page(), event.position.y / scale()),
+    };
+    const hit = annotationsShown() ? highlightAt(point.x, point.y) : undefined;
     if (hit) {
       toolbar.set(null);
       contextMenu.open(
@@ -477,10 +511,49 @@ export function AnnotationLayer(props: PageLayerProps) {
       selection.set(selectionUnder(point));
       toolbar.set(null);
       contextMenu.open(
-        [{ label: strings().copy, testID: 'menu-copy', onSelect: copySelection }],
+        [
+          { label: strings().copy, testID: 'menu-copy', onSelect: copySelection },
+          {
+            label: tr('addToGlossary'),
+            testID: 'menu-add-to-glossary',
+            onSelect: () => openQuickGlossary(textOfSelection()),
+          },
+        ],
+        event.pagePosition,
+      );
+    } else {
+      const paragraph = paragraphAt(point);
+      if (!paragraph) return;
+      toolbar.set(null);
+      contextMenu.open(
+        [
+          {
+            label: tr('details'),
+            testID: 'menu-paragraph-details',
+            onSelect: () => selectedParagraph.set(paragraph),
+          },
+        ],
         event.pagePosition,
       );
     }
+  };
+
+  /** The translated paragraph drawn at `point` in reading mode, with its original text, for
+   * Electron's Paragraph Details… item; `null` elsewhere. */
+  const paragraphAt = (point: { x: number; y: number }): ParagraphDetail | null => {
+    if (preferences().interactionMode !== 'reading') return null;
+    const paragraph = shown().find(({ cover }) => hits([cover], point.x, point.y, 0));
+    if (!paragraph) return null;
+    const ref = { docId: docId(), index: index() };
+    const original = pageTranslation(ref)?.paragraphs.find((entry) => entry.id === paragraph.id);
+    return {
+      ...ref,
+      id: paragraph.id,
+      original: original?.text ?? '',
+      translation: paragraph.text,
+      language: paragraph.language,
+      translated: true,
+    };
   };
 
   const commented = computed(() =>
@@ -488,10 +561,12 @@ export function AnnotationLayer(props: PageLayerProps) {
   );
   const markers = computed(() =>
     markerPositions(
-      commented().map((item) => Math.min(...item.rects.map((rect) => rect.y)) * scale()),
+      commented().map(
+        (item) => compactY(page(), Math.min(...item.rects.map((rect) => rect.y))) * scale(),
+      ),
       0,
       page().widthPt * scale(),
-      page().heightPt * scale(),
+      compactY(page(), page().heightPt) * scale(),
     ),
   );
   /** The comment rail's left edge, right of the page's text. */
@@ -507,15 +582,15 @@ export function AnnotationLayer(props: PageLayerProps) {
       class="absolute inset-0"
       style={{ pointerEvents: 'box-none' }}
     >
-      <If when={annotationsVisible()}>
+      <If when={annotationsShown()}>
         <View class="absolute inset-0" style={{ pointerEvents: 'none' }}>
           <Each of={drawn()} key={(item) => `${item.id}:${item.color}`}>
-            {(item) => <HighlightMark annotation={item} scale={scale} />}
+            {(item) => <HighlightMark annotation={item} scale={scale} page={page} />}
           </Each>
         </View>
       </If>
       <View class="absolute inset-0" style={{ opacity: 0.28, pointerEvents: 'none' }}>
-        <Each of={selectionBoxes()} key="index">
+        <Each of={selectionBoxes().map((box) => compactRect(page(), box))} key="index">
           {(box) => (
             <View
               testID="selection-rect"
@@ -534,6 +609,7 @@ export function AnnotationLayer(props: PageLayerProps) {
       <View
         testID={`text-surface-${index() + 1}`}
         class="absolute inset-0"
+        style={{ pointerEvents: comparing() ? 'none' : 'auto' }}
         onPress={onPress}
         onStartShouldSetResponder={() => true}
         onResponderGrant={onGrant}
@@ -543,7 +619,7 @@ export function AnnotationLayer(props: PageLayerProps) {
         onResponderTerminate={() => dragNearEdge(null)}
         onContextMenu={onContextMenu}
       />
-      <If when={anchorBox()}>
+      <If when={anchorBox() && compactRect(page(), anchorBox()!)}>
         {(box) => {
           cleanup(() => anchor.set(null));
           return (
@@ -580,7 +656,7 @@ export function AnnotationLayer(props: PageLayerProps) {
         )}
       </If>
       <GlassMenu menu={contextMenu} />
-      <If when={annotationsVisible()}>
+      <If when={annotationsShown()}>
         <Each of={commented()} key={(item) => item.id}>
           {(item, position) => (
             <CommentMarker

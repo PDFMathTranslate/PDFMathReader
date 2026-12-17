@@ -94,7 +94,7 @@ export async function startBackend(): Promise<void> {
 const NODE_FALLBACKS = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
 
 /** Starts Node from `PATH`, or from the usual install locations when `PATH` has none. */
-function spawnNode(args: string[]): ReturnType<typeof process.spawn> {
+export function spawnNode(args: string[]): ReturnType<typeof process.spawn> {
   let lastError: unknown;
   for (const command of ['node', ...NODE_FALLBACKS]) {
     try {
@@ -194,6 +194,21 @@ export interface TranslateOptions {
   translationService?: { id: string; values?: Record<string, string> };
   reuseTranslations?: boolean;
   concurrency?: number;
+  /** Glossary terms the service must translate as given (`shared/translation/glossary.mjs`). */
+  glossary?: { source: string; target: string }[];
+  /** Ask the service again even when the cache has the paragraph; the new one replaces it. */
+  forceRetranslation?: boolean;
+}
+
+/** A paragraph's translation and where it came from: the backend's model, whether the cache
+ * answered, the service (`X-Translation-Service`) and, after a call to the service, whether it
+ * succeeded (`X-Translation-Outcome`). */
+export interface ParagraphTranslation {
+  translation: string;
+  model: string;
+  cached: boolean;
+  service: string;
+  outcome: 'success' | 'error' | null;
 }
 
 /** Translates one paragraph (`/api/translate`): from the backend's cache
@@ -205,17 +220,106 @@ export async function translateText(
   signal?: AbortSignal,
   options: TranslateOptions = {},
 ): Promise<string> {
-  for (const cacheOnly of [true, false]) {
+  return (await translateParagraph(documentId, text, language, signal, options)).translation;
+}
+
+/** `translateText` with the translation's provenance. A forced retranslation skips the cache
+ * lookup. A failure of the service rejects with a `BackendError` whose `outcome` is `error`. */
+export async function translateParagraph(
+  documentId: string,
+  text: string,
+  language: string,
+  signal?: AbortSignal,
+  options: TranslateOptions = {},
+): Promise<ParagraphTranslation> {
+  for (const cacheOnly of options.forceRetranslation ? [false] : [true, false]) {
     const response = await request('/api/translate', {
       body: JSON.stringify({ ...options, documentId, text, language, cacheOnly }),
       signal,
     });
     if (!response) continue;
-    const body = (await response.json()) as { translation?: string };
-    if (typeof body.translation === 'string') return body.translation;
+    const body = (await response.json()) as {
+      translation?: string;
+      model?: string;
+      cached?: boolean;
+    };
+    const outcome = response.headers.get('x-translation-outcome');
+    if (typeof body.translation === 'string')
+      return {
+        translation: body.translation,
+        model: body.model ?? '',
+        cached: body.cached === true,
+        service: response.headers.get('x-translation-service') ?? '',
+        outcome: outcome === 'success' || outcome === 'error' ? outcome : null,
+      };
     break;
   }
   throw new Error('No translation came back.');
+}
+
+/** A kernel and language whose translations the backend keeps for a document, and the service
+ * that made them when it is known (`/api/documents/:id/translation-versions`, newest first). */
+export interface TranslationVersion {
+  engine: EngineId;
+  language: string;
+  service?: string;
+  updatedAt?: number;
+}
+
+export async function translationVersions(documentId: string): Promise<TranslationVersion[]> {
+  const body = await getJson<{ versions?: TranslationVersion[] }>(
+    `/api/documents/${encodeURIComponent(documentId)}/translation-versions`,
+  );
+  return Array.isArray(body.versions) ? body.versions : [];
+}
+
+/** The one-based page where the document's reference list starts, searched up to `page`, or
+ * `null` when there is none (`/api/references-start`). */
+export async function referencesStart(
+  documentId: string,
+  page: number,
+  pageCount: number,
+  signal?: AbortSignal,
+): Promise<number | null> {
+  const response = await request('/api/references-start', {
+    body: JSON.stringify({ documentId, page, pageCount }),
+    signal,
+  });
+  const body = (await response?.json()) as { page?: number | null } | undefined;
+  return typeof body?.page === 'number' ? body.page : null;
+}
+
+/** Whether the document is already in the target language (`/api/document-language`): samples
+ * of its first pages go to the Typesafe classifier with `token` (or the backend's own key). */
+export async function documentLanguage(
+  samples: string[],
+  targetLanguage: string,
+  token: string,
+  signal?: AbortSignal,
+): Promise<{ skipAutomaticTranslation: boolean; status: string }> {
+  const response = await request('/api/document-language', {
+    body: JSON.stringify({ samples, targetLanguage, ...(token ? { token } : {}) }),
+    signal,
+    timeoutMs: 8_000,
+  });
+  const body = (await response?.json()) as
+    { skipAutomaticTranslation?: boolean; status?: string } | undefined;
+  return {
+    skipAutomaticTranslation: body?.skipAutomaticTranslation === true,
+    status: body?.status ?? 'unknown',
+  };
+}
+
+/** The models an OpenAI-compatible service lists at `baseUrl` (`/api/providers/models`). */
+export async function providerModels(baseUrl: string, apiKey: string): Promise<string[]> {
+  const body = await postJson<{ models?: (string | { id?: string })[] }>(
+    '/api/providers/models',
+    { baseUrl, apiKey },
+    20_000,
+  );
+  return (body.models ?? [])
+    .map((model) => (typeof model === 'string' ? model : (model?.id ?? '')))
+    .filter(Boolean);
 }
 
 /** The translation kernels: `pdf_inspector` in Node, and the Python kernels
@@ -241,14 +345,53 @@ export interface EnginesReport {
   engines: EngineState[];
 }
 
-async function getJson<T>(path: string, signal?: AbortSignal, timeoutMs?: number): Promise<T> {
+export async function getJson<T>(
+  path: string,
+  signal?: AbortSignal,
+  timeoutMs?: number,
+): Promise<T> {
   const response = await request(path, { method: 'GET', signal, timeoutMs });
   if (!response) throw new Error(`${path} answered without content.`);
   return (await response.json()) as T;
 }
 
-async function postJson<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
+export async function postJson<T>(path: string, body: unknown, timeoutMs: number): Promise<T> {
   const response = await request(path, { body: JSON.stringify(body), timeoutMs });
+  if (!response) throw new Error(`${path} answered without content.`);
+  return (await response.json()) as T;
+}
+
+/** `/api/paragraph-continuation`: whether `after` continues the paragraph `before` ends
+ * (across a page or a column), as the classifier judges with the user's Typesafe token, or
+ * the server's own when `token` is empty. Anything but a classified `combine` is `false`. */
+export async function paragraphContinuation(
+  before: string,
+  after: string,
+  token: string,
+): Promise<boolean> {
+  const result = await postJson<{ status?: string; combine?: boolean }>(
+    '/api/paragraph-continuation',
+    { before, after, token },
+    6000,
+  ).catch(() => null);
+  return result?.status === 'classified' && result.combine === true;
+}
+
+/** POSTs raw bytes (`contentType`, e.g. `image/png` for `/api/formula-ocr/recognize`) and
+ * resolves with the JSON answer. `signal` cancels the request. */
+export async function postBytes<T>(
+  path: string,
+  body: Uint8Array,
+  contentType: string,
+  timeoutMs: number,
+  signal?: AbortSignal,
+): Promise<T> {
+  const response = await request(path, {
+    body,
+    headers: { 'content-type': contentType },
+    timeoutMs,
+    signal,
+  });
   if (!response) throw new Error(`${path} answered without content.`);
   return (await response.json()) as T;
 }
@@ -285,6 +428,28 @@ export function engineServices(
   return getJson(`/api/engines/${id}/services`, undefined, 60_000);
 }
 
+/** One of a Python kernel's advanced options as `/api/engines/:id/advanced` describes it. */
+export interface KernelOption {
+  id: string;
+  label?: string;
+  type: 'boolean' | 'number' | 'string';
+  default?: string | number | boolean;
+  help?: string;
+  choices?: (string | number)[];
+  integer?: boolean;
+  min?: number;
+  max?: number;
+}
+
+/** A kernel's advanced options (`/api/engines/:id/advanced`): `pending` while the kernel still
+ * reports them, `reason` when it cannot. */
+export function engineAdvancedOptions(
+  id: EngineId,
+  signal?: AbortSignal,
+): Promise<{ options?: KernelOption[]; pending?: boolean; reason?: string }> {
+  return getJson(`/api/engines/${id}/advanced`, signal, 60_000);
+}
+
 /** A page a Python kernel translated (`/api/math-page`): a one-page PDF with
  * the translation typeset in place of the original text, and the key of its
  * paragraph layout. */
@@ -306,6 +471,10 @@ export interface MathPageOptions {
   cacheOnly?: boolean;
   /** An id (16 to 80 letters, digits, `-`) to poll `mathProgress` with. */
   progressId?: string;
+  /** The remote Precise kernel (Settings › Experimental), used while its health check passes. */
+  remoteKernel?: { url: string; service: string };
+  /** The kernel's advanced options the user changed (Settings › Kernel options). */
+  advancedOptions?: Record<string, string | number | boolean>;
 }
 
 /** Translates page `page` (one-based) of a registered document with a
@@ -390,4 +559,45 @@ export async function mathProgress(
 ): Promise<KernelProgress | null> {
   const response = await request(`/api/math-progress/${progressId}`, { method: 'GET', signal });
   return response ? ((await response.json()) as KernelProgress) : null;
+}
+
+/** The backend's translation cache (`GET /api/cache`): its size, its limit in MB (`null`: no
+ * limit) and the documents it keeps translations of. */
+export interface CacheStats {
+  bytes: number;
+  limitMB: number | null;
+  documents?: {
+    id: string;
+    name?: string;
+    bytes: number;
+    versions?: { engine?: string; language?: string; service?: string }[];
+  }[];
+}
+
+export function cacheStats(): Promise<CacheStats> {
+  return getJson<CacheStats>('/api/cache');
+}
+
+/** Sets the cache's limit in MB, or removes it (`null`). */
+export function setCacheLimit(
+  limitMB: number | null,
+): Promise<{ bytes: number; limitMB: number | null }> {
+  return postJson('/api/cache/limit', { limitMB }, 60_000);
+}
+
+/** Empties the cache. Rejects with a `BackendError` of status 409 while translations use it. */
+export function clearCache(): Promise<{ bytes: number; limitMB: number | null }> {
+  return postJson('/api/cache/clear', {}, 120_000);
+}
+
+/** Removes one document's cached translations (409 while it is in use). */
+export function clearDocumentCache(id: string): Promise<CacheStats> {
+  return postJson('/api/cache/document/clear', { id }, 120_000);
+}
+
+/** Connects to a backend already running at `origin` with `token`, for this launch only
+ * (`BACKEND_OVERRIDE_KEY` persists one instead). */
+export function connectBackend(origin: string, backendToken: string): void {
+  token = backendToken;
+  backendState.set({ status: 'ready', origin });
 }

@@ -68,6 +68,14 @@ pub fn page_path(id: &str, index: u32, width: u32) -> Result<PathBuf, String> {
     Ok(dir.join(format!("{index}@{width}.png")))
 }
 
+/// A file `name` in the cache directory's `folder`, which is made when missing.
+pub fn cache_path(folder: &str, name: &str) -> Result<PathBuf, String> {
+    let pages = &dirs()?.pages;
+    let dir = pages.parent().unwrap_or(pages).join(folder);
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    Ok(dir.join(name))
+}
+
 fn annotations_path(id: &str) -> Result<PathBuf, String> {
     Ok(dirs()?.annotations.join(format!("{}.json", valid_id(id)?)))
 }

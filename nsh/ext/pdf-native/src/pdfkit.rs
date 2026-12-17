@@ -12,8 +12,9 @@ use objc2_foundation::{NSRange, NSString, NSURL};
 use objc2_pdf_kit::{PDFDisplayBox, PDFDocument, PDFOutline, PDFPage};
 
 use crate::{
-    Geometry, Line, OutlineItem, PageSize, PdfInfo,
+    Geometry, Line, OutlineItem, PageLink, PageSize, PdfInfo,
     glyphs::{self, Crop, PageText, Rect},
+    pdf_links::{self, PageFrame},
     store,
 };
 
@@ -120,7 +121,11 @@ fn page_transform(crop: CGRect, turns: i64, scale: f64) -> CGAffineTransform {
     CGAffineTransform { a, b, c, d, tx, ty }
 }
 
-fn draw(page: &PDFPage, width: usize) -> Result<(Vec<u8>, usize, usize), String> {
+fn draw(
+    page: &PDFPage,
+    width: usize,
+    letters: &[crate::fonts::Glyph],
+) -> Result<(Vec<u8>, usize, usize), String> {
     let size = page_size(page);
     if size.width <= 0.0 || size.height <= 0.0 {
         return Err("The page has no area.".into());
@@ -154,6 +159,7 @@ fn draw(page: &PDFPage, width: usize) -> Result<(Vec<u8>, usize, usize), String>
     let turns = (CGPDFPage::rotation_angle(Some(&cg_page)) as i64).rem_euclid(360) / 90;
     CGContext::concat_ctm(Some(&context), page_transform(crop, turns, scale));
     CGContext::draw_pdf_page(Some(&context), Some(&cg_page));
+    crate::fonts::platform::paint(&context, letters);
     drop(context);
     Ok((pixels, width, height))
 }
@@ -180,9 +186,10 @@ pub fn render(id: &str, index: u32, width: u32) -> Result<String, String> {
     let width = width.clamp(16, MAX_RENDER_WIDTH);
     let path = store::page_path(id, index, width)?;
     if !path.exists() {
+        let letters = crate::fonts::glyphs_for(id, index);
         let (pixels, width, height) = with_document(id, |document| {
             let page = page_at(document, index)?;
-            draw(&page, width as usize)
+            draw(&page, width as usize, &letters)
         })?;
         store::write_atomically(&path, &encode_png(&pixels, width, height)?)?;
     }
@@ -262,6 +269,31 @@ pub fn outline(id: &str) -> Result<Vec<OutlineItem>, String> {
             collect_outline(document, &root, 0, &mut items);
         }
         Ok(items)
+    })
+}
+
+fn crop_of(page: &PDFPage) -> Crop {
+    let bounds = unsafe { page.boundsForBox(PDFDisplayBox::CropBox) };
+    Crop {
+        x: bounds.origin.x,
+        y: bounds.origin.y,
+        w: bounds.size.width,
+        h: bounds.size.height,
+    }
+}
+
+/// The link annotations of page `index`, with where each goes.
+pub fn page_links(id: &str, index: u32) -> Result<Vec<PageLink>, String> {
+    with_document(id, |document| {
+        page_at(document, index)?;
+        let cg = unsafe { document.documentRef() }.ok_or("The document has no PDF data.")?;
+        let frame = |page: u32| {
+            page_at(document, page).ok().map(|page| PageFrame {
+                crop: crop_of(&page),
+                turns: quarter_turns(&page),
+            })
+        };
+        Ok(pdf_links::page_links(&cg, index, &frame))
     })
 }
 

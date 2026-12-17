@@ -1,5 +1,6 @@
 import { describe, expect, open, test } from 'nsh/test';
 import { DEFAULT_PREFERENCES, parsePreferences } from '../src/settings/preferences';
+import { keystrokeOf, shortcutConflict } from '../src/settings/shortcuts';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const TOKEN = 't'.repeat(48);
@@ -87,8 +88,8 @@ describe('preferences', () => {
       service: 'chatgpt-subscription',
       targetLanguage: 'Klingon',
       sourceLanguage: 'German',
-      translationMode: 'full',
-      interactionMode: 'comparison',
+      translationMode: 'everything',
+      interactionMode: 'side-by-side',
       pageConcurrency: 40,
       concurrency: 4,
       appearance: 'dark',
@@ -140,10 +141,10 @@ describe('panel', () => {
     await app.press('id:setting-appearance-dark');
     expect(saved(app).appearance).toBe('dark');
   });
-  test('Liquid Glass and Reduce transparency are saved', async () => {
+  test('Liquid Glass and Reduce transparency are saved, under Performance as in Electron', async () => {
     const app = await openHarness([]);
     await app.press('id:gear');
-    await app.press('id:settings-category-appearance');
+    await app.press('id:settings-category-performance');
     expect(app.accessibility('id:setting-liquid-glass')?.checked).toBe('true');
     expect(app.accessibility('id:setting-reduce-transparency')?.checked).toBe('false');
     await app.press('id:setting-reduce-transparency');
@@ -334,5 +335,131 @@ describe('interface', () => {
     expect(app.texts()).toContain('Fit Height');
     expect(app.texts()).toContain('⌘9');
     expect(app.texts()).not.toContain('⌘1 – ⌘8');
+  });
+});
+
+describe('Electron’s categories', () => {
+  const general = (app: { storage(): Record<string, string> }) =>
+    (saved(app).general ?? {}) as Record<string, unknown>;
+
+  test('lists the nine categories in Electron’s order', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.waitFor('id:settings-panel');
+    const order = [
+      'general',
+      'appearance',
+      'translation',
+      'providers',
+      'shortcuts',
+      'kernel',
+      'performance',
+      'experimental',
+      'about',
+    ];
+    const ys = order.map((id) => app.layout(`id:settings-category-${id}`)!.y);
+    expect([...ys].sort((a, b) => a - b)).toEqual(ys);
+    expect(app.texts()).toContain('Advanced Settings');
+    expect(app.texts()).toContain('Experimental Features');
+    expect(app.texts()).toContain('Performance');
+  });
+
+  test('the search finds a setting and opens its category', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.type('id:settings-search', 'glass');
+    await app.waitFor('id:settings-result-performance-Liquid Glass');
+    expect(app.shows('id:settings-category-about')).toBe(false);
+    await app.press('id:settings-result-performance-Liquid Glass');
+    await app.waitFor('id:setting-liquid-glass');
+    expect(app.value('id:settings-search') ?? '').toBe('');
+    await app.type('id:settings-search', 'zzzz');
+    await app.waitFor('id:settings-search-empty');
+  });
+
+  test('General has Reading behavior and Document processing, saved', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.waitFor('id:force-smooth-scrolling');
+    expect(app.texts()).toContain('Reading behavior');
+    expect(app.texts()).toContain('Document processing');
+    await app.press('id:force-smooth-scrolling');
+    await app.waitUntil(() => saved(app).forceSmoothScrolling === true);
+    await app.waitFor('id:smooth-scrolling-mouse-only');
+    await app.press('id:default-page-crop');
+    await app.waitUntil(() => saved(app).defaultPageCropEnabled === true);
+  });
+
+  test('Performance shows the backend’s cache, and clears it', async () => {
+    let cleared = 0;
+    const app = await openHarness([], {}, new Map(), {
+      [`GET ${ORIGIN}/api/cache`]: () => ({
+        body: {
+          bytes: cleared ? 0 : 3 * 1024 * 1024,
+          limitMB: 1024,
+          documents: cleared ? [] : [{ id: 'abcdef0123456789', name: 'paper.pdf', bytes: 2048 }],
+        },
+      }),
+      [`POST ${ORIGIN}/api/cache/clear`]: () => {
+        cleared += 1;
+        return { body: { bytes: 0, limitMB: 1024 } };
+      },
+    });
+    await app.press('id:gear');
+    await app.press('id:settings-category-performance');
+    await app.waitUntil(() => app.texts().includes('3.0 MB of 1 GB used'));
+    expect(app.texts()).toContain('paper.pdf');
+    await app.press('id:cache-clear');
+    await app.waitUntil(() => app.texts().includes('Cache cleared'));
+    expect(cleared).toBe(1);
+    expect(app.texts()).toContain('No document caches');
+  });
+
+  test('Advanced lists the kernels with Install, About the versions and dependencies', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.press('id:settings-category-kernel');
+    await app.waitFor('id:engine-install-pdf_math_fast');
+    expect(app.texts()).toContain('Translation kernels');
+    await app.press('id:settings-category-about');
+    await app.waitFor('id:about-app-version');
+    expect(app.texts()).toContain('0.1.0');
+    expect(app.texts()).toContain('Dependencies');
+    expect(app.shows('id:about-update-status')).toBe(true);
+  });
+
+  test('Experimental holds the magic zoom for recents', async () => {
+    const app = await openHarness([]);
+    await app.press('id:gear');
+    await app.press('id:settings-category-experimental');
+    await app.press('id:setting-recent-magic-zoom');
+    expect(general(app).recentMagicZoomEnabled).toBe(true);
+  });
+
+  test('a shortcut field records on a press; a changed one shows and restores its default', async () => {
+    const preferences = { general: { shortcutBindings: { newTab: 'shift+mod+y' } } };
+    const app = await openHarness([], { preferences: JSON.stringify(preferences) });
+    await app.press('id:gear');
+    await app.press('id:settings-category-shortcuts');
+    await app.waitFor('id:shortcut-newTab');
+    expect(app.texts()).toContain('⇧⌘Y');
+    await app.press('id:shortcut-newTab');
+    expect(app.accessibility('id:shortcut-newTab')?.selected).toBe(true);
+    expect(app.texts()).toContain('Press keys…');
+    await app.press('id:shortcut-newTab');
+    expect(app.accessibility('id:shortcut-newTab')?.selected).toBe(false);
+    await app.press('id:shortcut-reset-newTab');
+    await app.waitUntil(() => !(general(app).shortcutBindings as Record<string, string>)?.newTab);
+    expect(app.texts()).toContain('⌘T');
+  });
+
+  test('keystrokes are read by physical key, and a taken one names its command', () => {
+    const mods = { control: false, alt: false, shift: true, platform: true };
+    expect(keystrokeOf({ key: 'Y', code: 'KeyY', modifiers: mods })).toBe('shift+mod+y');
+    expect(keystrokeOf({ key: '!', code: 'Digit1', modifiers: mods })).toBe('shift+mod+1');
+    expect(keystrokeOf({ key: 'Shift', code: 'ShiftLeft', modifiers: mods })).toBeNull();
+    expect(shortcutConflict('newTab', 'mod+o')?.label).toBe('Open…');
+    expect(shortcutConflict('newTab', 'shift+mod+l')?.label).toBe('Library');
+    expect(shortcutConflict('newTab', 'shift+mod+y')).toBeNull();
   });
 });

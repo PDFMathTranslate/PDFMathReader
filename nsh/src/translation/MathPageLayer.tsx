@@ -4,6 +4,7 @@ import { backendState } from '../backend';
 import { targetLanguage } from '../languages';
 import type { PageLayerProps } from '../reader/types';
 import { colors } from '../shell/theme';
+import { type CompareLane, laneJobSettings } from './compare';
 import { activeEngine } from './engines';
 import { acquire, pageJob, release } from './scheduler';
 import { showTranslations } from './state';
@@ -14,13 +15,22 @@ const RENDER_STEP = 256;
  * original: Electron's reader draws the kernel's one-page PDF in place of
  * the page while translations show. While the kernel works, a thin bar at
  * the top of the page fills with its progress. With `pdf_inspector` it
- * draws nothing (`TranslationLayer` covers paragraphs instead). */
-export function MathPageLayer(props: PageLayerProps) {
+ * draws nothing (`TranslationLayer` covers paragraphs instead). In Compare, `lane` names the
+ * side's kernel and service instead of the reader's. */
+export function MathPageLayer(props: PageLayerProps & { lane?: () => CompareLane | null }) {
   const job = computed(() => {
-    if (!showTranslations() || backendState().status !== 'ready') return null;
-    if (activeEngine() === 'pdf_inspector') return null;
+    const lane = props.lane?.();
+    if (props.lane && !lane) return null;
+    if ((!lane && !showTranslations()) || backendState().status !== 'ready') return null;
+    if ((lane?.engine ?? activeEngine()) === 'pdf_inspector') return null;
     const page = props.page();
-    return pageJob(page.docId, page.index, page.heightPt, targetLanguage());
+    return pageJob(
+      page.docId,
+      page.index,
+      page.heightPt,
+      targetLanguage(),
+      lane ? laneJobSettings(lane) : undefined,
+    );
   });
   effect(() => {
     const current = job();

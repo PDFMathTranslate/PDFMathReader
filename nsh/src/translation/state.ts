@@ -52,3 +52,72 @@ export function setShownParagraph(
   if (!paragraph && others.length === list().length) return;
   list.set(paragraph ? [...others, paragraph].sort((a, b) => a.id - b.id) : others);
 }
+
+/** Identifies a paragraph of the layout route on a page. */
+export interface ParagraphRef {
+  docId: string;
+  /** Zero-based page index. */
+  index: number;
+  id: number;
+}
+
+export function paragraphKey(ref: ParagraphRef): string {
+  return `${ref.docId}:${ref.index}:${ref.id}`;
+}
+
+/** Paragraphs that comparison mode shows the other way round from the toolbar's choice
+ * (Electron's per-block `translated`). Showing or hiding translations, or leaving comparison
+ * mode, resets them. */
+export const flippedParagraphs = signal<ReadonlySet<string>>(new Set());
+
+/** Comparison mode's click: shows the paragraph's original if it shows its translation, and
+ * the other way round. */
+export function toggleParagraph(ref: ParagraphRef): void {
+  const key = paragraphKey(ref);
+  flippedParagraphs.update((set) => {
+    const next = new Set(set);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+}
+
+/** One translation a paragraph had: its text, the service and model that made it, whether
+ * the cache answered and when it came. */
+export interface ParagraphVersion {
+  translation: string;
+  service: string;
+  model: string;
+  cached: boolean;
+  at: number;
+}
+
+/** A translated paragraph as the details popover and ⌘C see it. */
+export interface ParagraphDetail extends ParagraphRef {
+  original: string;
+  translation: string;
+  language: string;
+  /** Whether it shows its translation (`false`: comparison mode shows the original). */
+  translated: boolean;
+  /** Where the popover points, in window coordinates when known. */
+  anchor?: { x: number; y: number };
+}
+
+/** The paragraph under the pointer in comparison mode; ⌘C copies it. */
+export const hoveredParagraph = signal<ParagraphDetail | null>(null);
+/** The paragraph whose details popover is open (Electron's `selectedParagraph`). */
+export const selectedParagraph = signal<ParagraphDetail | null>(null);
+
+/** How a translation service answered last (Electron's `translationServiceHistory`): `success`
+ * or `error` after a call to it, with the time. */
+export interface ServiceOutcome {
+  status: 'success' | 'error';
+  updatedAt: number;
+  message?: string;
+}
+
+export const serviceHistory = signal<Record<string, ServiceOutcome>>({});
+
+export function recordServiceOutcome(service: string, outcome: ServiceOutcome): void {
+  if (!service) return;
+  serviceHistory.update((history) => ({ ...history, [service]: outcome }));
+}

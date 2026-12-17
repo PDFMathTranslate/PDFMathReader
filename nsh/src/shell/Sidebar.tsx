@@ -14,6 +14,13 @@ import {
   View,
 } from 'nsh';
 import { Pdf, type OutlineItem, type PdfInfo } from 'pdf-native';
+import { contentsOutline, tocGeneration, useOutlineTopicSentences } from '../aids/contents';
+import { renderRevision } from '../aids/watermark';
+import { OutlineTopicRows, TocGenerationBanner } from '../aids/ContentsExtras';
+import type { OutlineTopicSentence } from '../aids/outlineTopics';
+import { AnnotationBrowser } from '../annotations/AnnotationBrowser';
+import { annotations } from '../annotations/state';
+import { strings as annotationStrings } from '../annotations/strings';
 import { pageFilter, paperColor } from '../reader/PageView';
 import { currentPage, goToPage, toolbarHeight } from '../session';
 import {
@@ -47,7 +54,12 @@ function Thumbnail(props: { row: () => ThumbRow }) {
   const selected = () => currentPage() === props.row().index;
   const pixels = () => Math.ceil((props.row().width * pixelRatio()) / RENDER_STEP) * RENDER_STEP;
   const image = resource(
-    () => ({ id: props.row().id, index: props.row().index, pixels: pixels() }),
+    () => ({
+      id: props.row().id,
+      index: props.row().index,
+      pixels: pixels(),
+      revision: renderRevision(),
+    }),
     (request) => Pdf.renderPage(request.id, request.index, request.pixels),
   );
   return (
@@ -194,11 +206,12 @@ function OutlineRow(props: { item: () => OutlineItem; nested: boolean; read: boo
 function Outline(props: {
   items: () => OutlineItem[];
   read: () => ReadonlySet<string>;
+  topics: () => ReadonlyMap<number, OutlineTopicSentence[]>;
   bottomInset: number;
 }) {
   const nested = () => props.items().some((item) => item.depth > 0);
   const rows = computed(() =>
-    props.items().map((item, index) => ({ ...item, key: chapterKey(item, index) })),
+    props.items().map((item, index) => ({ ...item, index, key: chapterKey(item, index) })),
   );
   return (
     <List
@@ -209,7 +222,15 @@ function Outline(props: {
       estimatedItemSize={36}
       contentStyle={{ padding: 10, paddingBottom: props.bottomInset }}
     >
-      {(row) => <OutlineRow item={row} nested={nested()} read={props.read().has(row().key)} />}
+      {(row) => (
+        <View>
+          <OutlineRow item={row} nested={nested()} read={props.read().has(row().key)} />
+          <OutlineTopicRows
+            sentences={() => props.topics().get(row().index) ?? []}
+            depth={() => row().depth}
+          />
+        </View>
+      )}
     </List>
   );
 }
@@ -279,20 +300,26 @@ function readChapters(doc: () => PdfInfo, outline: () => OutlineItem[]) {
   return read;
 }
 
-type SidebarTab = 'thumbnails' | 'outline';
+type SidebarTab = 'thumbnails' | 'outline' | 'annotations';
 
 const SWITCH_HEIGHT = 28;
 const SWITCH_MARGIN = 10;
 
-/** 缩略图 / 目录: Electron's Liquid Glass sidebar switch, a glass capsule floating over the bottom
- * of the rail with the list scrolling under it, its lens gliding between the two halves over
- * 180 ms. */
-function SegmentedSwitch(props: { tab: () => SidebarTab; onChange: (tab: SidebarTab) => void }) {
+/** 缩略图 / 目录 / 批注: Electron's Liquid Glass sidebar switch, a glass capsule floating over the
+ * bottom of the rail with the list scrolling under it, its lens gliding between the segments over
+ * 180 ms. Contents shows when the document has an outline, Annotations when it has annotations. */
+function SegmentedSwitch(props: {
+  tabs: () => SidebarTab[];
+  tab: () => SidebarTab;
+  onChange: (tab: SidebarTab) => void;
+}) {
   const width = signal(0);
-  const half = () => Math.max(0, (width() - 4) / 2);
+  const share = () => Math.max(0, (width() - 4) / Math.max(1, props.tabs().length));
+  const offset = () => Math.max(0, props.tabs().indexOf(props.tab())) * share();
   const segment = (tab: SidebarTab) => (
     <View
       role="tab"
+      testID={`sidebar-tab-${tab}`}
       accessibilityState={{ selected: props.tab() === tab }}
       onPress={() => props.onChange(tab)}
       class="flex-1 items-center justify-center"
@@ -305,7 +332,7 @@ function SegmentedSwitch(props: { tab: () => SidebarTab; onChange: (tab: Sidebar
           color: props.tab() === tab ? colors.text : colors.secondary,
         }}
       >
-        {t(tab)}
+        {tab === 'annotations' ? annotationStrings().browser.title : t(tab)}
       </Text>
     </View>
   );
@@ -347,17 +374,18 @@ function SegmentedSwitch(props: { tab: () => SidebarTab; onChange: (tab: Sidebar
           top: 2,
           bottom: 2,
           left: 2,
-          width: half(),
+          width: share(),
           borderRadius: (SWITCH_HEIGHT - 4) / 2,
           boxShadow: liquidGlass() ? glass.switchThumbShadow : `inset 0 0 0 1px ${solid.innerEdge}`,
-          transform: [{ translateX: props.tab() === 'outline' ? half() : 0 }],
+          transform: [{ translateX: offset() }],
           transitionProperty: 'transform',
           transitionDuration: ms(180),
           transitionTimingFunction: 'ease-out',
         }}
       />
-      {segment('thumbnails')}
-      {segment('outline')}
+      <Each of={props.tabs()} key={(tab) => tab}>
+        {(tab) => segment(tab())}
+      </Each>
     </View>
   );
 }
@@ -401,10 +429,30 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
     () => props.doc().id,
     (id) => Pdf.outline(id),
   );
-  const items = () => outline() ?? [];
+  const items = () => contentsOutline(props.doc().id, outline() ?? []);
   const read = readChapters(props.doc, items);
-  const shownTab = () => (items().length ? tab() : 'thumbnails');
-  const bottomInset = () => (items().length ? SWITCH_HEIGHT + 2 * SWITCH_MARGIN + 8 : 20);
+  const annotated = () => {
+    const shown = annotations();
+    return shown.docId === props.doc().id && shown.items.length > 0;
+  };
+  const tabs = computed(() => {
+    const shown: SidebarTab[] = ['thumbnails'];
+    if (items().length) shown.push('outline');
+    if (annotated()) shown.push('annotations');
+    return shown;
+  });
+  const shownTab = () => (tabs().includes(tab()) ? tab() : 'thumbnails');
+  const topics = useOutlineTopicSentences(props.doc, items, () => shownTab() === 'outline');
+  let shownDone: string | null = null;
+  effect(() => {
+    const state = tocGeneration();
+    if (state.status !== 'done' || state.docId !== props.doc().id) return;
+    const marker = `${state.docId}:${state.count}`;
+    if (shownDone === marker) return;
+    shownDone = marker;
+    tab.set('outline');
+  });
+  const bottomInset = () => (tabs().length > 1 ? SWITCH_HEIGHT + 2 * SWITCH_MARGIN + 8 : 20);
   const motion = entranceMotion(untracked(props.width));
   return (
     <View
@@ -416,14 +464,18 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
         ...motion.style,
       }}
     >
-      <If
-        when={shownTab() === 'outline'}
-        else={<Thumbnails doc={props.doc} bottomInset={bottomInset()} />}
-      >
-        <Outline items={items} read={read} bottomInset={bottomInset()} />
+      <TocGenerationBanner />
+      <If when={shownTab() === 'thumbnails'}>
+        <Thumbnails doc={props.doc} bottomInset={bottomInset()} />
       </If>
-      <If when={items().length > 0}>
-        <SegmentedSwitch tab={shownTab} onChange={(next) => tab.set(next)} />
+      <If when={shownTab() === 'outline'}>
+        <Outline items={items} read={read} topics={topics} bottomInset={bottomInset()} />
+      </If>
+      <If when={shownTab() === 'annotations'}>
+        <AnnotationBrowser doc={props.doc} outline={items} bottomInset={bottomInset()} />
+      </If>
+      <If when={tabs().length > 1}>
+        <SegmentedSwitch tabs={tabs} tab={shownTab} onChange={(next) => tab.set(next)} />
       </If>
     </View>
   );

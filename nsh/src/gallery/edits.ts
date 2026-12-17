@@ -27,11 +27,13 @@ import type { GalleryString } from './strings';
  * library list and the tabs do not name. */
 
 /** One page of an edited document: page `page` of library document `doc`, turned clockwise by
- * `turns` quarter turns. `size` is its size before turning, rotation applied. */
+ * `turns` quarter turns and then scaled by `scale` (1 when left out; Edit › Align Page Widths
+ * and Heights). `size` is its size before turning, rotation applied. */
 export interface SourcePage {
   doc: string;
   page: number;
   turns: number;
+  scale?: number;
   size: PageSize;
 }
 
@@ -116,6 +118,17 @@ export function turnRects(
   return turned;
 }
 
+/** Rects grown or shrunk with their page by `scale` (none when it is left out). */
+function scaleRects(rects: AnnotationRect[], scale = 1): AnnotationRect[] {
+  if (scale === 1) return rects;
+  return rects.map((rect) => ({
+    x: rect.x * scale,
+    y: rect.y * scale,
+    width: rect.width * scale,
+    height: rect.height * scale,
+  }));
+}
+
 /** The annotations of the document `pages` makes of `base` and other documents. `byDoc` holds
  * each source document's annotations; the first use of a page of `base` keeps their ids. */
 export function carryAnnotations(
@@ -135,7 +148,7 @@ export function carryAnnotations(
         ...annotation,
         id: first ? annotation.id : newId(),
         page: position,
-        rects: turnRects(annotation.rects, source.size, source.turns),
+        rects: scaleRects(turnRects(annotation.rects, source.size, source.turns), source.scale),
       });
     }
   });
@@ -236,7 +249,7 @@ export function editDocument(
     byDoc.set(base.id, parseAnnotations(beforeAnnotations));
     const info = await Pdf.editPages(
       base.id,
-      pages.map(({ doc, page, turns }) => ({ doc, page, turns })),
+      pages.map(({ doc, page, turns, scale }) => ({ doc, page, turns, scale: scale ?? 1 })),
     );
     const afterAnnotations = JSON.stringify(carryAnnotations(pages, base.id, byDoc));
     await Pdf.saveAnnotations(info.id, afterAnnotations);

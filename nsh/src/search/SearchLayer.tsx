@@ -1,5 +1,6 @@
 import { computed, View } from 'nsh';
 import type { PageLayerProps } from '../reader/types';
+import { compactY } from '../translation/compaction';
 import { searchOpen } from '../session';
 import { searchFor, type SearchBox } from './state';
 
@@ -18,7 +19,13 @@ const currentStyle = {
   borderRadius: 4,
 } as const;
 
-function Highlight(props: { box: () => SearchBox; scale: () => number; current: boolean }) {
+function Highlight(props: {
+  box: () => SearchBox;
+  /** The box's top as shown: below Optimize Paragraph Gaps' cuts. */
+  y: () => number;
+  scale: () => number;
+  current: boolean;
+}) {
   const pad = () => PADDING_PT * props.scale();
   return (
     <View
@@ -27,7 +34,7 @@ function Highlight(props: { box: () => SearchBox; scale: () => number; current: 
         position: 'absolute',
         pointerEvents: 'none',
         left: props.box().x * props.scale() - pad(),
-        top: props.box().y * props.scale() - pad(),
+        top: props.y() * props.scale() - pad(),
         width: props.box().w * props.scale() + 2 * pad(),
         height: props.box().h * props.scale() + 2 * pad(),
         ...(props.current ? currentStyle : matchStyle),
@@ -64,6 +71,7 @@ export function SearchLayer(props: PageLayerProps) {
         {(item) => (
           <Highlight
             box={() => item().box}
+            y={() => compactY(props.page(), item().box.y)}
             scale={() => props.page().scale}
             current={item().current}
           />

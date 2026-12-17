@@ -27,10 +27,11 @@ const FILES = {
 
 type Name = keyof typeof FILES;
 
-/** The app with `alpha.pdf` open, and a way to open another file through the picker. */
-async function openApp() {
+/** The app with `alpha.pdf` open, and a way to open another file through the picker;
+ * `storage` adds entries to the app's storage. */
+async function openApp(storage: Record<string, string> = {}) {
   const app = await open('../App.tsx', {
-    storage: { backend: BACKEND },
+    storage: { backend: BACKEND, ...storage },
     network: NETWORK as never,
     width: WIDTH,
     height: 860,
@@ -238,18 +239,32 @@ test('the glass tab menu closes the other tabs, by the keyboard too', async () =
 });
 
 test('returns to the scroll position a tab was left at', async () => {
-  const { app, pick } = await openApp();
+  const { app, pick } = await openApp({ preferences: JSON.stringify({ autoHideHeader: false }) });
   await pick('beta.pdf');
   await app.waitFor('text:Page 1 of 5');
   await app.press('id:tab-1');
   await app.scroll('id:pages', 900);
-  await app.wait(100);
+  // The reader keeps the place once it has measured it; the session saver writes that place
+  // 400 ms after the last measurement, so the saved view moving off the top means it is kept.
+  await app.waitUntil(() => {
+    const saved = JSON.parse(app.storage()['document-session'] ?? '{}');
+    const view = saved.documents?.find((entry: { id: string }) => entry.id === alphaId(app))?.view;
+    return !!view && (view.page > 0 || view.offsetY > 0.05);
+  });
   const top = app.layout('id:page-2')!.y;
   const indicator = app.texts().find((text) => text.endsWith(' of 3'));
   await app.press('id:tab-2');
   await app.waitFor('text:Page 1 of 5');
   await app.press('id:tab-1');
-  await app.waitFor('id:page-2');
-  expect(Math.abs(app.layout('id:page-2')!.y - top)).toBeLessThan(2);
+  await app.waitUntil(() => {
+    const page = app.layout('id:page-2');
+    return !!page && Math.abs(page.y - top) < 2;
+  });
   expect(app.texts()).toContain(indicator);
 });
+
+/** The library id of `alpha.pdf`, the document the app opened first. */
+function alphaId(app: { storage(): Record<string, string> }): string | undefined {
+  const entries = JSON.parse(app.storage().library ?? '[]') as { id: string; title: string }[];
+  return entries.find((entry) => entry.title === 'alpha')?.id;
+}

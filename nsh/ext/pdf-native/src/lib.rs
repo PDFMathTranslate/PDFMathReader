@@ -5,20 +5,34 @@
 //! character, for selecting and highlighting on the page image; highlights
 //! are kept as JSON beside the library.
 
+mod appshell;
 mod edit;
+mod emphasis;
+mod epub;
+#[cfg(target_os = "macos")]
+mod epub_layout;
+mod fonts;
 mod glyphs;
+mod ink;
 mod keychain;
+mod links;
 mod paragraphs;
+mod region;
 mod search;
 mod store;
+mod watermark;
 
+#[cfg(target_os = "macos")]
+mod pdf_links;
 #[cfg(target_os = "macos")]
 mod pdfkit;
 
 use nsh_core::prelude::*;
 
+pub use appshell::AppShell;
 pub use glyphs::{PageText, TextLine};
 pub use keychain::Keychain;
+pub use links::PageLink;
 pub use paragraphs::{Geometry, Line, paragraphs};
 pub use search::{SearchMatch, SearchRect};
 
@@ -55,6 +69,18 @@ fn cached_page_text(id: &str, index: u32) -> Result<PageText, String> {
 
 /// Removes `id` from the library and from every cache of this process.
 fn discard(id: &str) -> Result<(), String> {
+    if let Some(copy) = watermark::remembered_copy(id)
+        && copy != id
+        && store::history_only()?.contains(&copy)
+    {
+        discard(&copy)?;
+    }
+    for copy in fonts::remembered_copies(id) {
+        if store::history_only()?.contains(&copy) {
+            discard(&copy)?;
+        }
+    }
+    watermark::forget(id);
     platform::forget(id);
     if let Some(cache) = PAGE_TEXTS
         .lock()
@@ -87,9 +113,50 @@ fn import_translated(data: &[u8]) -> Result<PdfInfo, String> {
     platform::info(&id)
 }
 
+/// The largest PDF an EPUB may become, as Electron's converter.
+const MAX_EPUB_PDF_BYTES: usize = 200 * 1024 * 1024;
+/// Raised when the layout changes, so books are converted again (Electron's
+/// `CONVERTER_VERSION`).
+const EPUB_CONVERTER_VERSION: u32 = 2;
+
+/// Imports an EPUB book as the paged PDF `epub::convert` makes of it, titled by its file name
+/// (or the book's title). A book converted before opens its earlier PDF: the conversion is
+/// remembered beside the library's documents, keyed by the book's bytes and the converter's
+/// version.
+fn import_epub(data: &[u8], name: &str) -> Result<PdfInfo, String> {
+    let marker = store::document_path(&store::document_id(data))?
+        .with_extension(format!("epub{EPUB_CONVERTER_VERSION}"));
+    if let Ok(id) = std::fs::read_to_string(&marker) {
+        let id = id.trim();
+        if store::document_path(id).is_ok_and(|path| path.exists()) {
+            store::set_history_only(id, false)?;
+            return platform::info(id);
+        }
+    }
+    let (pdf, title) = epub::convert(data)?;
+    if pdf.len() > MAX_EPUB_PDF_BYTES {
+        return Err("The converted EPUB exceeds 200 MB.".into());
+    }
+    let stem = name.trim();
+    let stem = stem
+        .strip_suffix(".epub")
+        .or_else(|| stem.strip_suffix(".EPUB"))
+        .unwrap_or(stem);
+    let stem = if stem.is_empty() { title.trim() } else { stem };
+    let info = import(&pdf, &format!("{stem}.pdf"))?;
+    store::write_atomically(&marker, info.id.as_bytes())?;
+    Ok(info)
+}
+
 /// Discards the documents page edits made that `keep` does not name, and
 /// returns their ids.
 fn sweep_history(keep: &[String]) -> Result<Vec<String>, String> {
+    let mut keep = keep.to_vec();
+    keep.extend(
+        keep.clone()
+            .iter()
+            .filter_map(|id| watermark::remembered_copy(id)),
+    );
     let mut swept = Vec::new();
     for id in store::history_only()? {
         if !keep.contains(&id) {
@@ -104,6 +171,7 @@ fn sweep_history(keep: &[String]) -> Result<Vec<String>, String> {
 fn native(registry: &mut Registry) {
     registry.module::<Pdf>();
     registry.module::<Keychain>();
+    registry.module::<AppShell>();
 }
 
 /// A document in the library.
@@ -125,12 +193,14 @@ pub struct PageSize {
 }
 
 /// One page of an edited document: page `page` (zero-based) of the library
-/// document `doc`, turned clockwise by `turns` quarter turns.
+/// document `doc`, turned clockwise by `turns` quarter turns and scaled by
+/// `scale` (1 keeps its size; Electron's Align Page Widths and Heights).
 #[derive(Debug, Clone, PartialEq, JsObject)]
 pub struct PageRef {
     pub doc: String,
     pub page: u32,
     pub turns: u32,
+    pub scale: f64,
 }
 
 /// One entry of the document's outline.
@@ -194,14 +264,63 @@ impl Pdf {
             .map_err(|error| error.to_string())?
     }
 
+    /// Imports an EPUB book (picked in the open panel) as a paged document: its chapters laid
+    /// out on A5 pages with its contents as the outline (Settings › Experimental › Support
+    /// EPUB files). The first opening takes a few seconds; later ones reuse the conversion.
+    pub async fn import_epub_bytes(name: String, data: Vec<u8>) -> Result<PdfInfo, String> {
+        blocking(move || import_epub(&data, &name))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// `importEpubBytes` for a book the user dropped, which NSH grants `fs.read`.
+    pub async fn import_epub_path(sys: System, path: String) -> Result<PdfInfo, JsError> {
+        let path = sys.readable_file(&path)?;
+        blocking(move || {
+            let data = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            import_epub(&data, &name.unwrap_or_default())
+        })
+        .await
+        .map_err(|error| JsError::Error(error.to_string()))?
+        .map_err(JsError::Error)
+    }
+
+    /// `importEpubBytes` for a book the system handed the app (Finder, Open With, the Dock),
+    /// as `importOpenedPath`: the path must name an existing regular file ending in `.epub`.
+    pub async fn import_opened_epub_path(path: String) -> Result<PdfInfo, String> {
+        blocking(move || {
+            let path = std::fs::canonicalize(&path).map_err(|error| error.to_string())?;
+            let is_epub = path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("epub"));
+            if !is_epub || !path.is_file() {
+                return Err(format!("{} is not an EPUB file.", path.display()));
+            }
+            let data = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            import_epub(&data, &name.unwrap_or_default())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     /// Keeps a page translated by the Fast or Precise kernel (the PDF
     /// `/api/math-page` answers) so `renderPage` can draw it. It stays out of
     /// the library and goes at the next launch's `sweepHistoryDocuments`
     /// unless that is told to keep it.
     pub async fn import_translated_page(data: Vec<u8>) -> Result<PdfInfo, String> {
-        blocking(move || import_translated(&data))
-            .await
-            .map_err(|error| error.to_string())?
+        blocking(move || {
+            let info = import_translated(&data)?;
+            fonts::mark_translated(&info.id);
+            Ok(info)
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// Imports a document from a path the app may read (a dropped file or
@@ -254,16 +373,139 @@ impl Pdf {
     /// Renders page `index` `width` pixels wide and resolves with the PNG's
     /// absolute path. Renders are kept, so asking again is a file lookup.
     pub async fn render_page(id: String, index: u32, width: u32) -> Result<String, String> {
-        blocking(move || platform::render(&id, index, width))
+        blocking(move || {
+            platform::render(
+                &fonts::source_id(&watermark::source_id(&id)?)?,
+                index,
+                width,
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Renders page `index` `width` pixels wide, as `renderPage`, and
+    /// resolves with the path of a transparent PNG of the same size holding
+    /// only what makes the glyphs in `boxes` bolder: five numbers per box,
+    /// `x, y, width, height` as fractions of the page's size and the ink's
+    /// growth as a fraction of its width. Drawn over the page image, it is
+    /// bionic reading's and TF-IDF weighting's bold. Kept, like renders.
+    pub async fn render_glyph_emphasis(
+        id: String,
+        index: u32,
+        width: u32,
+        boxes: Vec<f64>,
+    ) -> Result<String, String> {
+        blocking(move || {
+            let source = fonts::source_id(&watermark::source_id(&id)?)?;
+            let page = platform::render(&source, index, width)?;
+            let path = emphasis::emphasis_image(std::path::Path::new(&page), &boxes)?;
+            path.to_str()
+                .map(str::to_owned)
+                .ok_or_else(|| "The cache path is not UTF-8.".into())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// The PNG of the box `x, y, w, h` (page points from the top left, as
+    /// `pageText`) of page `index`, for formula OCR: rendered at Electron's
+    /// resolution for the region (up to 3 pixels per point, about 4 Mpx at
+    /// most), flattened on white with an 8-pixel white margin.
+    pub async fn render_region_png(
+        id: String,
+        index: u32,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    ) -> Result<Vec<u8>, String> {
+        blocking(move || {
+            let source = watermark::source_id(&id)?;
+            let info = platform::info(&source)?;
+            let size = info
+                .pages
+                .get(index as usize)
+                .ok_or_else(|| format!("No page {index}."))?;
+            let width = region::render_width(size.width, w, h);
+            let page = platform::render(&source, index, width)?;
+            region::region_png(
+                std::path::Path::new(&page),
+                (
+                    x / size.width,
+                    y / size.height,
+                    w / size.width,
+                    h / size.height,
+                ),
+            )
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Which pixel rows of page `index` hold ink, top to bottom, scanned on
+    /// a render at most 768 pixels wide (one row per pixel; the page's height
+    /// in points over the row count is the scale), for Optimize Paragraph
+    /// Gaps: Electron's scan of the rendered page for blank bands.
+    pub async fn ink_rows(id: String, index: u32) -> Result<Vec<bool>, String> {
+        blocking(move || {
+            let source = watermark::source_id(&id)?;
+            let info = platform::info(&source)?;
+            let size = info
+                .pages
+                .get(index as usize)
+                .ok_or_else(|| format!("No page {index}."))?;
+            let page = platform::render(&source, index, ink::scan_width(size.width))?;
+            ink::png_ink_rows(std::path::Path::new(&page))
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// Sets Settings › Appearance › Document fonts: six family names each for
+    /// original documents and for pages a translation kernel made (serif,
+    /// sans-serif, monospaced, then the same for CJK characters; empty keeps
+    /// the PDF's font). While any applies, `renderPage` and
+    /// `renderGlyphEmphasis` draw that text with the installed fonts, from a
+    /// copy of the document made once per set of families and kept.
+    pub fn set_document_fonts(original: Vec<String>, translated: Vec<String>) {
+        let families = |names: Vec<String>| {
+            let mut names = names.into_iter().map(|name| name.trim().to_owned());
+            let mut next = || names.next().unwrap_or_default();
+            fonts::Families {
+                text: [next(), next(), next()],
+                cjk: [next(), next(), next()],
+            }
+        };
+        fonts::set_families(families(original), families(translated));
+    }
+
+    /// Turns watermark removal on or off (Settings › Experimental › Remove
+    /// watermarks). While it is on, `renderPage`, `renderGlyphEmphasis`,
+    /// `pageText`, `pageParagraphs` and `searchPage` serve a copy of the
+    /// document without its watermarks, made at first use and kept; a
+    /// document without watermarks is served as it is.
+    pub fn set_watermark_removal(enabled: bool) {
+        watermark::set_enabled(enabled);
+    }
+
+    /// The text runs watermark removal takes off page `index` of `id`
+    /// (zero-based), for leaving the backend's layout paragraphs that only
+    /// hold a watermark untranslated, as Electron's `withoutWatermarks`. None
+    /// while removal is off or the page has no watermark text.
+    pub async fn watermark_texts(id: String, index: u32) -> Result<Vec<String>, String> {
+        blocking(move || watermark::texts(&id, index))
             .await
             .map_err(|error| error.to_string())?
     }
 
     /// The text of page `index`, joined into paragraphs.
     pub async fn page_paragraphs(id: String, index: u32) -> Result<Vec<String>, String> {
-        blocking(move || platform::page_lines(&id, index).map(|lines| paragraphs(&lines)))
-            .await
-            .map_err(|error| error.to_string())?
+        blocking(move || {
+            platform::page_lines(&watermark::source_id(&id)?, index).map(|lines| paragraphs(&lines))
+        })
+        .await
+        .map_err(|error| error.to_string())?
     }
 
     /// The document's outline, flattened in reading order.
@@ -273,10 +515,18 @@ impl Pdf {
             .map_err(|error| error.to_string())?
     }
 
+    /// The links of page `index` (internal destinations and URLs), in the
+    /// frame of `pageText`, top to bottom.
+    pub async fn page_links(id: String, index: u32) -> Result<Vec<PageLink>, String> {
+        blocking(move || platform::page_links(&id, index).map(links::tidy))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     /// The text of page `index` with a box per UTF-16 unit and its lines,
     /// in page points from the top left corner of the page as rendered.
     pub async fn page_text(id: String, index: u32) -> Result<PageText, String> {
-        blocking(move || cached_page_text(&id, index))
+        blocking(move || cached_page_text(&watermark::source_id(&id)?, index))
             .await
             .map_err(|error| error.to_string())?
     }
@@ -297,7 +547,11 @@ impl Pdf {
             let Some(query) = search::Query::new(&query, search::Mode::parse(&mode)?)? else {
                 return Ok(Vec::new());
             };
-            Ok(search::find(&cached_page_text(&id, index)?, index, &query))
+            Ok(search::find(
+                &cached_page_text(&watermark::source_id(&id)?, index)?,
+                index,
+                &query,
+            ))
         })
         .await
         .map_err(|error| error.to_string())?
@@ -345,6 +599,27 @@ impl Pdf {
             .await
             .map_err(|error| error.to_string())?
     }
+
+    /// Writes an annotation export, `text`, to `path`: the file the user
+    /// chose in the save dialog (`pickSavePath`), which NSH grants the app
+    /// no `fs.write` for outside the folders nsh.json names. Only an
+    /// absolute path ending in `.md` or `.txt` is written.
+    pub async fn write_export(path: String, text: String) -> Result<(), String> {
+        blocking(move || {
+            let path = std::path::PathBuf::from(path);
+            let text_file = path.extension().is_some_and(|extension| {
+                ["md", "txt"]
+                    .iter()
+                    .any(|allowed| extension.eq_ignore_ascii_case(allowed))
+            });
+            if !path.is_absolute() || !text_file {
+                return Err("Exports are written only to Markdown or text files.".to_owned());
+            }
+            std::fs::write(&path, text).map_err(|error| error.to_string())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -352,7 +627,7 @@ use pdfkit as platform;
 
 #[cfg(not(target_os = "macos"))]
 mod platform {
-    use super::{Line, OutlineItem, PageText, PdfInfo};
+    use super::{Line, OutlineItem, PageLink, PageText, PdfInfo};
 
     const UNSUPPORTED: &str = "PDF rendering is only implemented on macOS in this pilot.";
 
@@ -373,6 +648,10 @@ mod platform {
     }
 
     pub fn page_text(_id: &str, _index: u32) -> Result<PageText, String> {
+        Err(UNSUPPORTED.into())
+    }
+
+    pub fn page_links(_id: &str, _index: u32) -> Result<Vec<PageLink>, String> {
         Err(UNSUPPORTED.into())
     }
 

@@ -1,4 +1,4 @@
-import { signal, Storage } from 'nsh';
+import { signal, Storage, untracked } from 'nsh';
 import { Pdf } from 'pdf-native';
 import type { Box } from './geometry';
 
@@ -64,6 +64,23 @@ export interface TextSelection {
 }
 
 export const selection = signal<TextSelection | null>(null);
+let readSelection: () => string = () => '';
+
+/** Whether some text is selected (reactive): Edit › Add to Translation Glossary… is on. */
+export function hasTextSelection(): boolean {
+  const current = selection();
+  return !!current && current.anchor !== current.focus;
+}
+
+/** The text `selection` covers, as Copy would put it on the clipboard; empty without one. */
+export function selectionText(): string {
+  return untracked(hasTextSelection) ? readSelection() : '';
+}
+
+/** Lets the page that holds the selection say what text it covers. */
+export function setSelectionReader(read: () => string): void {
+  readSelection = read;
+}
 
 /** The floating toolbar: over a fresh selection, or over the highlight
  * `highlightId`. `rects` are page points of the lines it is about. */

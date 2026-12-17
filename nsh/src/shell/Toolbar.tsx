@@ -1,5 +1,6 @@
 import { createMotion, effect, Text, View } from 'nsh';
 import { annotationsVisible, hasAnnotations } from '../annotations/state';
+import { immersiveHeaderHidden } from '../navigation/immersive';
 import { toggleViewMode, viewMode } from '../reader/mode';
 import {
   currentDocument,
@@ -12,9 +13,13 @@ import {
 } from '../session';
 import galleryIcon from '../tabs/icons/grid.svg';
 import { tabText } from '../tabs/strings';
+import { CompanionConnectionsButton } from '../companion/CompanionConnections';
+import { KernelToolbarItems } from '../translation/KernelToolbarItems';
 import { toggleSettings } from '../settings/SettingsPanel';
 import { TabBar } from '../tabs/TabBar';
-import { showTranslations, translatingPages } from '../translation/state';
+import { TranslationProgressRing, translationProgressLabel } from '../translation/ProgressRing';
+import { translationPercent } from '../translation/scheduler';
+import { showTranslations } from '../translation/state';
 import { ChromeButton } from './ChromeButton';
 import { MOTION_CURVE, MOTION_MS, slow, toggleSidebar } from './motion';
 import { t } from './strings';
@@ -89,35 +94,24 @@ function SolidTitlebar() {
   );
 }
 
-function ProgressRing() {
-  return (
-    <View
-      testID="translation-progress"
-      class="animate-spin rounded-full"
-      style={{
-        width: 18,
-        height: 18,
-        borderWidth: 2,
-        borderColor: chrome.border,
-        borderTopColor: colors.accent,
-      }}
-    />
-  );
-}
-
+/** Show Original / Translation, with Electron's progress ring, filled to the queue's share
+ * done, in place of the book while pages translate. */
 function TranslationButton() {
-  const busy = () => translatingPages() > 0;
+  const busy = () => translationPercent() !== null;
   return (
     <ChromeButton
       lens
       testID="translation-toggle"
       icon={symbols.bookClosed}
-      label={showTranslations() ? t('showOriginal') : t('showTranslated')}
+      label={
+        (busy() && translationProgressLabel()) ||
+        (showTranslations() ? t('showOriginal') : t('showTranslated'))
+      }
       pressed={showTranslations()}
       color={showTranslations() ? colors.accent : colors.secondary}
       onPress={() => showTranslations.update((shown) => !shown)}
     >
-      {busy() ? <ProgressRing /> : undefined}
+      {busy() ? <TranslationProgressRing size={18} /> : undefined}
     </ChromeButton>
   );
 }
@@ -159,6 +153,15 @@ function Title() {
  * Electron's Liquid Glass titlebar: a progressive blur the pages scroll under, with each control a
  * glass lens of its own. */
 export function Toolbar() {
+  return (
+    <If when={!immersiveHeaderHidden()}>
+      <ToolbarBar />
+    </If>
+  );
+}
+
+/** The toolbar's row, gone while the immersive header hides it. */
+function ToolbarBar() {
   return (
     <View
       testID="toolbar"
@@ -222,6 +225,7 @@ export function Toolbar() {
               onPress={() => annotationsVisible.update((shown) => !shown)}
             />
           </If>
+          <KernelToolbarItems />
           <TranslationButton />
           <ChromeButton
             lens
@@ -231,6 +235,7 @@ export function Toolbar() {
             pressed={searchOpen()}
             onPress={() => searchOpen.update((open) => !open)}
           />
+          <CompanionConnectionsButton />
           <ChromeButton
             lens
             testID="settings-toggle"
