@@ -70,6 +70,7 @@ export async function startServer({
   localTranslationImpl,
   enginesRoot = join(cacheDir, '..', 'engines'),
   runtimeHomeRoot = enginesRoot,
+  uvCacheDir,
   appVersion = 'development',
   findUvImpl,
   execImpl,
@@ -131,6 +132,7 @@ export async function startServer({
   engines = createEngines({
     root: enginesRoot,
     runtimeHomeRoot,
+    uvCacheDir,
     appVersion,
     cacheDir: join(cacheDir, 'math'),
     onDiagnostic: (message) => kernelDiagnostic?.(developerDiagnostics.redact(message)),

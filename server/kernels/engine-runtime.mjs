@@ -18,6 +18,25 @@ import { createTranslationRunner } from './translation-runner.mjs';
 import { createRemoteKernel } from './remote-kernel.mjs';
 const exec = promisify(execFile);
 
+// A first install downloads hundreds of megabytes; on a slow link that takes
+// well over ten minutes.
+const UV_INSTALL_TIMEOUT_MS = 60 * 60 * 1000;
+
+export function uvFailureMessage(error, timeout = UV_INSTALL_TIMEOUT_MS) {
+  if (error?.killed && error?.signal)
+    return `uv did not finish installing this kernel within ${Math.round(timeout / 60000)} minutes. Check network speed and retry; downloaded files are kept.`;
+  const detail = String(error?.stderr || '')
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+    .slice(-3)
+    .join(' ')
+    .slice(0, 500);
+  return detail
+    ? `uv could not install this kernel: ${detail}`
+    : 'uv could not install this kernel. Check network access and retry.';
+}
+
 import { LANGUAGE_CODES } from '../../shared/translation/languages.mjs';
 export { LANGUAGE_CODES };
 
@@ -226,6 +245,7 @@ export function createEngineRuntime({
   root,
   cacheDir: baseCacheDir,
   runtimeHomeRoot = root,
+  uvCacheDir = join(root, 'uv-cache'),
   appVersion = 'development',
   pythonResourcesPath,
   onDiagnostic,
@@ -271,8 +291,8 @@ export function createEngineRuntime({
       uv = await detectUv();
       if (!uv.available) throw Error(uv.message);
       const options = {
-        env: { ...process.env, UV_CACHE_DIR: join(root, 'uv-cache') },
-        timeout: 600000,
+        env: { ...process.env, UV_CACHE_DIR: uvCacheDir },
+        timeout: UV_INSTALL_TIMEOUT_MS,
         maxBuffer: 2 * 1024 * 1024,
       };
       if (platform === 'win32')
@@ -391,7 +411,7 @@ export function createEngineRuntime({
       uv = await detectUv();
       if (!uv.available) throw Error(uv.message);
       await mkdir(root, { recursive: true });
-      const env = { ...process.env, UV_CACHE_DIR: join(root, 'uv-cache') };
+      const env = { ...process.env, UV_CACHE_DIR: uvCacheDir };
       knownStates.delete(id);
       try {
         if (!state.available)
@@ -401,9 +421,11 @@ export function createEngineRuntime({
             { env, timeout: 300000, maxBuffer: 1024 * 1024 },
             { kernel: id, name: 'uv' },
           );
-        const constraints = join(root, `${id}-constraints.txt`);
+        // uv 0.12 splits a --constraints path at spaces ("Application Support"),
+        // so the file is named relative to the engines root, uv's working directory.
+        const constraints = `${id}-constraints.txt`;
         if (definitions[id].constraints)
-          await writeFile(constraints, definitions[id].constraints.join('\n') + '\n');
+          await writeFile(join(root, constraints), definitions[id].constraints.join('\n') + '\n');
         const pipArgs = [
           'pip',
           'install',
@@ -426,11 +448,11 @@ export function createEngineRuntime({
         await runExec(
           uv.path,
           pipArgs,
-          { env, timeout: 600000, maxBuffer: 2 * 1024 * 1024 },
+          { cwd: root, env, timeout: UV_INSTALL_TIMEOUT_MS, maxBuffer: 2 * 1024 * 1024 },
           { kernel: id, name: 'uv' },
         );
-      } catch {
-        throw Error('uv could not install this kernel. Check network access and retry.');
+      } catch (error) {
+        throw Error(uvFailureMessage(error));
       }
       const installed = await check(id);
       if (installed.available) {
