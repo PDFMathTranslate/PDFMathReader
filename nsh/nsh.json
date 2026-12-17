@@ -46,7 +46,7 @@
       ]
     },
     "process": {
-      "execute": ["node"]
+      "execute": ["node", "/opt/homebrew/bin/node", "/usr/local/bin/node"]
     },
     "fs": {
       "read": ["${dataDir}", "${cacheDir}"],

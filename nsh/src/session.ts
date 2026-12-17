@@ -458,14 +458,15 @@ function pathOf(uri: string): string {
   return uri.startsWith('file:') ? decodeURIComponent(new URL(uri).pathname) : uri;
 }
 
-/** Opens the first PDF among dropped files or files the system handed over. */
-export async function openPaths(uris: readonly string[]): Promise<void> {
+/** Opens the first PDF among dropped files or, with `opened`, files the system handed over
+ * (which NSH does not grant `fs.read`, so they go through `Pdf.importOpenedPath`). */
+export async function openPaths(uris: readonly string[], opened = false): Promise<void> {
   const path = uris.map(pathOf).find((candidate) => candidate.toLowerCase().endsWith('.pdf'));
   if (!path) {
     if (uris.length) notice.set('Only PDF documents can be opened.');
     return;
   }
-  await show(() => Pdf.importPath(path));
+  await show(() => (opened ? Pdf.importOpenedPath(path) : Pdf.importPath(path)));
 }
 
 /** Closes the active tab's document and shows its start page, remembering the document for

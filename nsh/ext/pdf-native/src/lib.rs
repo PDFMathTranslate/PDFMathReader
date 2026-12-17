@@ -220,6 +220,30 @@ impl Pdf {
         .map_err(JsError::Error)
     }
 
+    /// Imports a PDF the system handed the app (`Application.on("openFiles")`:
+    /// a Finder double-click, Open With, a file dropped on the Dock icon).
+    /// NSH grants `fs.read` only to files the user dropped, pasted or picked,
+    /// so these come through here: the path must name an existing regular
+    /// file ending in `.pdf`, and only its bytes are read.
+    pub async fn import_opened_path(path: String) -> Result<PdfInfo, String> {
+        blocking(move || {
+            let path = std::fs::canonicalize(&path).map_err(|error| error.to_string())?;
+            let is_pdf = path
+                .extension()
+                .is_some_and(|extension| extension.eq_ignore_ascii_case("pdf"));
+            if !is_pdf || !path.is_file() {
+                return Err(format!("{} is not a PDF file.", path.display()));
+            }
+            let data = std::fs::read(&path).map_err(|error| error.to_string())?;
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned());
+            import(&data, &name.unwrap_or_default())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
     /// A document of the library, by id.
     pub async fn open(id: String) -> Result<PdfInfo, String> {
         blocking(move || platform::info(&id))

@@ -71,7 +71,7 @@ function setUp() {
   void loadLibrary().then(sweepHistoryDocuments);
   void loadTargetLanguage();
   void startBackend();
-  Application.on('openFiles', ({ paths }) => void openPaths(paths));
+  Application.on('openFiles', ({ paths }) => void openPaths(paths, true));
 }
 
 /** Close Document (⌘W), as the Electron app does it: a tab's document goes back to the start page

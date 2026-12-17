@@ -67,11 +67,7 @@ export async function startBackend(): Promise<void> {
   token = randomToken();
   const stderr: string[] = [];
   try {
-    const child = process.spawn(
-      'node',
-      [Pdf.backendScript(), '--token', token, '--data-dir', dataDir],
-      { lines: true, stdin: 'pipe' },
-    );
+    const child = spawnNode([Pdf.backendScript(), '--token', token, '--data-dir', dataDir]);
     child.on('stdout', (line) => {
       if (!line.startsWith('PMR_READY ')) return;
       const { origin } = JSON.parse(line.slice('PMR_READY '.length)) as { origin: string };
@@ -91,6 +87,24 @@ export async function startBackend(): Promise<void> {
   } catch (error) {
     backendState.set({ status: 'failed', message: `Could not start Node: ${errorMessage(error)}` });
   }
+}
+
+/** Where Node usually lives when the app is launched from Finder or the Dock, whose `PATH`
+ * (`/usr/bin:/bin:/usr/sbin:/sbin`) holds no Node; each is granted in nsh.json. */
+const NODE_FALLBACKS = ['/opt/homebrew/bin/node', '/usr/local/bin/node'];
+
+/** Starts Node from `PATH`, or from the usual install locations when `PATH` has none. */
+function spawnNode(args: string[]): ReturnType<typeof process.spawn> {
+  let lastError: unknown;
+  for (const command of ['node', ...NODE_FALLBACKS]) {
+    try {
+      return process.spawn(command, args, { lines: true, stdin: 'pipe' });
+    } catch (error) {
+      if ((error as { code?: string }).code !== 'ENOENT') throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
 }
 
 /** Sends one request (POST unless `method` says otherwise) to the backend.
