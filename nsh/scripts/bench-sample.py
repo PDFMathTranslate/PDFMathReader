@@ -48,7 +48,9 @@ def cpu_seconds(text):
 
 def tree(rows, needle):
     roots = [row[0] for row in rows if needle in row[4] and "bench-sample" not in row[4]]
-    roots = [pid for pid in roots if not any(r[0] == pid and needle in by_pid(rows, r[1]) for r in rows)]
+    roots = [
+        pid for pid in roots if not any(r[0] == pid and needle in by_pid(rows, r[1]) for r in rows)
+    ]
     children = {}
     for pid, ppid, *_ in rows:
         children.setdefault(ppid, []).append(pid)
@@ -108,7 +110,17 @@ def main():
     with open(out_path, "w", newline="") as file:
         writer = csv.writer(file)
         writer.writerow(
-            ["t", "epoch", "procs", "rss_kb", "cpu_s", "windowserver_cpu_s", "footprint_b", "graphics_b", "gpu_in_use_b"]
+            [
+                "t",
+                "epoch",
+                "procs",
+                "rss_kb",
+                "cpu_s",
+                "windowserver_cpu_s",
+                "footprint_b",
+                "graphics_b",
+                "gpu_in_use_b",
+            ]
         )
         tick = 0
         while time.time() - start < seconds:
@@ -116,13 +128,29 @@ def main():
             members = tree(rows, needle)
             rss = sum(row[2] for row in rows if row[0] in members)
             cpu = sum(row[3] for row in rows if row[0] in members)
-            server = sum(row[3] for row in rows if row[4].endswith("WindowServer") or "WindowServer -daemon" in row[4])
+            server = sum(
+                row[3]
+                for row in rows
+                if row[4].endswith("WindowServer") or "WindowServer -daemon" in row[4]
+            )
             total = graphics = gpu = ""
             if tick % 5 == 0:
                 total, graphics = footprint(sorted(members))
                 gpu = gpu_in_use()
             now = time.time()
-            writer.writerow([round(now - start, 2), round(now, 2), len(members), rss, round(cpu, 2), round(server, 2), total, graphics, gpu])
+            writer.writerow(
+                [
+                    round(now - start, 2),
+                    round(now, 2),
+                    len(members),
+                    rss,
+                    round(cpu, 2),
+                    round(server, 2),
+                    total,
+                    graphics,
+                    gpu,
+                ]
+            )
             file.flush()
             tick += 1
             time.sleep(max(0.0, start + tick - time.time()))

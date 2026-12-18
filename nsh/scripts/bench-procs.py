@@ -38,7 +38,9 @@ def main():
             continue
         cpu = (after[pid][3] - before[pid][3]) / seconds * 100
         total, graphics = sample.footprint([pid])
-        print(f"{role(after[pid][4]):28} cpu {cpu:5.1f}%  footprint {total / 2**20:6.0f} MiB  graphics {graphics / 2**20:5.0f} MiB")
+        print(
+            f"{role(after[pid][4]):28} cpu {cpu:5.1f}%  footprint {total / 2**20:6.0f} MiB  graphics {graphics / 2**20:5.0f} MiB"
+        )
 
 
 if __name__ == "__main__":

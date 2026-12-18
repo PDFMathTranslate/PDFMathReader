@@ -13,6 +13,8 @@ export default [
       '.cache/**',
       '.codegraph/**',
       '.cursor/**',
+      'nsh/.nsh/**',
+      'nsh/.shots/**',
     ],
   },
   js.configs.recommended,
@@ -30,7 +32,11 @@ export default [
   },
   {
     // These sanitizers intentionally strip control characters.
-    files: ['electron/main.mjs', 'src/features/reader/sidebar-outline.mjs'],
+    files: [
+      'electron/main.mjs',
+      'src/features/reader/sidebar-outline.mjs',
+      'nsh/backend/companion-bridge.mjs',
+    ],
     rules: { 'no-control-regex': 'off' },
   },
   {
@@ -41,6 +47,7 @@ export default [
       'scripts/**/*.mjs',
       '.github/**/*.{mjs,cjs}',
       'tests/**/*.mjs',
+      'nsh/**/*.mjs',
       '*.{js,mjs}',
     ],
     languageOptions: { globals: globals.node },

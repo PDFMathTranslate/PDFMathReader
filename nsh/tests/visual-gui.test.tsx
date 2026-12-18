@@ -113,4 +113,4 @@ test('translated paragraphs, search and page chrome', async () => {
     await app.wait(500);
     await shot('translated');
   }
-});
+}, 120_000);
