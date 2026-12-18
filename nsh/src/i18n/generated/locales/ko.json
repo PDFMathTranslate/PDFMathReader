@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "번역에 실패했습니다.",
   "translation/kernelFailure.ignoreDocument": "이 문서의 오류 무시",
   "translation/kernelFailure.mode": "모드",
+  "translation/kernelFailure.promptFileMissing": "프롬프트 파일을 찾을 수 없습니다",
   "translation/kernelFailure.retry": "재시도",
   "translation/kernelFailure.shortcut": "도구 모음에 커널 전환 바로 가기 표시",
   "translation/kernelOptionStrings#choices.auto": "Auto",

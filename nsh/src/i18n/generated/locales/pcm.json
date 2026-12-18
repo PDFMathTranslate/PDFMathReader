@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "Translation no work.",
   "translation/kernelFailure.ignoreDocument": "No ask again for this document",
   "translation/kernelFailure.mode": "Mode wey app use",
+  "translation/kernelFailure.promptFileMissing": "We no see di prompt file",
   "translation/kernelFailure.retry": "Try again",
   "translation/kernelFailure.shortcut": "Show shortcut to change engine for toolbar",
   "translation/kernelOptionStrings#choices.auto": "Automatic",

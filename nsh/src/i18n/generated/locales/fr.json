@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "Échec de la traduction.",
   "translation/kernelFailure.ignoreDocument": "Ignorer les erreurs de ce document",
   "translation/kernelFailure.mode": "Mode",
+  "translation/kernelFailure.promptFileMissing": "Fichier de prompt introuvable",
   "translation/kernelFailure.retry": "Réessayer",
   "translation/kernelFailure.shortcut": "Afficher le raccourci de changement de moteur dans la barre d’outils",
   "translation/kernelOptionStrings#choices.auto": "Auto",

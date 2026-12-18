@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "Übersetzung fehlgeschlagen.",
   "translation/kernelFailure.ignoreDocument": "Für dieses Dokument nicht erneut fragen",
   "translation/kernelFailure.mode": "Modus",
+  "translation/kernelFailure.promptFileMissing": "Prompt-Datei nicht gefunden",
   "translation/kernelFailure.retry": "Erneut versuchen",
   "translation/kernelFailure.shortcut": "Kurzbefehl zum Wechseln der Engine in der Symbolleiste anzeigen",
   "translation/kernelOptionStrings#choices.auto": "Automatisch",

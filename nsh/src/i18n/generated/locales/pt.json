@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "Falha na tradução.",
   "translation/kernelFailure.ignoreDocument": "Não perguntar novamente para este documento",
   "translation/kernelFailure.mode": "Modo",
+  "translation/kernelFailure.promptFileMissing": "Arquivo de prompt não encontrado",
   "translation/kernelFailure.retry": "Tentar novamente",
   "translation/kernelFailure.shortcut": "Mostrar atalho para mudar de motor na barra de ferramentas",
   "translation/kernelOptionStrings#choices.auto": "Automático",

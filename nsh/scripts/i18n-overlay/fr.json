@@ -245,5 +245,6 @@
   "translation/strings.useVersion": "Utiliser",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "L’autre app PDFMathReader est ouverte. Les deux utilisent les mêmes données ; quittez d’abord l’une d’elles.",
-  "settings/strings.sharedSettingsFailed": "Le fichier de réglages partagé n’a pas pu être lu ou enregistré. Il est resté inchangé : {error}"
+  "settings/strings.sharedSettingsFailed": "Le fichier de réglages partagé n’a pas pu être lu ou enregistré. Il est resté inchangé : {error}",
+  "translation/kernelFailure.promptFileMissing": "Fichier de prompt introuvable"
 }

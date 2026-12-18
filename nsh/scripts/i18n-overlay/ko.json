@@ -242,5 +242,6 @@
   "translation/strings.useVersion": "사용",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "다른 PDFMathReader 앱이 실행 중입니다. 두 앱이 같은 데이터를 사용하므로 먼저 하나를 종료하세요.",
-  "settings/strings.sharedSettingsFailed": "공유 설정 파일을 읽거나 저장할 수 없습니다. 파일은 변경되지 않았습니다: {error}"
+  "settings/strings.sharedSettingsFailed": "공유 설정 파일을 읽거나 저장할 수 없습니다. 파일은 변경되지 않았습니다: {error}",
+  "translation/kernelFailure.promptFileMissing": "프롬프트 파일을 찾을 수 없습니다"
 }

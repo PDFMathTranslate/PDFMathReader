@@ -242,5 +242,6 @@
   "translation/strings.useVersion": "Verwenden",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "Die andere PDFMathReader-App läuft. Beide verwenden dieselben Daten; beende zuerst eine davon.",
-  "settings/strings.sharedSettingsFailed": "Die gemeinsame Einstellungsdatei konnte nicht gelesen oder gesichert werden. Sie blieb unverändert: {error}"
+  "settings/strings.sharedSettingsFailed": "Die gemeinsame Einstellungsdatei konnte nicht gelesen oder gesichert werden. Sie blieb unverändert: {error}",
+  "translation/kernelFailure.promptFileMissing": "Prompt-Datei nicht gefunden"
 }

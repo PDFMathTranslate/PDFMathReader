@@ -940,6 +940,7 @@ export const KEY_MAP: Record<string, string | null> = {
   'translation/kernelFailure.failed': 'pageStatus.translationFailed',
   'translation/kernelFailure.ignoreDocument': 'kernelRecovery.ignoreDocument',
   'translation/kernelFailure.mode': 'settings.mode',
+  'translation/kernelFailure.promptFileMissing': null,
   'translation/kernelFailure.retry': 'kernelRecovery.retry',
   'translation/kernelFailure.shortcut': 'src/features/settings/AppearanceSettings.vue#0',
   'translation/kernelOptionStrings#choices.auto': 'advanced.choices.auto',

@@ -14,6 +14,7 @@ const words = {
     mode: 'Mode',
     shortcut: 'Show kernel switching shortcut in toolbar',
     checkFirst: 'Check kernel availability first.',
+    promptFileMissing: 'Prompt file not found',
   },
   zh: {
     failed: '翻译失败。',
@@ -22,6 +23,7 @@ const words = {
     mode: '模式',
     shortcut: '在工具栏显示内核切换快捷方式',
     checkFirst: '请先检查翻译内核是否可用。',
+    promptFileMissing: '找不到提示词文件',
   },
 };
 
@@ -64,6 +66,13 @@ export function dismissedFor(docId: string, dismissals: readonly string[]): bool
   );
 }
 
+/** The backend's report of a missing prompt file (`kernel-options.mjs`), in the interface
+ * language; other messages stay as they are. */
+export function localizedFailure(message: string): string {
+  const path = /^Prompt file not found: ([^]+)$/.exec(message)?.[1];
+  return path ? `${kernelFailureText('promptFileMissing')}: ${path}` : message;
+}
+
 /** Electron's `reportKernelFailure`: a page the chosen Python kernel could not translate. */
 export function reportKernelFailure(
   engine: EngineId,
@@ -72,7 +81,7 @@ export function reportKernelFailure(
   unavailable = false,
 ): void {
   if (!message || engine === 'pdf_inspector' || engine !== untracked(activeEngine)) return;
-  kernelFailure.set({ engine, message, docId, unavailable });
+  kernelFailure.set({ engine, message: localizedFailure(message), docId, unavailable });
 }
 
 /** Electron's `engineState` watch for the document `docId` shows: a chosen kernel that is not

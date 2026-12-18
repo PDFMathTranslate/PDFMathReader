@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "فشلت الترجمة.",
   "translation/kernelFailure.ignoreDocument": "عدم السؤال مرة أخرى عن هذا المستند",
   "translation/kernelFailure.mode": "الوضع",
+  "translation/kernelFailure.promptFileMissing": "تعذّر العثور على ملف الموجّه",
   "translation/kernelFailure.retry": "إعادة المحاولة",
   "translation/kernelFailure.shortcut": "إظهار اختصار تبديل المحرك في شريط الأدوات",
   "translation/kernelOptionStrings#choices.auto": "تلقائي",

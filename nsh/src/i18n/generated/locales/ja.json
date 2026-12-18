@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "翻訳に失敗しました。",
   "translation/kernelFailure.ignoreDocument": "この文書のエラーを無視",
   "translation/kernelFailure.mode": "モード",
+  "translation/kernelFailure.promptFileMissing": "プロンプトファイルが見つかりません",
   "translation/kernelFailure.retry": "再試行",
   "translation/kernelFailure.shortcut": "ツールバーにカーネル切り替えショートカットを表示",
   "translation/kernelOptionStrings#choices.auto": "Auto",

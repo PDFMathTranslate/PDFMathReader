@@ -245,5 +245,6 @@
   "translation/strings.useVersion": "Usar",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "La otra app PDFMathReader está abierta. Ambas usan los mismos datos; cierra antes una de ellas.",
-  "settings/strings.sharedSettingsFailed": "No se pudo leer o guardar el archivo de ajustes compartido. Se dejó como estaba: {error}"
+  "settings/strings.sharedSettingsFailed": "No se pudo leer o guardar el archivo de ajustes compartido. Se dejó como estaba: {error}",
+  "translation/kernelFailure.promptFileMissing": "No se encontró el archivo de prompt"
 }

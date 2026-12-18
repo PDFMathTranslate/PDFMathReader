@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "Использовать",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "Запущено другое приложение PDFMathReader. Оба используют одни и те же данные, сначала закройте одно из них.",
-  "settings/strings.sharedSettingsFailed": "Не удалось прочитать или сохранить общий файл настроек. Он остался без изменений: {error}"
+  "settings/strings.sharedSettingsFailed": "Не удалось прочитать или сохранить общий файл настроек. Он остался без изменений: {error}",
+  "translation/kernelFailure.promptFileMissing": "Файл промпта не найден"
 }

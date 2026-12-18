@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "استعمال کریں",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "دوسری PDFMathReader ایپ چل رہی ہے۔ دونوں ایک ہی ڈیٹا استعمال کرتی ہیں، اس لیے پہلے ایک کو بند کریں۔",
-  "settings/strings.sharedSettingsFailed": "مشترکہ ترتیبات کی فائل پڑھی یا محفوظ نہیں کی جا سکی۔ فائل جوں کی توں ہے: {error}"
+  "settings/strings.sharedSettingsFailed": "مشترکہ ترتیبات کی فائل پڑھی یا محفوظ نہیں کی جا سکی۔ فائل جوں کی توں ہے: {error}",
+  "translation/kernelFailure.promptFileMissing": "پرامپٹ فائل نہیں ملی"
 }

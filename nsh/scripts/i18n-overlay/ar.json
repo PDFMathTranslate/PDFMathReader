@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "استخدام",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "تطبيق PDFMathReader الآخر قيد التشغيل. يستخدم التطبيقان البيانات نفسها، لذا أغلق أحدهما أولاً.",
-  "settings/strings.sharedSettingsFailed": "تعذّرت قراءة ملف الإعدادات المشترك أو حفظه، وبقي كما هو: {error}"
+  "settings/strings.sharedSettingsFailed": "تعذّرت قراءة ملف الإعدادات المشترك أو حفظه، وبقي كما هو: {error}",
+  "translation/kernelFailure.promptFileMissing": "تعذّر العثور على ملف الموجّه"
 }

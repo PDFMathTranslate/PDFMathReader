@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "अनुवाद विफल रहा।",
   "translation/kernelFailure.ignoreDocument": "इस दस्तावेज़ के लिए फिर से न पूछें",
   "translation/kernelFailure.mode": "मोड",
+  "translation/kernelFailure.promptFileMissing": "प्रॉम्प्ट फ़ाइल नहीं मिली",
   "translation/kernelFailure.retry": "पुनः प्रयास करें",
   "translation/kernelFailure.shortcut": "टूलबार में इंजन बदलने का शॉर्टकट दिखाएँ",
   "translation/kernelOptionStrings#choices.auto": "स्वचालित",

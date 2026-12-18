@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "استخدم",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "تطبيق PDFMathReader التاني شغال. الاتنين بيستخدموا نفس البيانات، فاقفل واحد منهم الأول.",
-  "settings/strings.sharedSettingsFailed": "معرفناش نقرا ملف الإعدادات المشترك أو نحفظه، والملف فضل زي ما هو: {error}"
+  "settings/strings.sharedSettingsFailed": "معرفناش نقرا ملف الإعدادات المشترك أو نحفظه، والملف فضل زي ما هو: {error}",
+  "translation/kernelFailure.promptFileMissing": "ملف البرومبت مش موجود"
 }

@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "Не удалось перевести страницу.",
   "translation/kernelFailure.ignoreDocument": "Больше не спрашивать об этом документе",
   "translation/kernelFailure.mode": "Режим",
+  "translation/kernelFailure.promptFileMissing": "Файл промпта не найден",
   "translation/kernelFailure.retry": "Повторить",
   "translation/kernelFailure.shortcut": "Показывать переключение движка на панели инструментов",
   "translation/kernelOptionStrings#choices.auto": "Автоматически",

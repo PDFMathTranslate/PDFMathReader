@@ -244,5 +244,6 @@
   "translation/strings.useVersion": "使用",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "另一個 PDFMathReader 正在執行。兩個應用程式共用同一份資料，請先結束其中一個。",
-  "settings/strings.sharedSettingsFailed": "無法讀寫共用的設定檔，檔案未被更動：{error}"
+  "settings/strings.sharedSettingsFailed": "無法讀寫共用的設定檔，檔案未被更動：{error}",
+  "translation/kernelFailure.promptFileMissing": "找不到提示詞檔案"
 }

@@ -1,3 +1,4 @@
+import { stat } from 'node:fs/promises';
 import { GPU_INFERENCE_OPTION } from '../../shared/gpu-inference.mjs';
 
 const SAFE_OPTION_IDS = Object.freeze({
@@ -199,6 +200,15 @@ export function buildAdvancedArgs(id, advancedOptions, options) {
   return advancedOptionsToArgs(id, advancedOptions, options);
 }
 
+// The Fast kernel reads its prompt from a file and reports a missing one only as "prompt error.".
+async function requirePromptFile(path) {
+  const info = await stat(path).catch((error) => {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code)) return null;
+    throw error;
+  });
+  if (!info?.isFile()) throw new AdvancedOptionsError(`Prompt file not found: ${path}`);
+}
+
 // Default translation keeps the pre-Advanced startup path. Importing the
 // installed parser is only necessary when validating explicit overrides.
 export async function translationAdvancedArgs(id, advancedOptions = {}, loadSchema) {
@@ -208,7 +218,10 @@ export async function translationAdvancedArgs(id, advancedOptions = {}, loadSche
     return { overrides: {}, args: id === 'pdf_math_precise' ? ['--no-auto-extract-glossary'] : [] };
   const schema = await loadSchema();
   if (schema.reason) throw Error(schema.reason);
-  return advancedOptionsToArgs(id, advancedOptions, schema.options);
+  const result = advancedOptionsToArgs(id, advancedOptions, schema.options);
+  if (id === 'pdf_math_fast' && result.overrides.prompt)
+    await requirePromptFile(result.overrides.prompt);
+  return result;
 }
 
 export { SAFE_OPTION_IDS, EFFECTIVE_DEFAULTS, OPTION_RULES };

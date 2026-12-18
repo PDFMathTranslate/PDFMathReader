@@ -1,3 +1,5 @@
+import { setPreference } from '../src/settings/preferences';
+import { localizedFailure, kernelFailureText } from '../src/translation/kernelFailure';
 import { expect, open, test } from 'nsh/test';
 
 const ORIGIN = 'http://127.0.0.1:5199';
@@ -230,4 +232,12 @@ test('Show translations over the original draws the covered copy of the kernel p
   await app.waitUntil(() => renders.includes('covered012345678'), { timeout: 8000 });
   expect(covers[0]).toEqual({ id: 'translated012345', boxes: [72, 52, 300, 14, 0, 0, 0, 0, 12] });
   expect(renders).not.toContain('translated012345');
+});
+
+test('a missing prompt file is reported in the interface language', () => {
+  setPreference('interfaceLanguage', 'zh-CN');
+  expect(localizedFailure('Prompt file not found: /a b.txt')).toBe('找不到提示词文件: /a b.txt');
+  expect(kernelFailureText('retry')).toBe('重试');
+  setPreference('interfaceLanguage', 'en');
+  expect(localizedFailure('Kernel crashed')).toBe('Kernel crashed');
 });

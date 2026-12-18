@@ -243,5 +243,6 @@
   "translation/strings.useVersion": "使用",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "もう一方の PDFMathReader が起動しています。両方が同じデータを使うため、先にどちらかを終了してください。",
-  "settings/strings.sharedSettingsFailed": "共有の設定ファイルを読み書きできませんでした。ファイルは変更していません: {error}"
+  "settings/strings.sharedSettingsFailed": "共有の設定ファイルを読み書きできませんでした。ファイルは変更していません: {error}",
+  "translation/kernelFailure.promptFileMissing": "プロンプトファイルが見つかりません"
 }

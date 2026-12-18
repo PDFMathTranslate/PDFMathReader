@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "ترجمہ ناکام ہو گیا۔",
   "translation/kernelFailure.ignoreDocument": "اس دستاویز کے لیے دوبارہ نہ پوچھیں",
   "translation/kernelFailure.mode": "موڈ",
+  "translation/kernelFailure.promptFileMissing": "پرامپٹ فائل نہیں ملی",
   "translation/kernelFailure.retry": "دوبارہ کوشش کریں",
   "translation/kernelFailure.shortcut": "ٹول بار میں انجن بدلنے کا شارٹ کٹ دکھائیں",
   "translation/kernelOptionStrings#choices.auto": "خودکار",

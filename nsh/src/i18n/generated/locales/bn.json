@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "অনুবাদ ব্যর্থ হয়েছে।",
   "translation/kernelFailure.ignoreDocument": "এই নথির জন্য আর জিজ্ঞেস করবেন না",
   "translation/kernelFailure.mode": "মোড",
+  "translation/kernelFailure.promptFileMissing": "প্রম্পট ফাইল পাওয়া যায়নি",
   "translation/kernelFailure.retry": "আবার চেষ্টা করুন",
   "translation/kernelFailure.shortcut": "টুলবারে ইঞ্জিন বদলানোর শর্টকাট দেখান",
   "translation/kernelOptionStrings#choices.auto": "স্বয়ংক্রিয়",

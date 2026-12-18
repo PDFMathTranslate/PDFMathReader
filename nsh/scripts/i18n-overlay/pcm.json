@@ -273,5 +273,6 @@
   "translation/strings.useVersion": "Use am",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "The oda PDFMathReader app dey run. Di two dey use di same data, so close one first.",
-  "settings/strings.sharedSettingsFailed": "We no fit read or save di settings file wey di two apps dey share. E still dey as e be: {error}"
+  "settings/strings.sharedSettingsFailed": "We no fit read or save di settings file wey di two apps dey share. E still dey as e be: {error}",
+  "translation/kernelFailure.promptFileMissing": "We no see di prompt file"
 }

@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "उपयोग करें",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "दूसरा PDFMathReader ऐप चल रहा है। दोनों एक ही डेटा का उपयोग करते हैं, इसलिए पहले एक को बंद करें।",
-  "settings/strings.sharedSettingsFailed": "साझा सेटिंग फ़ाइल पढ़ी या सहेजी नहीं जा सकी। फ़ाइल में कोई बदलाव नहीं हुआ: {error}"
+  "settings/strings.sharedSettingsFailed": "साझा सेटिंग फ़ाइल पढ़ी या सहेजी नहीं जा सकी। फ़ाइल में कोई बदलाव नहीं हुआ: {error}",
+  "translation/kernelFailure.promptFileMissing": "प्रॉम्प्ट फ़ाइल नहीं मिली"
 }

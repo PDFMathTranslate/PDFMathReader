@@ -231,5 +231,6 @@
   "translation/strings.useVersion": "ব্যবহার করুন",
   "translation/strings.versionLine": "{service} · {model}",
   "settings/strings.otherAppRunning": "অন্য PDFMathReader অ্যাপটি চলছে। দুটি অ্যাপ একই ডেটা ব্যবহার করে, তাই আগে একটি বন্ধ করুন।",
-  "settings/strings.sharedSettingsFailed": "যৌথ সেটিংস ফাইলটি পড়া বা সংরক্ষণ করা যায়নি। ফাইলটি অপরিবর্তিত আছে: {error}"
+  "settings/strings.sharedSettingsFailed": "যৌথ সেটিংস ফাইলটি পড়া বা সংরক্ষণ করা যায়নি। ফাইলটি অপরিবর্তিত আছে: {error}",
+  "translation/kernelFailure.promptFileMissing": "প্রম্পট ফাইল পাওয়া যায়নি"
 }

@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "الترجمة فشلت.",
   "translation/kernelFailure.ignoreDocument": "ماتسألنيش تاني عن المستند ده",
   "translation/kernelFailure.mode": "الوضع",
+  "translation/kernelFailure.promptFileMissing": "ملف البرومبت مش موجود",
   "translation/kernelFailure.retry": "جرّب تاني",
   "translation/kernelFailure.shortcut": "اعرض اختصار تغيير المحرك في شريط الأدوات",
   "translation/kernelOptionStrings#choices.auto": "تلقائي",

@@ -867,6 +867,7 @@
   "translation/kernelFailure.failed": "翻譯失敗。",
   "translation/kernelFailure.ignoreDocument": "以後不要提示此文件",
   "translation/kernelFailure.mode": "模式",
+  "translation/kernelFailure.promptFileMissing": "找不到提示詞檔案",
   "translation/kernelFailure.retry": "重試",
   "translation/kernelFailure.shortcut": "在工具列顯示核心切換快捷方式",
   "translation/kernelOptionStrings#choices.auto": "Auto",
