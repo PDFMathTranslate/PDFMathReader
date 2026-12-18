@@ -1,8 +1,11 @@
 import { computed, effect, signal, type Signal, Storage, untracked } from 'nsh';
 import { Pdf, type PageText } from 'pdf-native';
+import { carryLineage, firstId, lineageLoaded } from '../document-lineage';
 import { searchFor } from '../search/state';
 import { pageTranslation } from '../translation/scheduler';
 import { showTranslations } from '../translation/state';
+import { activeEngine } from '../translation/engines';
+import { targetLanguage } from '../settings/preferences';
 import {
   currentDocument,
   goToPage,
@@ -22,20 +25,36 @@ export interface PageBox {
   height: number;
 }
 
+/** The kernel and target language a Fast or Precise kernel's paragraphs were laid out in:
+ * Electron's `translationVersion`, which numbers and sizes those paragraphs itself. */
+export interface TranslationVersion {
+  engine: string;
+  language: string;
+}
+
 /** One end of a quick link: a page (zero-based), the paragraph box on it when the link was made,
- * and the paragraph's id in the translation layout (`p:` a layout paragraph, `m:` a Fast or
- * Precise kernel's paragraph), when the page had one: Electron's `blockId`, by which the link
- * follows the paragraph as translations lay it out. */
+ * and the paragraph's id in the translation layout, when the page had one: Electron's `blockId`,
+ * by which the link follows the paragraph as translations lay it out. A Fast or Precise kernel's
+ * paragraph also keeps the kernel and language it was laid out in (`translationVersion`); in
+ * another one the link keeps the box it was made with, as Electron's `followQuickLink`. */
 export interface QuickLinkAnchor {
   page: number;
   box: PageBox;
   blockId?: string;
+  translationVersion?: TranslationVersion;
+}
+
+/** The kernel and language paragraphs are laid out in now. */
+function currentVersion(): TranslationVersion {
+  return { engine: activeEngine(), language: targetLanguage() };
 }
 
 /** A paragraph of a page's translation layout, by the id an anchor keeps. */
 interface LayoutBlock {
   id: string;
   box: PageBox;
+  /** A Fast or Precise kernel's paragraph. */
+  math: boolean;
 }
 
 /** The paragraphs the translation layout knows on page `page` (reactive): a kernel-translated
@@ -49,22 +68,30 @@ export function layoutBlocks(docId: string, page: number): LayoutBlock[] {
   if (math?.length) {
     const translated = showTranslations();
     return math.map((paragraph) => ({
-      id: `m:${paragraph.id}`,
+      id: String(paragraph.id),
       box: { ...((translated && paragraph.translatedBox) || paragraph.sourceBox) },
+      math: true,
     }));
   }
   return state.paragraphs
     .filter((paragraph) => isBox(paragraph))
     .map((paragraph) => ({
-      id: `p:${paragraph.id}`,
+      id: String(paragraph.id),
       box: { x: paragraph.x, y: paragraph.y, width: paragraph.width, height: paragraph.height },
+      math: false,
     }));
 }
 
 /** Where an anchor's paragraph is now (reactive): its layout paragraph's box while the layout
- * has it, else the box kept when the link was made. */
+ * has it, else the box kept when the link was made. A kernel paragraph laid out in another kernel
+ * or language than the anchor's is another paragraph: the kept box stands. */
 export function anchorBox(docId: string, anchor: QuickLinkAnchor): PageBox {
   if (!anchor.blockId) return anchor.box;
+  const version = anchor.translationVersion;
+  const current = currentVersion();
+  const foreign =
+    !!version && (version.engine !== current.engine || version.language !== current.language);
+  if (foreign) return anchor.box;
   return (
     layoutBlocks(docId, anchor.page).find((block) => block.id === anchor.blockId)?.box ?? anchor.box
   );
@@ -86,8 +113,28 @@ export interface QuickLinkButton {
   anchor: QuickLinkAnchor;
 }
 
-const STORAGE_PREFIX = 'quick-links:';
+/** Where earlier builds kept a document's quick links: by library id, pages from 0 and block ids
+ * marked `p:` or `m:`. Read once, into `QUICK_LINKS_PREFIX`, and removed. */
+const LEGACY_PREFIX = 'quick-links:';
+/** Where a document's quick links are kept, by its annotation key (`annotationKey`), as
+ * Electron's `quick-links` store keeps them: pages from 1, Electron's anchors. */
+export const QUICK_LINKS_PREFIX = 'document-quick-links:';
 const lists = new Map<string, Signal<QuickLink[]>>();
+
+/** Electron's annotation key of document `docId`: what its quick links are kept by. It is the
+ * library id of the document as first opened, and a page edit's new document keeps it
+ * (`carryAnnotationKey`, `document-lineage.ts`), as Electron keeps a recent document's key when
+ * it rewrites the PDF. */
+export async function annotationKey(docId: string): Promise<string> {
+  await lineageLoaded();
+  return firstId(docId);
+}
+
+/** Gives document `to`, which a page edit made of `from`, `from`'s annotation key, so its quick
+ * links stay with it. */
+export async function carryAnnotationKey(from: string, to: string): Promise<void> {
+  if (await carryLineage(from, to)) lists.delete(to);
+}
 
 function isBox(value: unknown): value is PageBox {
   const box = value as Record<string, unknown> | null;
@@ -98,14 +145,91 @@ function isBox(value: unknown): value is PageBox {
   );
 }
 
-function isAnchor(value: unknown): value is QuickLinkAnchor {
+function isVersion(value: unknown): value is TranslationVersion {
+  const version = value as Record<string, unknown> | null;
+  return !!version && typeof version.engine === 'string' && typeof version.language === 'string';
+}
+
+/** A quick link as Electron saves it: pages counted from 1. */
+export type StoredQuickLink = QuickLink;
+
+/** An anchor read from Storage: Electron's (`base` 1), or an earlier build's (`base` 0, block ids
+ * marked `p:` or `m:`, without the kernel). `null` when it is not one. */
+function readAnchor(value: unknown, base: 0 | 1): QuickLinkAnchor | null {
   const anchor = value as Record<string, unknown> | null;
-  return (
-    !!anchor &&
-    Number.isInteger(anchor.page) &&
-    isBox(anchor.box) &&
-    (anchor.blockId === undefined || typeof anchor.blockId === 'string')
-  );
+  if (!anchor || !Number.isInteger(anchor.page) || !isBox(anchor.box)) return null;
+  const page = (anchor.page as number) - base;
+  if (page < 0) return null;
+  const { x, y, width, height } = anchor.box;
+  const read: QuickLinkAnchor = { page, box: { x, y, width, height } };
+  const block = anchor.blockId;
+  if (typeof block === 'string' || typeof block === 'number')
+    read.blockId = String(block).replace(base === 0 ? /^[pm]:/ : /^$/, '');
+  if (base === 1 && isVersion(anchor.translationVersion))
+    read.translationVersion = {
+      engine: anchor.translationVersion.engine,
+      language: anchor.translationVersion.language,
+    };
+  return read;
+}
+
+/** The quick links of a saved list, unreadable ones dropped. */
+function readLinks(text: string | null, base: 0 | 1): QuickLink[] {
+  try {
+    const parsed = JSON.parse(text ?? '[]') as unknown;
+    if (!Array.isArray(parsed)) return [];
+    return parsed.flatMap((link: Record<string, unknown> | null) => {
+      if (!link || typeof link.id !== 'string') return [];
+      const origin = readAnchor(link.origin, base);
+      const result = readAnchor(link.result, base);
+      return origin && result ? [{ id: link.id, origin, result }] : [];
+    });
+  } catch {
+    return [];
+  }
+}
+
+const electronAnchor = (anchor: QuickLinkAnchor) => ({ ...anchor, page: anchor.page + 1 });
+
+/** Quick links as Electron saves and shares them (pages from 1). */
+export function electronQuickLinks(links: readonly QuickLink[]): StoredQuickLink[] {
+  return links.map((link) => ({
+    id: link.id,
+    origin: electronAnchor(link.origin),
+    result: electronAnchor(link.result),
+  }));
+}
+
+/** Document `docId`'s saved quick links. A document without any under its annotation key takes
+ * the list an earlier build kept under its library id, which is saved anew and removed, else the
+ * links a device sent along in its PDF (Electron's transfer quick links), which are saved. */
+export async function storedQuickLinks(docId: string): Promise<QuickLink[]> {
+  const key = await annotationKey(docId);
+  const saved = await Storage.getItem(QUICK_LINKS_PREFIX + key);
+  if (saved !== null) return readLinks(saved, 1);
+  const legacy = await Storage.getItem(LEGACY_PREFIX + docId);
+  if (legacy === null) {
+    const transfer = await Pdf.transferQuickLinks(docId).catch(() => '');
+    if (!transfer) return [];
+    const links = readLinks(transfer, 1);
+    await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
+    return links;
+  }
+  const links = readLinks(legacy, 0);
+  await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
+  await Storage.removeItem(LEGACY_PREFIX + docId);
+  return links;
+}
+
+/** Saves document `docId`'s quick links under its annotation key. */
+export async function storeQuickLinks(docId: string, links: readonly QuickLink[]): Promise<void> {
+  const key = await annotationKey(docId);
+  await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
+}
+
+/** Electron's quick links of a list a device sent (pages from 1), as this app keeps them. */
+export function quickLinksFromElectron(links: unknown): QuickLink[] {
+  return readLinks(JSON.stringify(links ?? []), 1);
 }
 
 /** The saved quick links of a document, read from Storage on first use. */
@@ -115,23 +239,14 @@ export function quickLinksOf(docId: string): Signal<QuickLink[]> {
     const created = signal<QuickLink[]>([]);
     list = created;
     lists.set(docId, created);
-    void Storage.getItem(STORAGE_PREFIX + docId).then((saved) => {
-      if (!saved) return;
-      try {
-        const parsed = JSON.parse(saved) as unknown;
-        if (!Array.isArray(parsed)) return;
-        const links = parsed.filter(
-          (link): link is QuickLink =>
-            !!link && typeof link.id === 'string' && isAnchor(link.origin) && isAnchor(link.result),
-        );
+    void storedQuickLinks(docId).then(
+      (links) =>
         created.update((current) => [
           ...links,
           ...current.filter((link) => !links.some((other) => other.id === link.id)),
-        ]);
-      } catch {
-        /* An unreadable list stays empty. */
-      }
-    });
+        ]),
+      () => undefined,
+    );
   }
   return list;
 }
@@ -205,7 +320,13 @@ export async function quickLinkAnchor(
     untracked(() => layoutBlocks(docId, page)),
     point,
   );
-  if (block) return { page, box: block.box, blockId: block.id };
+  if (block)
+    return {
+      page,
+      box: block.box,
+      blockId: block.id,
+      ...(block.math ? { translationVersion: untracked(currentVersion) } : {}),
+    };
   let lines: { box: PageBox } | null = null;
   try {
     const boxes = paragraphBoxes(await Pdf.pageText(docId, page));
@@ -294,7 +415,7 @@ export async function createQuickLink(): Promise<void> {
     const link: QuickLink = { id: crypto.randomUUID(), origin, result };
     list.set([...before, link]);
     try {
-      await Storage.setItem(STORAGE_PREFIX + doc.id, JSON.stringify(untracked(list)));
+      await storeQuickLinks(doc.id, untracked(list));
     } catch {
       list.update((links) => links.filter((other) => other.id !== link.id));
       notice.set(navText('quickLinkSaveFailed'));

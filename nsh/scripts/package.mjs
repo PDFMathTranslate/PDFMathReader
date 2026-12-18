@@ -4,11 +4,18 @@
  * runs it and the Apple Translation helper in `Contents/Resources/backend/`, as the Electron app
  * carries its own (`electron/build/`). Plain `nsh package` leaves them out, and its app says so.
  *
- *   node nsh/scripts/package.mjs [--sign <identity>] [--out <dir>]
+ *   node nsh/scripts/package.mjs [--arch universal|arm64|x86_64] [--sign <identity>]
+ *                                [--no-timestamp] [--out <dir>]
  *
- * `--sign` defaults to `-` (ad hoc); a certificate signs with Hardened Runtime and a secure
- * timestamp, ready to notarize. `--out` defaults to `nsh/.nsh/out`. It needs Apple silicon, as
- * `@firecrawl/pdf-inspector` does, Xcode's command line tools and the repository's `node_modules`.
+ * `--arch` defaults to `universal`, one app for Apple silicon and Intel: the NSH runner, Node and
+ * the helper are universal executables, and onnxruntime keeps both builds. On Intel the server reads
+ * PDFs with PDF.js, as Electron's does (`hasNativeInspector`), so `@firecrawl/pdf-inspector`'s
+ * native build is Apple silicon only. `--sign` defaults to `-` (ad hoc); a certificate ("Apple
+ * Development: …", "Developer ID Application: …") signs every executable with Hardened Runtime and
+ * a secure timestamp (`--no-timestamp` leaves it out, for a certificate Apple did not issue). The
+ * Developer ID build is ready to notarize (README › Packaging). `--out` defaults to
+ * `nsh/.nsh/out`. It runs on Apple silicon with Xcode's command line tools, the repository's
+ * `node_modules` and, for Intel, Rust's `x86_64-apple-darwin` target.
  *
  * `backend/` keeps the checkout's layout, since the server finds its files from the `package.json`
  * above it (`runtime/node/application-paths.mjs`):
@@ -39,7 +46,20 @@ import { parseArgs } from 'node:util';
  * its own), signed and notarized by the Node.js project. `NODE_SHA256` is the archive's entry in
  * that release's `SHASUMS256.txt`; change both together. */
 const NODE_VERSION = '24.23.0';
-const NODE_SHA256 = 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6';
+const NODE_SHA256 = {
+  arm64: 'fceeebf57c1f4f18aa6aa92114e60e3a55fa8a31210fffac52a2886b24a957c6',
+  x64: 'fea7684ed898b204119a840a8283e7062eb61c5a185c1965996d2ebfc36ef666',
+};
+/** What Node needs under Hardened Runtime, as its own signature grants it: V8 writes code at run
+ * time, and native modules (`.node`) are signed apart from it. */
+const NODE_ENTITLEMENTS = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+  <key>com.apple.security.cs.allow-jit</key><true/>
+  <key>com.apple.security.cs.allow-unsigned-executable-memory</key><true/>
+  <key>com.apple.security.cs.disable-library-validation</key><true/>
+</dict></plist>
+`;
 
 const NSH = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const ROOT = resolve(NSH, '..');
@@ -48,10 +68,17 @@ const STAGE = join(NSH, '.nsh/backend');
 
 const { values } = parseArgs({
   options: {
+    arch: { type: 'string', default: 'universal' },
     sign: { type: 'string', default: '-' },
+    timestamp: { type: 'boolean', default: true },
     out: { type: 'string', default: join(NSH, '.nsh/out') },
   },
+  allowNegative: true,
 });
+/** Node's names for the processors the app is built for. */
+const ARCHES = { universal: ['arm64', 'x64'], arm64: ['arm64'], x86_64: ['x64'] }[values.arch];
+if (!ARCHES) throw Error(`--arch is universal, arm64 or x86_64, not ${values.arch}.`);
+const SWIFT_TARGETS = { arm64: 'arm64-apple-macosx26.0', x64: 'x86_64-apple-macosx26.0' };
 const OUT = resolve(values.out);
 if (process.platform !== 'darwin' || process.arch !== 'arm64')
   throw Error('The app is packaged on a Mac with Apple silicon.');
@@ -168,7 +195,7 @@ function copyResources() {
     filter: (path) => !path.includes('__pycache__'),
   });
   copyPackage('@firecrawl/pdf-inspector');
-  copyPackage('@firecrawl/pdf-inspector-darwin-arm64');
+  if (ARCHES.includes('arm64')) copyPackage('@firecrawl/pdf-inspector-darwin-arm64');
   copyPackage(
     'pdfjs-dist',
     only(
@@ -183,7 +210,7 @@ function copyResources() {
   );
   const onnx = copyPackage(
     'onnxruntime-node',
-    only('package.json', 'dist', 'bin/napi-v6/darwin/arm64'),
+    only('package.json', 'dist', ...ARCHES.map((arch) => `bin/napi-v6/darwin/${arch}`)),
   );
   copyPackage('onnxruntime-common', only('package.json', 'dist/cjs'), onnx);
   const { name, version } = readJson(join(ROOT, 'package.json'));
@@ -193,29 +220,42 @@ function copyResources() {
   );
 }
 
+/** Joins the executables `parts` (one per processor) into `target`. */
+function joinExecutables(parts, target) {
+  if (parts.length === 1) cpSync(parts[0], target);
+  else run('/usr/bin/lipo', ['-create', '-output', target, ...parts]);
+  chmodSync(target, 0o755);
+}
+
 /** Builds the Apple Translation helper the server loads from `resources/`; a checkout compiles it
  * at first use instead (`server/platform/macos/local-translation.mjs`). */
 function buildTranslationHelper() {
   const target = join(STAGE, 'resources/local-translation');
   mkdirSync(dirname(target), { recursive: true });
-  run('/usr/bin/swiftc', [
-    '-O',
-    '-parse-as-library',
-    '-target',
-    'arm64-apple-macosx26.0',
-    '-framework',
-    'Translation',
-    '-module-cache-path',
-    join(CACHE, 'swift-modules'),
-    '-o',
-    target,
-    join(ROOT, 'server/platform/macos/local-translation.swift'),
-  ]);
+  const parts = ARCHES.map((arch) => {
+    const part = join(CACHE, `local-translation-${arch}`);
+    run('/usr/bin/swiftc', [
+      '-O',
+      '-parse-as-library',
+      '-target',
+      SWIFT_TARGETS[arch],
+      '-framework',
+      'Translation',
+      '-module-cache-path',
+      join(CACHE, 'swift-modules'),
+      '-o',
+      part,
+      join(ROOT, 'server/platform/macos/local-translation.swift'),
+    ]);
+    return part;
+  });
+  joinExecutables(parts, target);
 }
 
-/** Downloads Node once, checks it against `NODE_SHA256` and copies its executable and license. */
-async function addNode() {
-  const name = `node-v${NODE_VERSION}-darwin-arm64`;
+/** Downloads Node for `arch` once, checks it against `NODE_SHA256` and extracts it to the cache;
+ * resolves with the archive's directory there. */
+async function downloadNode(arch) {
+  const name = `node-v${NODE_VERSION}-darwin-${arch}`;
   const archive = join(CACHE, `${name}.tar.gz`);
   if (!existsSync(archive)) {
     const url = `https://nodejs.org/dist/v${NODE_VERSION}/${name}.tar.gz`;
@@ -226,37 +266,43 @@ async function addNode() {
     renameSync(`${archive}.part`, archive);
   }
   const digest = createHash('sha256').update(readFileSync(archive)).digest('hex');
-  if (digest !== NODE_SHA256) {
+  if (digest !== NODE_SHA256[arch]) {
     rmSync(archive);
-    throw Error(`${name}.tar.gz has the SHA-256 ${digest}, not ${NODE_SHA256}.`);
+    throw Error(`${name}.tar.gz has the SHA-256 ${digest}, not ${NODE_SHA256[arch]}.`);
   }
-  mkdirSync(join(STAGE, 'bin'), { recursive: true });
-  mkdirSync(join(STAGE, 'licenses/node'), { recursive: true });
-  const extract = (member, target) =>
-    run('/usr/bin/tar', ['-xzf', archive, '--strip-components', '2', '-C', target, member]);
-  extract(`${name}/bin/node`, join(STAGE, 'bin'));
-  run('/usr/bin/tar', [
-    '-xzf',
-    archive,
-    '--strip-components',
-    '1',
-    '-C',
-    join(STAGE, 'licenses/node'),
-    `${name}/LICENSE`,
-  ]);
-  chmodSync(join(STAGE, 'bin/node'), 0o755);
+  run('/usr/bin/tar', ['-xzf', archive, '-C', CACHE, `${name}/bin/node`, `${name}/LICENSE`]);
+  return join(CACHE, name);
 }
 
-/** Signs the backend's native code, then the app around it. Node keeps its own signature, which
- * carries the entitlements V8 needs. */
+/** Node for each processor the app runs on, as one executable, and its license. */
+async function addNode() {
+  const directories = [];
+  for (const arch of ARCHES) directories.push(await downloadNode(arch));
+  mkdirSync(join(STAGE, 'bin'), { recursive: true });
+  joinExecutables(
+    directories.map((directory) => join(directory, 'bin/node')),
+    join(STAGE, 'bin/node'),
+  );
+  mkdirSync(join(STAGE, 'licenses/node'), { recursive: true });
+  cpSync(join(directories[0], 'LICENSE'), join(STAGE, 'licenses/node/LICENSE'));
+}
+
+/** Signs from the inside out, as `codesign` requires: the native modules, the helper and Node
+ * (with `NODE_ENTITLEMENTS`; a universal Node is a new executable, so its own signature is gone),
+ * then the app around them. A certificate adds Hardened Runtime, which notarization needs. */
 function sign(app) {
   const options =
-    values.sign === '-' ? ['--timestamp=none'] : ['--options', 'runtime', '--timestamp'];
+    values.sign === '-'
+      ? ['--timestamp=none']
+      : ['--options', 'runtime', values.timestamp ? '--timestamp' : '--timestamp=none'];
   const codesign = (...args) =>
     run('/usr/bin/codesign', ['--force', '--sign', values.sign, ...options, ...args]);
   const backend = join(app, 'Contents/Resources/backend');
   for (const { path } of files(backend)) if (/\.(node|dylib)$/.test(path)) codesign(path);
   codesign(join(backend, 'resources/local-translation'));
+  const nodeEntitlements = join(CACHE, 'node.entitlements');
+  writeFileSync(nodeEntitlements, NODE_ENTITLEMENTS);
+  codesign('--entitlements', nodeEntitlements, join(backend, 'bin/node'));
   const executable = readdirSync(join(app, 'Contents/MacOS'))[0];
   const entitlements = join(OUT, `${executable}.entitlements`);
   codesign(...(existsSync(entitlements) ? ['--entitlements', entitlements] : []), app);
@@ -273,7 +319,9 @@ await addNode();
 
 const app = join(OUT, `${readJson(join(NSH, 'nsh.json')).name}.app`);
 rmSync(app, { recursive: true, force: true });
-run('nsh', ['package', 'App.tsx', '--target', 'macos', '--out', OUT], { cwd: NSH });
+run('nsh', ['package', 'App.tsx', '--target', 'macos', '--arch', values.arch, '--out', OUT], {
+  cwd: NSH,
+});
 const before = megabytes(app);
 cpSync(STAGE, join(app, 'Contents/Resources/backend'), {
   recursive: true,

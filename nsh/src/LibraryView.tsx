@@ -2,6 +2,7 @@ import { Clipboard, Image, pixelRatio, resource, Scroll, signal, Text, View } fr
 import { reducedMotion as reduceMotion } from './shell/motion';
 import { Menu, type MenuItem } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
+import { foreground } from './activity/activity';
 import {
   clearLibrary,
   forget,
@@ -159,12 +160,19 @@ async function clearTranslationCache(id: string): Promise<void> {
 function Cover(props: { entry: LibraryEntry; small?: boolean }) {
   const width = props.small ? 36 : coverWidth(props.entry);
   const height = props.small ? 50 : COVER_HEIGHT;
+  /** What to render; outside the foreground with Reduce resource usage on, no new cover starts
+   * (Electron's `pagePreview` gives up while `foreground` is false), and one drawn stays. */
+  let request: { id: string; pixels: number } | undefined;
   const image = resource(
-    () => ({
-      id: props.entry.id,
-      pixels: Math.ceil(width * (props.small ? 1 : MAX_SCALE) * pixelRatio()),
-    }),
-    (request) => Pdf.renderPage(request.id, 0, request.pixels).catch(() => null),
+    () => {
+      if (!foreground()) return request;
+      request = {
+        id: props.entry.id,
+        pixels: Math.ceil(width * (props.small ? 1 : MAX_SCALE) * pixelRatio()),
+      };
+      return request;
+    },
+    (request) => Pdf.renderThumbnail(request.id, 0, request.pixels).catch(() => null),
   );
   return (
     <View
@@ -173,6 +181,7 @@ function Cover(props: { entry: LibraryEntry; small?: boolean }) {
         width,
         height,
         borderRadius: props.small ? 3 : 5,
+        borderCurve: 'continuous',
         backgroundColor: image() ? '#ffffff' : 'transparent',
         boxShadow: image() ? '0 2px 8px rgba(0,0,0,0.094)' : undefined,
       }}
@@ -181,7 +190,13 @@ function Cover(props: { entry: LibraryEntry; small?: boolean }) {
         when={image()}
         else={<Icon src={symbols.docText} size={props.small ? 24 : 30} color={colors.secondary} />}
       >
-        {(src) => <Image src={src()} style={{ width, height, objectFit: 'contain' }} />}
+        {(src) => (
+          <Image
+            testID="recent-cover-image"
+            src={src()}
+            style={{ width, height, objectFit: 'contain' }}
+          />
+        )}
       </If>
     </View>
   );
@@ -243,6 +258,7 @@ function Gallery() {
                 borderWidth: 1,
                 borderColor: chrome.border,
                 borderRadius: 10,
+                borderCurve: 'continuous',
                 backgroundColor: zooming() ? solid.chrome : fills.island,
                 zIndex: Math.round(zoom().scale * 10),
                 transformOrigin: 'bottom',
@@ -289,6 +305,7 @@ function RecentList() {
               borderWidth: 1,
               borderColor: chrome.border,
               borderRadius: 10,
+              borderCurve: 'continuous',
               backgroundColor: fills.island,
             }}
           >
@@ -335,6 +352,7 @@ function headerControl(): Record<string, unknown> {
     ? {
         height: 34,
         borderRadius: 7,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: glass.rim,
         backgroundColor: glass.fill,
@@ -343,6 +361,7 @@ function headerControl(): Record<string, unknown> {
     : {
         height: 34,
         borderRadius: 7,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: chrome.border,
         backgroundColor: fills.island,
@@ -368,6 +387,7 @@ function ViewSwitch() {
           width: 34,
           height: 26,
           borderRadius: 4,
+          borderCurve: 'continuous',
           backgroundColor: chosen() ? chrome.raised : 'transparent',
           boxShadow: chosen() ? '0 1px 3px rgba(0,0,0,0.125)' : undefined,
         }}
@@ -399,7 +419,15 @@ function OpeningStatus() {
       style={{ backgroundColor: fills.pageArea, paddingTop: toolbarHeight(), gap: 8 }}
     >
       <TitlebarWash surface="page" />
-      <View style={{ width: 6, height: 6, borderRadius: 3, backgroundColor: '#e8a431' }} />
+      <View
+        style={{
+          width: 6,
+          height: 6,
+          borderRadius: 3,
+          borderCurve: 'continuous',
+          backgroundColor: '#e8a431',
+        }}
+      />
       <Text style={{ fontSize: 13, color: colors.secondary }}>{t('openingPdf')}</Text>
     </View>
   );
@@ -435,7 +463,7 @@ function StartPage() {
       <View
         role="button"
         onPress={() => void openFromPicker()}
-        class="flex-row items-center rounded-[7px] bg-[#007aff] active:bg-[#006ae0]"
+        class="flex-row items-center rounded-[7px] corner-squircle bg-[#007aff] active:bg-[#006ae0]"
         style={{ height: 32, paddingHorizontal: 14, gap: 4 }}
       >
         <Icon src={symbols.docBadgePlus} size={22} color="#ffffff" />
@@ -449,7 +477,7 @@ function StartPage() {
           role="button"
           testID="sample-document"
           onPress={() => void openSample()}
-          class="items-center justify-center rounded-[5px]"
+          class="items-center justify-center rounded-[5px] corner-squircle"
           style={{ height: 24, paddingHorizontal: 7 }}
         >
           <Text style={{ fontSize: 13, color: colors.accent }}>{t('sample')}</Text>

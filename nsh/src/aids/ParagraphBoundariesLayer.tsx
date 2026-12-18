@@ -6,6 +6,7 @@ import { compactRect } from '../translation/compaction';
 import { pageJob } from '../translation/scheduler';
 import { showTranslations } from '../translation/state';
 import { withAlpha } from './decorators';
+import { pageLayoutOf } from './pageLayouts';
 import { layoutVisible } from './display';
 
 /** A paragraph box in page points (top-left origin) and whether it shows a translation. */
@@ -15,9 +16,10 @@ interface Boundary {
   translated: boolean;
 }
 
-/** The paragraphs of a page's translation job, as Electron's reader lays its `.paragraph`
- * blocks: the layout paragraphs of the Ultra fast kernel, or the boxes a Fast or Precise kernel
- * typeset (translated while translations show, else the source's). */
+/** The paragraphs of a page, as Electron's reader lays its `.paragraph` blocks: the boxes a Fast
+ * or Precise kernel typeset (translated while translations show, else the source's), else the
+ * layout paragraphs of the page's translation job, else, for a page nothing translates, its
+ * layout read for the boundaries alone (`pageLayoutOf`). */
 export function pageBoundaries(page: PageGeometry): Boundary[] {
   const state = pageJob(page.docId, page.index, page.heightPt, targetLanguage()).state();
   const shown = showTranslations();
@@ -26,6 +28,9 @@ export function pageBoundaries(page: PageGeometry): Boundary[] {
     box: paragraph,
     translated: shown && state.translations[paragraph.id] !== undefined,
   }));
+  if (!boundaries.length && !state.math?.paragraphs.length)
+    for (const paragraph of pageLayoutOf(page.docId, page.index, page.heightPt) ?? [])
+      boundaries.push({ key: `p${paragraph.id}`, box: paragraph, translated: false });
   for (const paragraph of state.math?.paragraphs ?? []) {
     const translated = shown && !!state.math?.docId && !!paragraph.translatedBox;
     boundaries.push({
@@ -37,10 +42,10 @@ export function pageBoundaries(page: PageGeometry): Boundary[] {
   return boundaries;
 }
 
-/** Electron's Show paragraph boundaries (`.paragraph.outlined`): every paragraph the translation
- * reads is outlined in the accent at half strength; one still in the original is also washed with
- * it at 6 %. The outlines never take the pointer. Nothing is drawn while the setting is off, and
- * the page's translation job is only read, never started. */
+/** Electron's Show paragraph boundaries (`.paragraph.outlined`): every paragraph of the page is
+ * outlined in the accent at half strength; one still in the original is also washed with
+ * it at 6 %. The outlines never take the pointer. Nothing is drawn or read while the setting is off,
+ * and no translation is started for it. */
 export function ParagraphBoundariesLayer(props: PageLayerProps) {
   const boundaries = computed(() => (layoutVisible() ? pageBoundaries(props.page()) : []));
   return (

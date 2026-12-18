@@ -187,3 +187,26 @@ test('a double click on a thumbnail opens the page gallery; a single one goes to
   await app.press('id:thumbnail-2');
   await app.waitFor('id:gallery');
 });
+
+test('outside the foreground thumbnails and recent covers wait, and released thumbnails come back', async () => {
+  const app = await launch();
+  await app.waitFor('id:library');
+  await app.setLifecycle('inactive');
+  await app.keyboard.press('mod+o');
+  await app.waitFor('id:thumbnail-1');
+  await app.wait(1500);
+  expect(app.shows('id:thumbnail-image-1')).toBe(false);
+  await app.setLifecycle('active');
+  await app.waitFor('id:thumbnail-image-1', { timeout: 5000 });
+  await app.setLifecycle('inactive');
+  await app.waitFor('id:thumbnail-image-1', { state: 'gone', timeout: 5000 });
+  await app.setLifecycle('active');
+  await app.waitFor('id:thumbnail-image-1', { timeout: 5000 });
+  await app.setLifecycle('inactive');
+  await app.keyboard.press('mod+w');
+  await app.waitFor('id:recent');
+  await app.wait(1500);
+  expect(app.shows('id:recent-cover-image')).toBe(false);
+  await app.setLifecycle('active');
+  await app.waitFor('id:recent-cover-image', { timeout: 5000 });
+});

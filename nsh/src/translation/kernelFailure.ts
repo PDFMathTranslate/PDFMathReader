@@ -1,8 +1,9 @@
 import { computed, signal, untracked } from 'nsh';
 import type { EngineId } from '../backend';
+import { firstId, lineage } from '../document-lineage';
 import { preferences, setPreference } from '../settings/preferences';
 import { localize } from '../i18n/localize';
-import { activeEngine, engineSelectable, refreshEngines } from './engines';
+import { activeEngine, engineSelectable, kernelUnavailable, refreshEngines } from './engines';
 
 const words = {
   en: {
@@ -11,6 +12,7 @@ const words = {
     retry: 'Retry',
     mode: 'Mode',
     shortcut: 'Show kernel switching shortcut in toolbar',
+    checkFirst: 'Check kernel availability first.',
   },
   zh: {
     failed: '翻译失败。',
@@ -18,6 +20,7 @@ const words = {
     retry: '重试',
     mode: '模式',
     shortcut: '在工具栏显示内核切换快捷方式',
+    checkFirst: '请先检查翻译内核是否可用。',
   },
 };
 
@@ -34,6 +37,8 @@ export interface KernelFailure {
   engine: EngineId;
   message: string;
   docId: string;
+  /** Reported because the kernel is not available, not because a page failed. */
+  unavailable?: boolean;
 }
 
 export const kernelFailure = signal<KernelFailure | null>(null);
@@ -44,15 +49,44 @@ let ignoreTimer: ReturnType<typeof setTimeout> | undefined;
 const retryHandlers = new Set<() => void>();
 
 /** The key `translationErrorDismissals` keeps for a document, as Electron's
- * `translation-error-dismissed:<id>`. */
+ * `translation-error-dismissed:<id>`: by the document's first id (`document-lineage.ts`), as
+ * Electron keys it by the annotation key a page edit keeps. */
 export function dismissalKey(docId: string): string {
-  return `translation-error-dismissed:${docId}`;
+  return `translation-error-dismissed:${firstId(docId)}`;
+}
+
+/** Whether `dismissals` holds document `docId`'s key, or one an earlier build saved under an id
+ * it was edited from. */
+export function dismissedFor(docId: string, dismissals: readonly string[]): boolean {
+  return lineage(docId).some((id) => dismissals.includes(`translation-error-dismissed:${id}`));
 }
 
 /** Electron's `reportKernelFailure`: a page the chosen Python kernel could not translate. */
-export function reportKernelFailure(engine: EngineId, message: string, docId: string): void {
+export function reportKernelFailure(
+  engine: EngineId,
+  message: string,
+  docId: string,
+  unavailable = false,
+): void {
   if (!message || engine === 'pdf_inspector' || engine !== untracked(activeEngine)) return;
-  kernelFailure.set({ engine, message, docId });
+  kernelFailure.set({ engine, message, docId, unavailable });
+}
+
+/** Electron's `engineState` watch for the document `docId` shows: a chosen kernel that is not
+ * available is reported as a failure, with the backend's reason or "Check kernel availability
+ * first."; the report goes once the kernel is available again. */
+export function reportUnavailableKernel(docId: string | null): void {
+  const reason = kernelUnavailable();
+  const engine = activeEngine();
+  untracked(() => {
+    const failure = kernelFailure();
+    if (reason === null) {
+      if (failure?.unavailable) kernelFailure.set(null);
+      return;
+    }
+    if (failure?.engine === engine && !failure.unavailable) return;
+    reportKernelFailure(engine, reason || kernelFailureText('checkFirst'), docId ?? '', true);
+  });
 }
 
 /** Electron's `kernelErrorVisible`: a failure of the kernel in use, not ignored for now and not
@@ -63,7 +97,7 @@ export const kernelErrorVisible = computed(() => {
     !!failure &&
     failure.engine === activeEngine() &&
     now() >= ignoredUntil() &&
-    !preferences().translationErrorDismissals.includes(dismissalKey(failure.docId))
+    !dismissedFor(failure.docId, preferences().translationErrorDismissals)
   );
 });
 

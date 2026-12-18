@@ -64,16 +64,57 @@ running, store `{"origin":"http://127.0.0.1:<port>","token":"<token>"}` under th
 ## Packaging
 
 ```sh
-node nsh/scripts/package.mjs                                   # nsh/.nsh/out/PDFMathReader NSH.app, signed ad hoc
-node nsh/scripts/package.mjs --sign "Developer ID Application: …"   # ready to notarize
+node nsh/scripts/package.mjs                                    # universal app, signed ad hoc
+node nsh/scripts/package.mjs --arch arm64                       # Apple silicon only, about half the size
+node nsh/scripts/package.mjs --sign "Apple Development: …"      # Hardened Runtime, for testing on your Macs
+node nsh/scripts/package.mjs --sign "Developer ID Application: …"   # for notarizing and distributing
 ```
 
 The script runs `nsh package` and adds `Contents/Resources/backend/` to the app, so it needs neither this checkout
 nor an installed Node: the backend bundled by esbuild, the packages it cannot bundle (`@firecrawl/pdf-inspector`,
 `pdfjs-dist`, `onnxruntime-node`), the official Node build (version and SHA-256 pinned in the script, downloaded once
-to `.nsh/cache/`) and the prebuilt Apple Translation helper. It runs on Apple silicon only. An app made by plain
-`nsh package` has no backend and says so when it opens. `nsh run` keeps using the checkout and the Node on `PATH`
-(`ext/pdf-native/src/bundle.rs`), and compiles the helper at first use.
+to `.nsh/cache/`) and the prebuilt Apple Translation helper. An app made by plain `nsh package` has no backend and
+says so when it opens. `nsh run` keeps using the checkout and the Node on `PATH` (`ext/pdf-native/src/bundle.rs`),
+and compiles the helper at first use.
+
+`--arch` defaults to `universal`: the NSH runner, Node and the helper are joined with `lipo`, and onnxruntime keeps
+its Apple silicon and Intel builds. On Intel the server reads PDFs with PDF.js, as the Electron app does, since
+`@firecrawl/pdf-inspector` ships no Intel macOS build. The script runs on Apple silicon and needs Xcode's command
+line tools and Rust's Intel target (`rustup target add x86_64-apple-darwin`).
+
+Sizes measured on December 18, 2026 (files added up, as the script prints them; the zip is `ditto -c -k`):
+
+| `--arch`              | App without backend | App with backend | Zipped   |
+| --------------------- | ------------------- | ---------------- | -------- |
+| `universal` (default) | 66.8 MB             | 409.6 MB         | 143.1 MB |
+| `arm64`               | 33.3 MB             | 210.9 MB         | 73.8 MB  |
+
+Most of the backend is Node (`bin/`, 249.0 MB universal, 122.8 MB arm64) and the native packages (`node_modules/`,
+91.9 MB and 53.7 MB).
+
+uv, which installs the Fast and Precise kernels, is not bundled, as in the Electron app: Settings installs it from
+astral.sh into the app's data directory (`engines/tools/bin`) the first time a kernel is installed. The Fast kernel's
+environment takes about 800 MB there, plus about 1.1 GB of uv's download cache.
+
+With a certificate, every executable is signed inside out with Hardened Runtime and a secure timestamp: the native
+modules, the helper, Node (with the JIT and library-validation entitlements V8 and native modules need), then the
+app. To distribute outside the Mac App Store, sign with a Developer ID Application certificate, then notarize and
+staple:
+
+```sh
+node nsh/scripts/package.mjs --sign "Developer ID Application: Example (ABCDE12345)"
+cd nsh/.nsh/out
+xcrun notarytool store-credentials pmr-notary --apple-id you@example.com --team-id ABCDE12345   # once
+ditto -c -k --keepParent "PDFMathReader NSH.app" PDFMathReader-notarize.zip
+xcrun notarytool submit PDFMathReader-notarize.zip --keychain-profile pmr-notary --wait
+xcrun stapler staple "PDFMathReader NSH.app"
+spctl --assess --type execute --verbose "PDFMathReader NSH.app"   # accepted, source=Notarized Developer ID
+```
+
+An Apple Development certificate signs the same way, but Apple notarizes only Developer ID builds. Check the
+signature with `codesign --verify --deep --strict` before the first launch: choosing an icon other than the default
+in Settings › Appearance saves it as the bundle's Finder icon, as the Electron app does, and the strict check
+rejects that afterwards. The default icon writes nothing to the bundle.
 
 ## Testing
 

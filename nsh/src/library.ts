@@ -58,6 +58,38 @@ export function sourcePathOf(id: string): string | null {
   return library().find((entry) => entry.id === id)?.sourcePath ?? null;
 }
 
+/** Puts `info` where document `oldId` was among the recent documents, with its pin, opening time
+ * and source file: a device's edit the app imported again as a new document, or a page edit
+ * (`keepSource` false, as the edited document is no longer the file it was opened from), which
+ * Electron saves into the same recent entry. Without `oldId` among them (a device's own import),
+ * `info` comes first. */
+export async function replaceInLibrary(
+  oldId: string | null,
+  info: PdfInfo,
+  keepSource = true,
+): Promise<void> {
+  const entries = library();
+  const index = oldId ? entries.findIndex((entry) => entry.id === oldId) : -1;
+  if (index < 0) {
+    await remember(info);
+    return;
+  }
+  const first = info.pages[0];
+  const { sourcePath: _source, ...rest } = entries[index];
+  const replaced: LibraryEntry = {
+    ...(keepSource ? entries[index] : rest),
+    id: info.id,
+    title: info.title,
+    pageCount: info.pages.length,
+    ...(first && first.height > 0 ? { aspect: first.width / first.height } : {}),
+  };
+  await save(
+    entries.flatMap((entry, at) =>
+      at === index ? [replaced] : entry.id === info.id ? [] : [entry],
+    ),
+  );
+}
+
 export async function forget(id: string): Promise<void> {
   await save(library().filter((entry) => entry.id !== id));
 }

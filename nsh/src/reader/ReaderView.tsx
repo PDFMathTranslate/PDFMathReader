@@ -947,7 +947,11 @@ export function ReaderView(props: { doc: () => PdfInfo }) {
       <If when={sidebarVisible()}>
         <View
           class="flex-row"
-          style={{ opacity: inGallery() ? 0 : 1, pointerEvents: inGallery() ? 'none' : 'auto' }}
+          style={{
+            zIndex: 2,
+            opacity: inGallery() ? 0 : 1,
+            pointerEvents: inGallery() ? 'none' : 'auto',
+          }}
         >
           <Sidebar doc={props.doc} width={sidebarWidth} />
         </View>

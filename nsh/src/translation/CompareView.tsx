@@ -280,7 +280,7 @@ export function CompareView() {
                     role="button"
                     accessibilityLabel={tr('close')}
                     onPress={close}
-                    class="items-center justify-center rounded-md px-3"
+                    class="items-center justify-center rounded-md corner-squircle px-3"
                     style={{ height: 26 }}
                     hoverStyle={{ backgroundColor: 'rgba(0,0,0,0.06)' }}
                   >
@@ -344,6 +344,7 @@ export function CompareView() {
                     gap: 12,
                     padding: 20,
                     borderRadius: 14,
+                    borderCurve: 'continuous',
                     borderWidth: 1,
                     borderColor: palette().edge,
                     backgroundColor: palette().header,
@@ -378,7 +379,7 @@ export function CompareView() {
                       )
                         compareRight.set(lane);
                     }}
-                    class="items-center justify-center rounded-lg"
+                    class="items-center justify-center rounded-lg corner-squircle"
                     style={{ height: 30, backgroundColor: colors.accent }}
                   >
                     <Text style={{ fontSize: 13, fontWeight: '600', color: '#ffffff' }}>

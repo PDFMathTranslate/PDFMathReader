@@ -11,7 +11,8 @@
  * with the same English text whose zh-CN text equals the module's Chinese, else the menu label of
  * that English text, else any renderer key with that text, then the same text up to case, spacing
  * and ellipsis, then a unique renderer key with the same zh-CN text and placeholders. Menu modules
- * prefer the menu labels, as Electron's native menus use them.
+ * prefer the menu labels, as Electron's native menus use them; the developer console's strings
+ * take the key of the same path in Electron's `developer-locales.mjs`.
  *
  * Outputs: `options.ts` (the languages), `key-map.ts` (every NSH string id to its Electron key, or
  * `null` when Electron lacks it), `locales/<code>.json` with the strings of each language but
@@ -126,12 +127,19 @@ const normalize = (text) =>
     .replace(/[.:]$/, '')
     .trim();
 
+/** Electron's developer console tables (`developerText`), which only the developer console's
+ * strings use: they are matched by key path (`match`), not by their English. */
+const DEVELOPER_TABLE = 'src/i18n/developer-locales.mjs#0';
+const developerOnly = (key) =>
+  key.startsWith('src/i18n/developer-locales.mjs#') ||
+  key.startsWith('src/features/developer/quick-test-messages.mjs#');
+
 const byEnglish = new Map();
 const byNormal = new Map();
 const byChinese = new Map();
-for (const [key, text] of Object.entries(messages.en).sort(
-  ([a], [b]) => Number(a.includes('#')) - Number(b.includes('#')) || a.localeCompare(b),
-)) {
+for (const [key, text] of Object.entries(messages.en)
+  .filter(([key]) => !developerOnly(key))
+  .sort(([a], [b]) => Number(a.includes('#')) - Number(b.includes('#')) || a.localeCompare(b))) {
   for (const [index, value] of [
     [byEnglish, text],
     [byNormal, normalize(text)],
@@ -193,6 +201,13 @@ const menuIds = new Set(
 /** The Electron key for one NSH string, or `null`. */
 function match(id, scope, english, chinese) {
   const zhOf = (key) => messages['zh-CN'][key];
+  if (scope.startsWith('developer/')) {
+    const path = id.slice(scope.length + 1);
+    const developer = [`${DEVELOPER_TABLE}.${path}`, `${DEVELOPER_TABLE}.app.${path}`].find(
+      (key) => messages.en[key] === english,
+    );
+    if (developer) return developer;
+  }
   const exact = byEnglish.get(english) ?? [];
   const menu = menuKey(english);
   const menuChinese = menu && menuText(english, 'zh-CN') === chinese;
@@ -271,6 +286,13 @@ function propertyName(property) {
 function literalOf(node, file) {
   if (!node) return null;
   if (node.type === 'ObjectExpression' || node.type === 'ArrayExpression') return node;
+  if (
+    node.type === 'CallExpression' &&
+    node.callee.type === 'MemberExpression' &&
+    node.callee.object.name === 'Object' &&
+    node.callee.property.name === 'freeze'
+  )
+    return literalOf(node.arguments[0], file);
   if (node.type === 'Identifier') {
     let found = null;
     const visit = (child) => {

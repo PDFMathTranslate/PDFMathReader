@@ -1,6 +1,6 @@
 import { colorScheme, signal, Text, View } from 'nsh';
 import { reducedMotion as reduceMotion } from './motion';
-import { liquidGlass, preferences } from '../settings/preferences';
+import { liquidGlass, transparencyReduced } from '../settings/preferences';
 import { colors, glass } from './theme';
 
 /** How long Electron's `notifyCopy` shows a toast by default. */
@@ -31,7 +31,7 @@ function material() {
   return {
     borderRadius: 24,
     backgroundColor: dark
-      ? preferences().reduceTransparency
+      ? transparencyReduced()
         ? '#28282b'
         : 'rgba(40, 40, 43, 0.94)'
       : 'rgba(245, 245, 245, 0.92)',

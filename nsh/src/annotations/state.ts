@@ -34,6 +34,14 @@ export interface Annotation {
   /** ISO 8601. */
   createdAt: string;
   modifiedAt: string;
+  /** Who made it, for one another reader made in the PDF (its `/T`). */
+  author?: string;
+  /** One another reader made without a date (no `/M`): `createdAt` is when it came in. */
+  dateUnknown?: boolean;
+  /** The PDF annotation it came from (`<object> <generation> R`), as Electron's `nativeRef`. */
+  nativeRef?: string;
+  /** Where a note's marker sits, from the PDF annotation's `/Rect`. */
+  sourceRect?: AnnotationRect;
 }
 
 export const HIGHLIGHT_COLORS = ['#FFFF00', '#00FF00', '#00FFFF', '#FF0000', '#AF52DE'];
@@ -167,6 +175,41 @@ function parse(json: string): Annotation[] {
   }
 }
 
+/** Electron's `recoverHighlightedText`: a highlight brought in from the PDF without text of its
+ * own takes the page's lines under its boxes, joined by spaces, for the Annotations list. */
+async function recoverHighlightedText(docId: string, items: Annotation[]): Promise<void> {
+  const missing = items.filter((item) => item.nativeRef && item.kind === 'highlight' && !item.text);
+  if (!missing.length) return;
+  const recovered = new Map<string, string>();
+  for (const page of new Set(missing.map((item) => item.page))) {
+    const content = await Pdf.pageText(docId, page).catch(() => null);
+    if (!content) continue;
+    for (const item of missing.filter((entry) => entry.page === page)) {
+      const text = content.lines
+        .filter((line) =>
+          item.rects.some(
+            (rect) =>
+              line.x + line.w > rect.x &&
+              line.x < rect.x + rect.width &&
+              line.y + line.h > rect.y &&
+              line.y < rect.y + rect.height,
+          ),
+        )
+        .map((line) => content.text.slice(line.start, line.end).trim())
+        .filter(Boolean)
+        .join(' ');
+      if (text) recovered.set(item.id, text);
+    }
+  }
+  if (!recovered.size || annotations().docId !== docId) return;
+  annotations.update((current) => ({
+    ...current,
+    items: current.items.map((item) =>
+      recovered.has(item.id) && !item.text ? { ...item, text: recovered.get(item.id)! } : item,
+    ),
+  }));
+}
+
 /** Loads `docId`'s annotations unless they are the ones loaded. */
 export function loadAnnotations(docId: string): Promise<void> {
   if (annotations().docId === docId) return loading ?? Promise.resolve();
@@ -182,6 +225,7 @@ export function loadAnnotations(docId: string): Promise<void> {
       const items = parse(json);
       annotations.set({ docId, items });
       hasAnnotations.set(items.length > 0);
+      return recoverHighlightedText(docId, items);
     })
     .catch(() => undefined)
     .finally(() => {

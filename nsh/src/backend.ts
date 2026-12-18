@@ -82,6 +82,10 @@ function backendDidNotStart(message: string): void {
 
 /** Starts the Node backend (`backend/serve.mjs`, the packaged app's own or the checkout's), or
  * connects to the one named under `BACKEND_OVERRIDE_KEY`. */
+/** The backend process's id once it is started here (not for a backend given by an override),
+ * for the developer console's process table. */
+export let backendPid: number | null = null;
+
 export async function startBackend(): Promise<void> {
   const saved = await Storage.getItem(BACKEND_OVERRIDE_KEY);
   if (saved) {
@@ -99,6 +103,7 @@ export async function startBackend(): Promise<void> {
   const stderr: string[] = [];
   try {
     const child = spawnNode([Pdf.backendScript(), '--token', token, '--data-dir', dataDir]);
+    backendPid = child.pid;
     void accountStorageKey().then((key) => {
       if (key) child.write(`PMR_KEY ${key}\n`);
     });

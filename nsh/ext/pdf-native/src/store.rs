@@ -109,6 +109,109 @@ pub fn save(data: &[u8]) -> Result<String, String> {
     Ok(id)
 }
 
+/// Keeps `kept` as the library copy of the document whose bytes are `original`, under
+/// `original`'s id: a PDF whose annotations the import took over keeps the id the file always had
+/// (`annotation_import`). A copy saved earlier with the annotations still in is replaced.
+pub fn save_kept(original: &[u8], kept: &[u8]) -> Result<String, String> {
+    if !original.starts_with(b"%PDF-") || !kept.starts_with(b"%PDF-") {
+        return Err("The file is not a PDF document.".into());
+    }
+    let id = document_id(original);
+    let path = document_path(&id)?;
+    let current = fs::read(&path).ok();
+    if current.as_deref().is_none_or(|bytes| bytes == original) {
+        write_atomically(&path, kept)?;
+    }
+    Ok(id)
+}
+
+fn native_refs_path(id: &str) -> Result<PathBuf, String> {
+    Ok(dirs()?
+        .annotations
+        .join(format!("{}.native.json", valid_id(id)?)))
+}
+
+fn transfer_path(id: &str) -> Result<PathBuf, String> {
+    Ok(dirs()?
+        .annotations
+        .join(format!("{}.transfer.json", valid_id(id)?)))
+}
+
+static IMPORT_LOCK: Mutex<()> = Mutex::new(());
+
+/// Adds the annotations a PDF brought to document `id`'s, as Electron's document import merges
+/// them: one whose id the document has, or whose native annotation it took before (and kept or
+/// deleted since), stays out. The native references are remembered beside the annotations, as
+/// Electron's `nativeRefs`.
+pub fn merge_imported(
+    id: &str,
+    imported: &[serde_json::Value],
+    native_refs: &[String],
+) -> Result<(), String> {
+    if imported.is_empty() && native_refs.is_empty() {
+        return Ok(());
+    }
+    let _guard = IMPORT_LOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let Ok(mut stored) = serde_json::from_str::<Vec<serde_json::Value>>(&annotations(id)?) else {
+        return Ok(());
+    };
+    let refs_path = native_refs_path(id)?;
+    let mut refs: Vec<String> = fs::read_to_string(&refs_path)
+        .ok()
+        .and_then(|text| serde_json::from_str(&text).ok())
+        .unwrap_or_default();
+    let known = |key: &str, values: &[serde_json::Value]| {
+        values
+            .iter()
+            .any(|value| value.get("id").and_then(|id| id.as_str()) == Some(key))
+    };
+    let mut added = false;
+    for annotation in imported {
+        let Some(annotation_id) = annotation.get("id").and_then(|id| id.as_str()) else {
+            continue;
+        };
+        let native = annotation.get("nativeRef").and_then(|value| value.as_str());
+        if known(annotation_id, &stored)
+            || native.is_some_and(|native| refs.iter().any(|r| r == native))
+        {
+            continue;
+        }
+        stored.push(annotation.clone());
+        added = true;
+    }
+    if added {
+        let json = serde_json::to_string(&stored).map_err(|error| error.to_string())?;
+        write_atomically(&annotations_path(id)?, json.as_bytes())?;
+    }
+    let before = refs.len();
+    for native in native_refs {
+        if !refs.contains(native) {
+            refs.push(native.clone());
+        }
+    }
+    if refs.len() != before {
+        let json = serde_json::to_string(&refs).map_err(|error| error.to_string())?;
+        write_atomically(&refs_path, json.as_bytes())?;
+    }
+    Ok(())
+}
+
+/// Keeps the quick links a device sent along in the PDF (Electron's transfer quick links).
+pub fn save_transfer(id: &str, links: &str) -> Result<(), String> {
+    write_atomically(&transfer_path(id)?, links.as_bytes())
+}
+
+/// The quick links that came with document `id`'s PDF, `""` when none did.
+pub fn transfer(id: &str) -> Result<String, String> {
+    match fs::read_to_string(transfer_path(id)?) {
+        Ok(text) => Ok(text),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(String::new()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 pub fn set_title(id: &str, file_name: &str) -> Result<(), String> {
     let title = file_name.trim();
     let title = title
@@ -140,7 +243,13 @@ pub fn discard(id: &str) -> Result<(), String> {
     let dirs = dirs()?;
     let id = valid_id(id)?;
     set_history_only(id, false)?;
-    for path in [document_path(id)?, title_path(id)?, annotations_path(id)?] {
+    for path in [
+        document_path(id)?,
+        title_path(id)?,
+        annotations_path(id)?,
+        native_refs_path(id)?,
+        transfer_path(id)?,
+    ] {
         match fs::remove_file(&path) {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("{}: {error}", path.display()));

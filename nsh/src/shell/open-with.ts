@@ -2,7 +2,8 @@ import process from 'process';
 import { signal, untracked } from 'nsh';
 import { openPath, revealPath } from 'nsh/desktop';
 import { type OverlayParagraph, Pdf, type PdfInfo, type TranslatedPage } from 'pdf-native';
-import { sourcePathOf } from '../library';
+import { annotationsSaved } from '../annotations/state';
+import { library, sourcePathOf } from '../library';
 import { currentDocument, notice } from '../session';
 import { showTranslations } from '../translation/state';
 import { pageTranslation } from '../translation/scheduler';
@@ -96,11 +97,14 @@ export function continueReadingIn(id: string, app: PdfApplication | null): void 
       .catch(failed);
     return;
   }
-  const opening = source
-    ? inApp(source).catch(() => (app ? inApp(copy) : openPath(copy)))
-    : app
-      ? inApp(copy)
-      : openPath(copy);
+  const opening = annotatedFile(id).then((annotated) => {
+    if (annotated) return app ? inApp(annotated) : openPath(annotated);
+    return source
+      ? inApp(source).catch(() => (app ? inApp(copy) : openPath(copy)))
+      : app
+        ? inApp(copy)
+        : openPath(copy);
+  });
   void opening.catch(failed);
 }
 
@@ -184,9 +188,23 @@ export function translatedFileReady(doc: PdfInfo): boolean {
   return translatedPages(doc).some((page) => page.kernel || page.paragraphs.length > 0);
 }
 
-/** The file a document's PDF is read from: the one it was opened from while that is there, else
- * the library's copy. */
+/** Document `id`'s PDF with its annotations in, as Electron's file carries them once it saved
+ * them (`Pdf.writeAnnotatedPdf`), named as the file it was opened from; `null` for a document
+ * without annotations. */
+async function annotatedFile(id: string): Promise<string | null> {
+  await annotationsSaved();
+  if ((await Pdf.annotations(id).catch(() => '[]')).trim() === '[]') return null;
+  const source = sourcePathOf(id);
+  const title = untracked(library).find((entry) => entry.id === id)?.title ?? 'Document';
+  return Pdf.writeAnnotatedPdf(id, source ? (source.split('/').pop() ?? title) : title);
+}
+
+/** The file a document's PDF is read from: its PDF with its annotations in when it has any
+ * (`annotatedFile`), else the one it was opened from while that is there, else the library's
+ * copy. */
 async function originalFile(id: string): Promise<string> {
+  const annotated = await annotatedFile(id);
+  if (annotated) return annotated;
   const source = sourcePathOf(id);
   if (source) {
     const output = await process.run('/bin/test', ['-f', source]).catch(() => null);

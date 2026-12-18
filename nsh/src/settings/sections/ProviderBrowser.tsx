@@ -121,6 +121,7 @@ function ProviderRow(props: { provider: () => Provider; shown: () => string }) {
         paddingRight: 8,
         gap: 8,
         borderRadius: 5,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: looked()
           ? accentAlpha(0.3)
@@ -153,11 +154,18 @@ function ProviderRow(props: { provider: () => Provider; shown: () => string }) {
             height: 12,
             marginLeft: 'auto',
             borderRadius: 3,
+            borderCurve: 'continuous',
             backgroundColor: accentAlpha(0.12),
           }}
         >
           <View
-            style={{ width: 6, height: 6, borderRadius: 1.5, backgroundColor: colors.accent }}
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: 1.5,
+              borderCurve: 'continuous',
+              backgroundColor: colors.accent,
+            }}
           />
         </View>
       </If>
@@ -247,6 +255,7 @@ export function ProviderBrowser(props: {
             height: 20,
             paddingHorizontal: 10,
             borderRadius: 5,
+            borderCurve: 'continuous',
             borderWidth: 1,
             borderColor: palette().border,
             backgroundColor: palette().control,
@@ -309,6 +318,7 @@ export function ProviderBrowser(props: {
                 height: 28,
                 paddingHorizontal: 12,
                 borderRadius: 6,
+                borderCurve: 'continuous',
                 backgroundColor: colors.accent,
                 opacity: current().usable ? 1 : 0.45,
               }}

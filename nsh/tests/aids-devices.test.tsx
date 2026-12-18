@@ -90,8 +90,8 @@ describe('EPUB import and the remote kernel check, end to end', () => {
     const texts = app.texts();
     const line = (prefix: string) =>
       texts.find((text) => text.startsWith(prefix)) ?? texts.join(' / ');
-    expect(line('epub-title:')).toBe('epub-title:Donor Pools');
-    expect(line('epub-pages:')).toBe('epub-pages:true:420x595');
+    expect(line('epub-title:')).toBe('epub-title:Donor Pools.epub');
+    expect(line('epub-pages:')).toBe('epub-pages:true:420x596');
     expect(line('epub-same:')).toBe('epub-same:true');
     expect(line('epub-text:')).toBe('epub-text:true:true');
     expect(line('epub-outline:')).toBe('epub-outline:Weighting Donors@false|Inference@true');

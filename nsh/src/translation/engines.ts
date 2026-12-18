@@ -39,12 +39,27 @@ export function engineSelectable(id: EngineId): boolean {
   return engineAvailability().engines[id]?.available === true;
 }
 
-/** The kernel translations use: the chosen one while it is available,
- * otherwise `pdf_inspector`, so a stored choice of a kernel that is not
- * installed on this Mac still translates. */
-export const activeEngine = computed<EngineId>(() => {
-  const chosen = preferences().engine as EngineId;
-  return engineSelectable(chosen) ? chosen : 'pdf_inspector';
+/** The kernel translations use: the chosen one, as Electron's `engine`. A Python kernel that is
+ * not available translates nothing: its pages wait (`engineReady`) and the toolbar reports the
+ * failure (`kernelUnavailable`), rather than another kernel translating in its place. */
+export const activeEngine = computed<EngineId>(() => preferences().engine as EngineId);
+
+/** Whether pages of `id` can be translated now: `pdf_inspector`, or a kernel the backend reports
+ * available. */
+export function engineReady(id: EngineId): boolean {
+  return engineSelectable(id);
+}
+
+/** Why the chosen Python kernel cannot translate, once the kernels have been checked (Electron's
+ * `engineState` watch: the kernel's `reason`, else "Check kernel availability first."); `null`
+ * while it can, for `pdf_inspector` and before the check. */
+export const kernelUnavailable = computed<string | null>(() => {
+  const engine = activeEngine();
+  const state = engineAvailability();
+  if (engine === 'pdf_inspector' || state.installing) return null;
+  if (!state.checked) return state.error;
+  const report = state.engines[engine];
+  return report?.available ? null : (report?.reason ?? '');
 });
 
 /** Takes in the backend's kernel report; a reply without the lists (an older backend, a stub)

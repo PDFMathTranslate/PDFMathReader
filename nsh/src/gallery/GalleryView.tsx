@@ -160,7 +160,7 @@ function Tile(props: {
   const image = resource(
     () => shown() && { id: shown().doc, index: shown().page, pixels: pixels() },
     async (request) => {
-      const path = await Pdf.renderPage(request.id, request.index, request.pixels);
+      const path = await Pdf.renderThumbnail(request.id, request.index, request.pixels);
       if (renderedPaths.size > CACHED_PATHS) renderedPaths.clear();
       renderedPaths.set(renderKey(request.id, request.index, request.pixels), path);
       return path;
@@ -282,6 +282,7 @@ function Tile(props: {
               height: 24,
               paddingHorizontal: 7,
               borderRadius: 12,
+              borderCurve: 'continuous',
               backgroundColor: colors.accent,
               boxShadow: '0 1px 3px rgba(0,0,0,0.25)',
             }}
@@ -648,7 +649,7 @@ export function GalleryView(props: { doc: () => PdfInfo }) {
       RENDER_STEP;
     return (
       renderedPaths.get(renderKey(page.doc, page.page, pixels)) ??
-      (await Pdf.renderPage(page.doc, page.page, pixels))
+      (await Pdf.renderThumbnail(page.doc, page.page, pixels))
     );
   };
   /** Flies a copy of page `index` from `from` to `to`, as Electron's `flyPage`. */

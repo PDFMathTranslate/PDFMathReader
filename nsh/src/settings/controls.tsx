@@ -3,14 +3,14 @@ import { Input, Select, Slider, Switch } from 'nsh/base';
 import popUpChevrons from '../../assets/symbols/pop-up-chevrons.svg';
 import { uiDirection } from '../i18n/languages';
 import { colors } from '../shell/theme';
-import { liquidGlass, preferences } from './preferences';
+import { liquidGlass, transparencyReduced } from './preferences';
 import { st } from './strings';
 
 /** The Electron settings workspace's `--chrome*` tokens, and its opaque fills under Reduce
  * transparency. */
 export const palette = () => ({
   ...colorsNow(),
-  ...(preferences().reduceTransparency
+  ...(transparencyReduced()
     ? colorScheme() === 'dark'
       ? { card: '#28282b', section: '#37373a' }
       : { card: '#fcfcfc', section: '#f4f4f4' }
@@ -76,6 +76,7 @@ export function Section(props: {
           paddingHorizontal: 16,
           paddingVertical: props.rows ? 4 : 14,
           borderRadius: 10,
+          borderCurve: 'continuous',
           borderWidth: 1,
           borderColor: palette().border,
           backgroundColor: palette().section,
@@ -155,15 +156,16 @@ export function PopUp(props: {
         maxHeight: 360,
         padding: 4,
         borderRadius: 10,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: palette().border,
         backgroundColor: palette().popup,
       }}
-      itemClass="rounded-md px-2 py-1 text-[13px] focus:bg-[#007aff] focus:text-white selected:font-semibold disabled:opacity-40"
+      itemClass="rounded-md corner-squircle px-2 py-1 text-[13px] focus:bg-[#007aff] focus:text-white selected:font-semibold disabled:opacity-40"
       itemStyle={{ color: colors.text }}
       trigger={
         <View
-          class="flex-row items-center justify-end rounded-[7px]"
+          class="flex-row items-center justify-end rounded-[7px] corner-squircle"
           hoverStyle={{ backgroundColor: palette().hover }}
           style={{ maxWidth: props.width ?? 420, height: 28, paddingHorizontal: 8, gap: 8 }}
         >
@@ -197,12 +199,14 @@ export function Toggle(props: {
         height: 24,
         padding: 2,
         borderRadius: 12,
+        borderCurve: 'continuous',
         backgroundColor: props.checked ? colors.accent : palette().track,
       }}
       thumbStyle={{
         width: 32,
         height: 20,
         borderRadius: 10,
+        borderCurve: 'continuous',
         backgroundColor: liquidGlass() ? 'rgba(255,255,255,0.87)' : '#ffffff',
         transform: [{ translateX: props.checked ? (uiDirection() === 'rtl' ? -18 : 18) : 0 }],
       }}
@@ -223,6 +227,7 @@ function AppearancePreview(props: { value: string }) {
   const surface = {
     position: 'absolute',
     borderRadius: 4,
+    borderCurve: 'continuous',
     borderWidth: 1,
     borderColor: dark ? 'rgba(255,255,255,0.19)' : 'rgba(255,255,255,0.5)',
     boxShadow: '0 2px 4px rgba(0,0,0,0.2)',
@@ -235,6 +240,7 @@ function AppearancePreview(props: { value: string }) {
         width: 74,
         height: 50,
         borderRadius: 6,
+        borderCurve: 'continuous',
         backgroundImage: PREVIEW_BACKDROP[props.value],
         boxShadow: '0 2px 5px rgba(0,0,0,0.13)',
       }}
@@ -250,7 +256,14 @@ function AppearancePreview(props: { value: string }) {
           padding: 4,
         }}
       >
-        <View style={{ height: 8, borderRadius: 2, backgroundColor: colors.accent }} />
+        <View
+          style={{
+            height: 8,
+            borderRadius: 2,
+            borderCurve: 'continuous',
+            backgroundColor: colors.accent,
+          }}
+        />
       </View>
       <View
         class="flex-row"
@@ -270,7 +283,15 @@ function AppearancePreview(props: { value: string }) {
         }}
       >
         {['#ff6259', '#ffc12c', '#27c840'].map((color) => (
-          <View style={{ width: 7, height: 7, borderRadius: 3.5, backgroundColor: color }} />
+          <View
+            style={{
+              width: 7,
+              height: 7,
+              borderRadius: 3.5,
+              borderCurve: 'continuous',
+              backgroundColor: color,
+            }}
+          />
         ))}
       </View>
     </View>
@@ -318,6 +339,7 @@ export function Tiles(props: {
                   width: option.icon ? 68 : 86,
                   height: option.icon ? 68 : 62,
                   borderRadius: option.icon ? 12 : 10,
+                  borderCurve: 'continuous',
                   borderWidth: 3,
                   borderColor: checked() ? colors.accent : 'transparent',
                 }}
@@ -329,6 +351,7 @@ export function Tiles(props: {
                       width: 56,
                       height: 56,
                       borderRadius: 7,
+                      borderCurve: 'continuous',
                       backgroundColor: palette().hover,
                     }}
                   >
@@ -397,6 +420,7 @@ export function TextField(props: {
         height: props.stacked ? 30 : 26,
         paddingHorizontal: 8,
         borderRadius: 7,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: palette().border,
         backgroundColor: palette().control,
@@ -420,12 +444,18 @@ export function TextField(props: {
 export function sliderStyles() {
   return {
     trackStyle: { height: 20, justifyContent: 'center' },
-    indicatorStyle: { height: 6, borderRadius: 3, backgroundColor: palette().track },
-    rangeStyle: { borderRadius: 3, backgroundColor: colors.accent },
+    indicatorStyle: {
+      height: 6,
+      borderRadius: 3,
+      borderCurve: 'continuous',
+      backgroundColor: palette().track,
+    },
+    rangeStyle: { borderRadius: 3, borderCurve: 'continuous', backgroundColor: colors.accent },
     thumbStyle: {
       width: 20,
       height: 16,
       borderRadius: 8,
+      borderCurve: 'continuous',
       backgroundColor: '#ffffff',
       boxShadow: '0 1px 4px rgba(0,0,0,0.12)',
     },
@@ -490,6 +520,7 @@ export function Button(props: {
         minHeight: 24,
         paddingHorizontal: 10,
         borderRadius: 6,
+        borderCurve: 'continuous',
         borderWidth: 1,
         borderColor: palette().border,
         backgroundColor: palette().control,

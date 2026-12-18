@@ -38,6 +38,8 @@ export interface CompanionConnection {
 export const companionState = signal<CompanionState | null>(null);
 /** The devices connected while sharing runs, polled every five seconds as Electron does. */
 export const companionConnections = signal<CompanionConnection[]>([]);
+/** Whether `backend/companion.mjs` runs: documents are shared and held only meanwhile. */
+export const companionHelperRunning = signal(false);
 
 const KERNELS = ['pdf_math_fast', 'pdf_math_precise'] as const;
 const POLL_INTERVAL_MS = 5000;
@@ -48,6 +50,9 @@ let poll: ReturnType<typeof setInterval> | null = null;
 /** Who waits for the helper's first state, and who for the answer to a command (by its id). */
 const waiting: ((state: CompanionState) => void)[] = [];
 const replies = new Map<number, (state: CompanionState) => void>();
+/** Who waits for the answer to a document command, by its id. */
+const answers = new Map<number, (answer: Record<string, unknown>) => void>();
+const messageListeners = new Set<(message: Record<string, unknown>) => void>();
 let nextCommand = 0;
 
 let directory: string | undefined;
@@ -117,6 +122,12 @@ function handle(line: string): void {
   } catch {
     return;
   }
+  if (message.type !== 'state' && typeof message.reply === 'number') {
+    answers.get(message.reply)?.(message);
+    answers.delete(message.reply);
+    return;
+  }
+  for (const listener of messageListeners) listener(message);
   if (message.type === 'state') {
     const { reply, ...state } = message as unknown as CompanionState & { reply?: number };
     delete (state as { type?: unknown }).type;
@@ -163,6 +174,7 @@ function startHelper(): Promise<CompanionState> {
     return first;
   }
   helper = child;
+  companionHelperRunning.set(true);
   const stderr: string[] = [];
   child.on('stdout', handle);
   child.on('stderr', (line) => {
@@ -172,6 +184,9 @@ function startHelper(): Promise<CompanionState> {
   child.on('exit', () => {
     if (helper !== child) return;
     helper = null;
+    companionHelperRunning.set(false);
+    for (const resolve of answers.values()) resolve({ error: at('companionFailed') });
+    answers.clear();
     if (poll) clearInterval(poll);
     poll = null;
     companionConnections.set([]);
@@ -216,6 +231,27 @@ async function command(message: Record<string, unknown>): Promise<CompanionState
   return answer;
 }
 
+/** Sends a document command (`backend/companion.mjs`) to the running helper and resolves with
+ * its answer; `{ error }` when the helper is not running or goes away. */
+export function companionRequest(
+  message: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  if (!helper) return Promise.resolve({ error: 'Kernel sharing is not running.' });
+  const id = ++nextCommand;
+  const answer = new Promise<Record<string, unknown>>((resolve) => answers.set(id, resolve));
+  send({ ...message, id });
+  return answer;
+}
+
+/** Calls `listener` with each message the helper sends on its own (`document-changes`). Returns
+ * the unsubscribe. */
+export function onCompanionMessage(
+  listener: (message: Record<string, unknown>) => void,
+): () => void {
+  messageListeners.add(listener);
+  return () => messageListeners.delete(listener);
+}
+
 /** Turns kernel sharing on or off (it is remembered across launches). */
 export function setCompanionSharing(enabled: boolean): Promise<CompanionState> {
   return command({ type: 'enable', enabled });
@@ -226,7 +262,9 @@ export function regeneratePairingCode(): Promise<CompanionState> {
   return command({ type: 'regenerate' });
 }
 
-/** Shares the kernels again at launch when sharing was on when the app quit. */
+/** Shares the kernels again at launch when sharing was on when the app quit, and starts the
+ * helper while sharing is off when a device has opened documents here before: their locks and
+ * changes live in `companion-documents.json`, as Electron's main process keeps its local store. */
 export async function resumeCompanionSharing(): Promise<void> {
   const dir = dataDirectory();
   if (!dir) return;
@@ -234,9 +272,18 @@ export async function resumeCompanionSharing(): Promise<void> {
     const saved = JSON.parse(await readFile(`${dir}/companion.json`, 'utf8')) as {
       enabled?: unknown;
     };
-    if (saved.enabled === true) await startHelper();
+    if (saved.enabled === true) {
+      await startHelper();
+      return;
+    }
   } catch {
     /* Sharing has never been turned on. */
+  }
+  try {
+    await readFile(`${dir}/companion-documents.json`, 'utf8');
+    await startHelper();
+  } catch {
+    /* No device has opened documents here. */
   }
 }
 

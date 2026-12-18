@@ -25,6 +25,7 @@ function Segments(props: {
         marginVertical: 8,
         padding: 2,
         borderRadius: 9,
+        borderCurve: 'continuous',
         backgroundColor: palette().track,
       }}
     >
@@ -41,6 +42,7 @@ function Segments(props: {
               minWidth: 70.5,
               paddingHorizontal: 8,
               borderRadius: 7,
+              borderCurve: 'continuous',
               alignItems: 'center',
               justifyContent: 'center',
               backgroundColor: checked() ? colors.accent : 'transparent',

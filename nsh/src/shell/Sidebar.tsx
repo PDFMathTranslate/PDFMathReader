@@ -19,6 +19,7 @@ import {
   windowSize,
 } from 'nsh';
 import { Pdf, type OutlineItem, type PdfInfo } from 'pdf-native';
+import { foreground, pageImagesReleased } from '../activity/activity';
 import { contentsOutline, tocGeneration, useOutlineTopicSentences } from '../aids/contents';
 import { renderRevision } from '../aids/watermark';
 import { OutlineTopicRows, TocGenerationBanner } from '../aids/ContentsExtras';
@@ -192,15 +193,26 @@ function Thumbnail(props: { row: () => ThumbRow; count: () => number }) {
   let node: ViewRef | undefined;
   cleanup(() => thumbnailArrows.release(untracked(props.row).index, node));
   const pixels = () => Math.ceil((props.row().width * pixelRatio()) / RENDER_STEP) * RENDER_STEP;
+  /** What to render; outside the foreground with Reduce resource usage on, nothing new: the
+   * request stays as it was, or none for a thumbnail not drawn yet (Electron's `renderThumbnails`
+   * returns while `activity.foreground` is false). */
+  let request: { id: string; index: number; pixels: number; revision: number } | undefined;
   const image = resource(
-    () => ({
-      id: props.row().id,
-      index: props.row().index,
-      pixels: pixels(),
-      revision: renderRevision(),
-    }),
-    (request) => Pdf.renderPage(request.id, request.index, request.pixels),
+    () => {
+      if (!foreground()) return request;
+      request = {
+        id: props.row().id,
+        index: props.row().index,
+        pixels: pixels(),
+        revision: renderRevision(),
+      };
+      return request;
+    },
+    (request) => Pdf.renderThumbnail(request.id, request.index, request.pixels),
   );
+  /** The thumbnail's image, none once the page images are released (Electron's `resetBitmaps`
+   * clears the thumbnail canvases too): the paper shows alone until the reader comes back. */
+  const shown = () => (pageImagesReleased() ? undefined : image());
   return (
     <View
       role="button"
@@ -224,6 +236,7 @@ function Thumbnail(props: { row: () => ThumbRow; count: () => number }) {
         padding: 8,
         gap: 10,
         borderRadius: 7,
+        borderCurve: 'continuous',
         backgroundColor: selected() ? fills.selectedThumbnail : 'transparent',
         transitionProperty: 'colors',
         transitionDuration: ms(MOTION_MS),
@@ -236,12 +249,14 @@ function Thumbnail(props: { row: () => ThumbRow; count: () => number }) {
           width: props.row().width,
           height: props.row().height,
           borderRadius: 4,
+          borderCurve: 'continuous',
           backgroundColor: paperColor(),
         }}
       >
-        <If when={image()}>
+        <If when={shown()}>
           {(src) => (
             <Image
+              testID={`thumbnail-image-${props.row().index + 1}`}
               src={src()}
               style={{ width: props.row().width, height: props.row().height, filter: pageFilter() }}
             />
@@ -345,7 +360,7 @@ function OutlineRow(props: {
   cleanup(() => outlineArrows.release(untracked(props.index), node));
   return (
     <View
-      class="flex-row items-start rounded-[14px]"
+      class="flex-row items-start rounded-[14px] corner-squircle"
       hoverStyle={{ backgroundColor: chrome.pressed }}
       style={{ paddingLeft: 6 + Math.min(props.item().depth, 8) * 12 }}
     >
@@ -389,7 +404,7 @@ function OutlineRow(props: {
             if (props.expandable) props.onToggle();
           } else goToPage(props.item().page);
         }}
-        class="flex-1 flex-row items-start rounded-[14px]"
+        class="flex-1 flex-row items-start rounded-[14px] corner-squircle"
         style={{ paddingVertical: 9, paddingLeft: 2, paddingRight: 8, gap: 8 }}
       >
         <Text
@@ -593,6 +608,7 @@ function SegmentedSwitch(props: {
         height: SWITCH_HEIGHT,
         padding: 2,
         borderRadius: SWITCH_HEIGHT / 2,
+        borderCurve: 'continuous',
         borderWidth: 1,
         ...(liquidGlass()
           ? {
@@ -619,6 +635,7 @@ function SegmentedSwitch(props: {
           left: 2,
           width: share(),
           borderRadius: (SWITCH_HEIGHT - 4) / 2,
+          borderCurve: 'continuous',
           boxShadow: liquidGlass() ? glass.switchThumbShadow : `inset 0 0 0 1px ${solid.innerEdge}`,
           transform: [{ translateX: offset() }],
           transitionProperty: 'transform',
@@ -725,7 +742,39 @@ export function Sidebar(props: { doc: () => PdfInfo; width: () => number }) {
       <If when={tabs().length > 1}>
         <SegmentedSwitch tabs={tabs} tab={shownTab} onChange={(next) => tab.set(next)} />
       </If>
+      <If when={!liquidGlass()}>
+        <SidebarEdge />
+      </If>
       <ResizeHandle width={props.width} />
     </View>
+  );
+}
+
+/** Electron's `.sidebar` edge with Liquid Glass off, below the titlebar: its `--chrome-divider`
+ * border on the last point of the sidebar and the 46 % white `box-shadow` on the point after it,
+ * over the reader. */
+function SidebarEdge() {
+  return (
+    <>
+      <View
+        class="absolute right-0 bottom-0"
+        style={{
+          top: toolbarHeight(),
+          width: 1,
+          pointerEvents: 'none',
+          backgroundColor: chrome.divider,
+        }}
+      />
+      <View
+        class="absolute bottom-0"
+        style={{
+          top: toolbarHeight(),
+          right: -1,
+          width: 1,
+          pointerEvents: 'none',
+          backgroundColor: 'rgba(255,255,255,0.46)',
+        }}
+      />
+    </>
   );
 }

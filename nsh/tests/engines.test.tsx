@@ -135,7 +135,7 @@ async function openHarness(
 
 const fresh = (): Recorded => ({ math: [], layouts: [], imported: 0, installs: [] });
 
-test('a kernel is used only while /api/engines lists it available', async () => {
+test('a chosen kernel that is not available translates nothing and reports why, as in Electron', async () => {
   const recorded = fresh();
   const app = await openHarness(recorded);
   await app.waitUntil(() => app.texts().some((text) => text.includes('pdf_math_fast=yes')));
@@ -143,9 +143,16 @@ test('a kernel is used only while /api/engines lists it available', async () => 
     'checked=true pdf_inspector=yes pdf_math_fast=yes pdf_math_precise=no',
   );
   await app.press('engine-precise');
-  expect(app.texts()).toContain('active=pdf_inspector chosen=pdf_math_precise');
+  expect(app.texts()).toContain('active=pdf_math_precise chosen=pdf_math_precise');
+  await app.waitUntil(() =>
+    app.texts().includes('failure=pdf_math_precise:Kernel environment is not installed.'),
+  );
+  await app.wait(300);
+  expect(recorded.math.filter((request) => request.url.includes('pdf_math_precise'))).toEqual([]);
+  expect(app.texts()).toContain('waiting');
   await app.press('engine-fast');
   expect(app.texts()).toContain('active=pdf_math_fast chosen=pdf_math_fast');
+  await app.waitUntil(() => app.texts().includes('failure=-'));
 });
 
 test('installing a kernel makes it selectable', async () => {
@@ -153,13 +160,17 @@ test('installing a kernel makes it selectable', async () => {
   const app = await openHarness(recorded);
   await app.waitUntil(() => app.texts().some((text) => text.includes('pdf_math_precise=no')));
   await app.press('engine-precise');
-  expect(app.texts()).toContain('active=pdf_inspector chosen=pdf_math_precise');
+  expect(app.texts()).toContain('active=pdf_math_precise chosen=pdf_math_precise');
+  await app.waitUntil(() =>
+    app.texts().some((text) => text.startsWith('failure=pdf_math_precise')),
+  );
   await app.press('install-precise');
   await app.waitUntil(() => app.texts().includes('installing=-') && recorded.installs.length > 0);
   await app.waitUntil(() => app.texts().some((text) => text.includes('pdf_math_precise=yes')));
   expect(recorded.installs).toEqual(['pdf_math_precise']);
   expect(app.texts()).toContain('active=pdf_math_precise chosen=pdf_math_precise');
   expect(app.texts()).toContain('error=-');
+  await app.waitUntil(() => app.texts().includes('failure=-'));
 });
 
 test('Fast translates the page through the cache, the kernel and its layout', async () => {

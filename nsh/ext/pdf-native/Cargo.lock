@@ -1002,6 +1002,7 @@ dependencies = [
  "bitflags 2.13.2",
  "objc2",
  "objc2-core-foundation",
+ "objc2-core-graphics",
  "objc2-foundation",
 ]
 
@@ -1068,6 +1069,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "objc2-image-io"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
+dependencies = [
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+]
+
+[[package]]
 name = "objc2-io-surface"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1122,6 +1133,7 @@ dependencies = [
 name = "pdf-native"
 version = "0.1.0"
 dependencies = [
+ "block2",
  "dispatch2",
  "flate2",
  "hex",
@@ -1133,10 +1145,12 @@ dependencies = [
  "objc2-core-graphics",
  "objc2-core-text",
  "objc2-foundation",
+ "objc2-image-io",
  "objc2-pdf-kit",
  "png",
  "regex",
  "security-framework",
+ "serde_json",
  "sha2 0.10.9",
  "unicode-normalization",
 ]

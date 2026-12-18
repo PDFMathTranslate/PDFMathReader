@@ -64,6 +64,7 @@ export function ChromeButton(props: {
         width: width(),
         height: height(),
         borderRadius: plain() ? 12 : height() / 2,
+        borderCurve: 'continuous',
         opacity: props.disabled ? 0.48 : 1,
         ...(plain()
           ? { borderWidth: 1, borderColor: 'transparent' }

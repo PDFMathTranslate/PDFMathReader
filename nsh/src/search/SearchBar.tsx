@@ -16,7 +16,7 @@ import { targetLanguage } from '../languages';
 import { searchOpen, toolbarHeight } from '../session';
 import { symbols } from '../shell/symbols';
 import { createFocusGroup, HORIZONTAL_WRAP_ENDS } from '../shell/focus-group';
-import { preferences } from '../settings/preferences';
+import { transparencyReduced } from '../settings/preferences';
 import { cards, chrome, colors, solid } from '../shell/theme';
 import { showTranslations } from '../translation/state';
 import { Icon } from '../ui';
@@ -47,7 +47,7 @@ const cardStyle = () => ({
   padding: 14,
   gap: 12,
   borderRadius: 16,
-  ...(preferences().reduceTransparency ? { backgroundColor: solid.chrome } : {}),
+  ...(transparencyReduced() ? { backgroundColor: solid.chrome } : {}),
 });
 
 /** ← and →, Home and End across the search modes, as Electron's `moveMode`. */

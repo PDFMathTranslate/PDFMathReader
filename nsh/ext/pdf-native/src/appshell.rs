@@ -4,7 +4,8 @@
 
 use crate::emphasis::{decode_png, encode_png};
 use nsh_core::prelude::*;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
 
 /// The Dock icon and the accent colour, imported from TSX as `AppShell`.
 #[module]
@@ -26,7 +27,11 @@ impl AppShell {
     /// app bundle's Finder icon (Electron shows the moon icon in Dark Mode
     /// but keeps the chosen one for the closed app). Resolves with whether
     /// the bundle's icon was saved: false when the app does not run from a
-    /// `.app` bundle or it already has that icon.
+    /// `.app` bundle or it already has that icon. The default icon is the
+    /// bundle's own, so choosing it removes a custom icon saved before rather
+    /// than writing one: an app whose icon was never changed keeps a bundle
+    /// that passes `codesign --verify --strict`, which Finder's custom icon
+    /// (an `Icon\r` file and a Finder info attribute) fails.
     pub async fn apply_icon(shown: String, chosen: String) -> Result<bool, String> {
         set_dock_icon(icon(&shown)?);
         let data = icon(&chosen)?;
@@ -37,7 +42,11 @@ impl AppShell {
             if persisted.as_deref() == Some(chosen.as_str()) {
                 return Ok(false);
             }
-            let saved = persist_icon(data)?;
+            let saved = if chosen == DEFAULT_ICON {
+                clear_icon()?
+            } else {
+                persist_icon(data)?
+            };
             *persisted = Some(chosen);
             Ok(saved)
         })
@@ -48,6 +57,73 @@ impl AppShell {
     /// The system accent colour as `#rrggbb`, or `null` where there is none.
     pub fn system_accent_color() -> Option<String> {
         accent_color()
+    }
+
+    /// The system's display accessibility settings, which Electron reads as
+    /// the `prefers-reduced-transparency` and `prefers-contrast` media
+    /// queries: `[reduceTransparency, increaseContrast]`.
+    pub fn system_display_accessibility() -> Vec<bool> {
+        let (transparency, contrast) = display_accessibility();
+        vec![transparency, contrast]
+    }
+
+    /// Resolves with `[reduceTransparency, increaseContrast]` once either
+    /// changes in System Settings › Accessibility › Display, or after a
+    /// minute with the settings then (Electron's media queries follow them
+    /// live). The app observes NSWorkspace's
+    /// `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification` from the
+    /// first call on; TSX calls again each time it resolves.
+    pub async fn next_system_display_accessibility() -> Vec<bool> {
+        watch_display_accessibility_changes(display_accessibility_changed);
+        let seen = *DISPLAY_ACCESSIBILITY
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _ = blocking(move || {
+            let guard = DISPLAY_ACCESSIBILITY
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            drop(
+                DISPLAY_ACCESSIBILITY
+                    .1
+                    .wait_timeout_while(guard, ACCENT_WAIT, |tick| *tick == seen)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+        })
+        .await;
+        let (transparency, contrast) = display_accessibility();
+        vec![transparency, contrast]
+    }
+
+    /// Resolves with the system accent colour once it changes in System
+    /// Settings, or after a minute with the colour then (Electron's
+    /// `accent-color-changed`). The app observes the change natively
+    /// (`AppleColorPreferencesChangedNotification` and AppKit's
+    /// `NSSystemColorsDidChangeNotification`) from the first call on; TSX
+    /// calls again each time it resolves.
+    pub async fn next_system_accent_color() -> Option<String> {
+        watch_accent_changes(accent_changed);
+        let seen = *ACCENT
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        blocking(move || {
+            let guard = ACCENT
+                .0
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            drop(
+                ACCENT
+                    .1
+                    .wait_timeout_while(guard, ACCENT_WAIT, |tick| *tick == seen)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner()),
+            );
+            accent_color()
+        })
+        .await
+        .ok()
+        .flatten()
     }
 
     /// Electron's Share item (`ShareMenu`): the system's sharing picker for
@@ -62,6 +138,35 @@ impl AppShell {
         look_up_text(text, x, y);
     }
 }
+
+/// How many accent colour changes were seen, and the threads waiting for
+/// the next.
+static ACCENT: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+/// How long `nextSystemAccentColor` waits before it answers anyway.
+const ACCENT_WAIT: Duration = Duration::from_secs(60);
+
+fn accent_changed() {
+    *ACCENT
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+    ACCENT.1.notify_all();
+}
+
+/// How many display accessibility changes were seen, and the threads waiting
+/// for the next.
+static DISPLAY_ACCESSIBILITY: (Mutex<u64>, Condvar) = (Mutex::new(0), Condvar::new());
+
+fn display_accessibility_changed() {
+    *DISPLAY_ACCESSIBILITY
+        .0
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) += 1;
+    DISPLAY_ACCESSIBILITY.1.notify_all();
+}
+
+/// The icon the bundle ships with (`shared/app-icons.mjs` `DEFAULT_APP_ICON`).
+const DEFAULT_ICON: &str = "base";
 
 /// Electron's icons (`electron/app-icons/<id>.png`, 512 px with the macOS
 /// shadow), by id.
@@ -314,6 +419,105 @@ mod platform {
         }
     }
 
+    /// Removes the custom Finder icon `persist_icon` saved, if the bundle has
+    /// one; resolves with whether it did.
+    pub fn clear_icon() -> Result<bool, String> {
+        let Some(bundle) = bundle() else {
+            return Ok(false);
+        };
+        if !bundle.join("Icon\r").exists() {
+            return Ok(false);
+        }
+        let path = NSString::from_str(&bundle.to_string_lossy());
+        if NSWorkspace::sharedWorkspace().setIcon_forFile_options(
+            None,
+            &path,
+            NSWorkspaceIconCreationOptions(0),
+        ) {
+            Ok(true)
+        } else {
+            Err("The application icon could not be reset; the application must be writable.".into())
+        }
+    }
+
+    /// System Settings › Accessibility › Display: Reduce transparency and
+    /// Increase contrast.
+    pub fn display_accessibility() -> (bool, bool) {
+        let workspace = NSWorkspace::sharedWorkspace();
+        // SAFETY: both are BOOL properties of NSWorkspace, readable on any thread.
+        unsafe {
+            (
+                msg_send![&*workspace, accessibilityDisplayShouldReduceTransparency],
+                msg_send![&*workspace, accessibilityDisplayShouldIncreaseContrast],
+            )
+        }
+    }
+
+    /// Calls `changed` on the main thread whenever the system accent colour
+    /// changes, from now on; observing starts once whatever the calls.
+    pub fn watch_accent_changes(changed: fn()) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(move || {
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let block = block2::RcBlock::new(
+                    move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| changed(),
+                );
+                let queue = objc2_foundation::NSOperationQueue::mainQueue();
+                let distributed = NSString::from_str("AppleColorPreferencesChangedNotification");
+                // SAFETY: the observers live for the app's run; the tokens are
+                // kept so the centers keep calling the block.
+                unsafe {
+                    let shared = objc2_foundation::NSDistributedNotificationCenter::defaultCenter()
+                        .addObserverForName_object_queue_usingBlock(
+                            Some(&distributed),
+                            None,
+                            Some(&queue),
+                            &block,
+                        );
+                    let local = objc2_foundation::NSNotificationCenter::defaultCenter()
+                        .addObserverForName_object_queue_usingBlock(
+                            Some(objc2_app_kit::NSSystemColorsDidChangeNotification),
+                            None,
+                            Some(&queue),
+                            &block,
+                        );
+                    std::mem::forget((shared, local));
+                }
+            });
+        });
+    }
+
+    /// Calls `changed` on the main thread whenever Reduce transparency or
+    /// Increase contrast changes, from now on; observing starts once
+    /// whatever the calls.
+    pub fn watch_display_accessibility_changes(changed: fn()) {
+        static ONCE: std::sync::Once = std::sync::Once::new();
+        ONCE.call_once(move || {
+            dispatch2::DispatchQueue::main().exec_async(move || {
+                let block = block2::RcBlock::new(
+                    move |_: std::ptr::NonNull<objc2_foundation::NSNotification>| changed(),
+                );
+                let queue = objc2_foundation::NSOperationQueue::mainQueue();
+                let name = NSString::from_str(
+                    "NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification",
+                );
+                // SAFETY: the observer lives for the app's run; the token is
+                // kept so the center keeps calling the block.
+                unsafe {
+                    let token = NSWorkspace::sharedWorkspace()
+                        .notificationCenter()
+                        .addObserverForName_object_queue_usingBlock(
+                            Some(&name),
+                            None,
+                            Some(&queue),
+                            &block,
+                        );
+                    std::mem::forget(token);
+                }
+            });
+        });
+    }
+
     /// The system accent colour (System Settings › Appearance) as `#rrggbb`.
     pub fn accent_color() -> Option<String> {
         let color =
@@ -334,12 +538,23 @@ mod platform {
     pub fn persist_icon(_data: &[u8]) -> Result<bool, String> {
         Ok(false)
     }
+    pub fn clear_icon() -> Result<bool, String> {
+        Ok(false)
+    }
     pub fn accent_color() -> Option<String> {
         None
     }
+    pub fn watch_accent_changes(_changed: fn()) {}
+    pub fn watch_display_accessibility_changes(_changed: fn()) {}
+    pub fn display_accessibility() -> (bool, bool) {
+        (false, false)
+    }
 }
 
-pub use platform::{accent_color, look_up_text, persist_icon, set_dock_icon, share};
+pub use platform::{
+    accent_color, clear_icon, display_accessibility, look_up_text, persist_icon, set_dock_icon,
+    share, watch_accent_changes, watch_display_accessibility_changes,
+};
 
 #[cfg(test)]
 mod tests {

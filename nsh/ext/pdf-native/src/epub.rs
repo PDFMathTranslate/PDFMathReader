@@ -6,6 +6,10 @@
 //! and rules here and laid out with Core Text (`epub_layout`). The book's original file is
 //! never changed.
 
+pub use crate::epub_css::Align;
+use crate::epub_css::{
+    Color, Decls, Element, FontFace, Length, Node, Rule, cascade, first_letter, font_faces, sheet,
+};
 use regex::Regex;
 use std::collections::HashMap;
 use std::io::Read;
@@ -494,6 +498,12 @@ pub struct Run {
     pub mono: bool,
     /// 1 for a superscript, -1 for a subscript.
     pub script: i8,
+    /// The font size in points a style sheet gave the text; `None` for the paragraph's own.
+    pub size: Option<f32>,
+    /// Where a link in the text goes: `path#fragment` in the archive, or a web address.
+    pub link: Option<String>,
+    /// The style sheets' `font-family` list; `None` for Times (or Menlo for code).
+    pub family: Option<Vec<String>>,
 }
 
 /// What a paragraph is, which sets its font size, spacing and indent.
@@ -508,21 +518,77 @@ pub enum Kind {
     Item(u8),
 }
 
+/// What a book's style sheets change of a paragraph, in points; `None` keeps the kind's own.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Para {
+    pub align: Option<Align>,
+    /// The first line's indent.
+    pub indent: Option<f32>,
+    pub before: Option<f32>,
+    pub after: Option<f32>,
+    /// Left margins of the paragraph and the blocks around it, added to the kind's indent.
+    pub left: f32,
+}
+
+/// An image of a chapter: its archive path, the size the book gives it in points (either may
+/// be missing, the other then follows the image's shape), where its line puts it, and whether
+/// it floats to a side with the text beside it.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Picture {
+    pub path: String,
+    pub width: Option<f32>,
+    pub height: Option<f32>,
+    pub align: Option<Align>,
+    /// The line's start: left margins and the first-line indent.
+    pub left: f32,
+    pub float: Option<Align>,
+    /// A floating image's margin on the side of the text beside it, in points.
+    pub margin: f32,
+    /// The margins of the block it stands in, in points.
+    pub before: f32,
+    pub after: f32,
+}
+
+/// A table cell.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Cell {
+    /// A `th`: bold and centred.
+    pub header: bool,
+    pub align: Option<Align>,
+    /// The style sheets' padding in points, top and bottom then left and right.
+    pub padding: Option<(f32, f32)>,
+    /// Its border's colour on each side (top, right, bottom, left): the cell's own, else the
+    /// table's; `None` draws in the text's colour, black.
+    pub border_color: [Option<Color>; 4],
+    pub runs: Vec<Run>,
+}
+
 /// A block of a chapter.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Block {
     Text {
         kind: Kind,
         runs: Vec<Run>,
+        para: Para,
     },
-    /// An image of the archive, by path.
-    Image(String),
+    /// An image of the archive.
+    Image(Picture),
     /// A horizontal rule.
     Rule,
+    /// A table's rows of cells, with lines around the cells when the book draws borders, which
+    /// adjacent cells share when the book collapses them; `para` keeps its margins.
+    Table {
+        rows: Vec<Vec<Cell>>,
+        borders: bool,
+        collapse: bool,
+        para: Para,
+    },
+    /// Where an element with an id starts, as `path#id`, for links to it.
+    Anchor(String),
 }
 
 const SKIPPED: [&str; 6] = ["head", "script", "style", "title", "template", "noscript"];
-const BLOCKS: [&str; 30] = [
+const BLOCKS: [&str; 31] = [
     "p",
     "div",
     "section",
@@ -553,20 +619,96 @@ const BLOCKS: [&str; 30] = [
     "td",
     "th",
     "body",
+    "caption",
 ];
+const BOLD: [&str; 10] = [
+    "b", "strong", "h1", "h2", "h3", "h4", "h5", "h6", "th", "dt",
+];
+const ITALIC: [&str; 5] = ["i", "em", "cite", "var", "dfn"];
 
 fn local_name(name: &str) -> String {
     name.rsplit(':').next().unwrap_or(name).to_ascii_lowercase()
 }
 
+/// Chromium's default font size of a tag against its parent's.
+fn tag_scale(name: &str) -> f32 {
+    match name {
+        "h1" => 2.0,
+        "h2" => 1.5,
+        "h3" => 1.17,
+        "h5" => 0.83,
+        "h6" => 0.67,
+        "small" => 0.83,
+        "big" => 1.2,
+        _ => 1.0,
+    }
+}
+
+/// Chromium's default top and bottom margin of a block tag, in `em`; read when a style sheet
+/// changed the block's font size, as the layout's own margins assume the default size.
+fn tag_margin(name: &str) -> Option<f32> {
+    Some(match name {
+        "h1" => 0.67,
+        "h2" => 0.83,
+        "h3" => 1.0,
+        "h4" => 1.33,
+        "h5" => 1.67,
+        "h6" => 2.33,
+        "p" | "blockquote" | "ul" | "ol" | "dl" | "pre" | "figure" => 1.0,
+        _ => return None,
+    })
+}
+
+/// An open element: what selectors see of it, its declarations and font size.
+#[derive(Debug, Clone, Default)]
+struct Open {
+    element: Element,
+    decls: Decls,
+    /// Font size in points.
+    size: f32,
+    /// Whether a style sheet set a font size here or above.
+    sized: bool,
+    /// `display: none`: its content is left out.
+    hidden: bool,
+    /// Opened inside content that is left out.
+    inert: bool,
+    link: Option<String>,
+    /// Where it stands among its parent's children.
+    index: usize,
+    /// Its `::first-letter` declarations.
+    first_letter: Option<Decls>,
+}
+
+/// A table being read: rows so far, the open cell, and blocks found in it outside any cell.
+#[derive(Default)]
+struct TableBuild {
+    rows: Vec<Vec<Cell>>,
+    cell: Option<Cell>,
+    borders: bool,
+    collapse: bool,
+    /// The table's own border colours, which its cells take where they set none.
+    border_color: [Option<Color>; 4],
+    para: Para,
+    before: Vec<Block>,
+    after: Vec<Block>,
+}
+
 struct Reader {
     base: String,
+    rules: Vec<Rule>,
     stack: Vec<String>,
+    open: Vec<Open>,
+    /// The elements under the document and under each open element so far, for selectors
+    /// that look at earlier siblings.
+    children: Vec<Vec<Element>>,
     blocks: Vec<Block>,
     runs: Vec<Run>,
     kind: Kind,
     skip: usize,
     counters: Vec<usize>,
+    anchors: Vec<String>,
+    table: Option<TableBuild>,
+    tables: usize,
 }
 
 impl Reader {
@@ -577,7 +719,7 @@ impl Reader {
                     return Kind::Heading(name.as_bytes()[1] - b'0');
                 }
                 "pre" => return Kind::Pre,
-                "figcaption" => return Kind::Caption,
+                "figcaption" | "caption" => return Kind::Caption,
                 "li" => {
                     let depth = self
                         .stack
@@ -597,6 +739,76 @@ impl Reader {
         self.stack.iter().any(|name| names.contains(&name.as_str()))
     }
 
+    /// Where a block goes: in a table, before or after it; else the chapter.
+    fn emit(&mut self, block: Block) {
+        match &mut self.table {
+            Some(table) if table.rows.is_empty() => table.before.push(block),
+            Some(table) => table.after.push(block),
+            None => self.blocks.push(block),
+        }
+    }
+
+    /// The paragraph style of the open blocks: the innermost one's vertical margins, the
+    /// nearest alignment and indent, and every block's left margin; `em` as `em_size` takes it.
+    fn para(&self) -> Para {
+        let mut para = Para::default();
+        if let Some(depth) = self
+            .open
+            .iter()
+            .rposition(|open| BLOCKS.contains(&open.element.tag.as_str()))
+        {
+            let open = &self.open[depth];
+            let size = self.em_size(depth);
+            let own = open.sized.then(|| tag_margin(&open.element.tag)).flatten();
+            para.before = open
+                .decls
+                .margin_top
+                .map(|l| l.points(size))
+                .or(own.map(|em| em * size));
+            para.after = open
+                .decls
+                .margin_bottom
+                .map(|l| l.points(size))
+                .or(own.map(|em| em * size));
+        }
+        para.align = self.open.iter().rev().find_map(|open| open.decls.align);
+        para.indent = (0..self.open.len()).rev().find_map(|depth| {
+            self.open[depth]
+                .decls
+                .indent
+                .map(|l| l.points(self.em_size(depth)))
+        });
+        para.left = self
+            .open
+            .iter()
+            .enumerate()
+            .filter_map(|(depth, open)| {
+                open.decls
+                    .margin_left
+                    .map(|l| l.points(self.em_size(depth)))
+            })
+            .sum::<f32>()
+            .max(0.0);
+        para
+    }
+
+    /// The font size in points that `em` is of in the open element at `depth`: its size, or
+    /// 13/16 of it when its font is the generic `monospace` and no style sheet sized it, as
+    /// Chromium sets such text at its 13 px fixed-width default.
+    fn em_size(&self, depth: usize) -> f32 {
+        let open = &self.open[depth];
+        let mono = self.open[..=depth]
+            .iter()
+            .rev()
+            .find_map(|open| open.decls.family.as_ref())
+            .is_some_and(|family| family.len() == 1 && family[0].eq_ignore_ascii_case("monospace"));
+        if mono && !open.sized {
+            open.size * 0.8125
+        } else {
+            open.size
+        }
+    }
+
     fn flush(&mut self) {
         let mut runs = std::mem::take(&mut self.runs);
         if self.kind != Kind::Pre {
@@ -608,11 +820,27 @@ impl Reader {
             }
         }
         runs.retain(|run| !run.text.is_empty());
-        if runs.iter().any(|run| !run.text.trim().is_empty()) {
-            self.blocks.push(Block::Text {
-                kind: self.kind,
-                runs,
-            });
+        let text = runs.iter().any(|run| !run.text.trim().is_empty());
+        for anchor in std::mem::take(&mut self.anchors) {
+            self.emit(Block::Anchor(anchor));
+        }
+        if text {
+            if let Some(cell) = self.table.as_mut().and_then(|table| table.cell.as_mut()) {
+                if !cell.runs.is_empty() {
+                    cell.runs.push(Run {
+                        text: "\u{2028}".into(),
+                        ..runs[0].clone()
+                    });
+                }
+                cell.runs.extend(runs);
+            } else {
+                let para = self.para();
+                self.emit(Block::Text {
+                    kind: self.kind,
+                    runs,
+                    para,
+                });
+            }
         }
         self.kind = self.kind_now();
     }
@@ -647,20 +875,56 @@ impl Reader {
         if text.is_empty() {
             return;
         }
-        self.push(Run {
-            text,
-            ..self.style()
-        });
+        let style = self.style();
+        let letter = self
+            .open
+            .iter()
+            .rev()
+            .find_map(|open| open.first_letter.clone().map(|decls| (decls, open.size)))
+            .filter(|_| self.runs.iter().all(|run| run.text.trim().is_empty()));
+        if let Some((decls, parent)) = letter {
+            let lead = text.len() - text.trim_start().len();
+            if let Some(character) = text[lead..].chars().next() {
+                let end = lead + character.len_utf8();
+                let size = decls
+                    .font_size
+                    .map(|length| length.points(parent).max(1.0))
+                    .or(style.size);
+                self.push(Run {
+                    text: text[..end].to_owned(),
+                    bold: decls.bold.unwrap_or(style.bold),
+                    italic: decls.italic.unwrap_or(style.italic),
+                    size,
+                    family: decls.family.clone().or_else(|| style.family.clone()),
+                    ..style.clone()
+                });
+                if end < text.len() {
+                    self.push(Run {
+                        text: text[end..].to_owned(),
+                        ..style
+                    });
+                }
+                return;
+            }
+        }
+        self.push(Run { text, ..style });
     }
 
-    /// An empty run in the style of the open elements.
+    /// An empty run in the style of the open elements: the tags' weight and slant, then the
+    /// style sheets', element by element.
     fn style(&self) -> Run {
+        let mut bold = false;
+        let mut italic = false;
+        for open in &self.open {
+            let tag = open.element.tag.as_str();
+            bold = open.decls.bold.unwrap_or(bold || BOLD.contains(&tag));
+            italic = open.decls.italic.unwrap_or(italic || ITALIC.contains(&tag));
+        }
+        let last = self.open.last();
         Run {
             text: String::new(),
-            bold: self.has(&[
-                "b", "strong", "h1", "h2", "h3", "h4", "h5", "h6", "th", "dt",
-            ]),
-            italic: self.has(&["i", "em", "cite", "var", "dfn"]),
+            bold,
+            italic,
             mono: self.has(&["code", "tt", "kbd", "samp", "pre"]),
             script: if self.has(&["sup"]) {
                 1
@@ -669,6 +933,13 @@ impl Reader {
             } else {
                 0
             },
+            size: last.filter(|open| open.sized).map(|open| open.size),
+            link: self.open.iter().rev().find_map(|open| open.link.clone()),
+            family: self
+                .open
+                .iter()
+                .rev()
+                .find_map(|open| open.decls.family.clone()),
         }
     }
 
@@ -677,7 +948,9 @@ impl Reader {
         match self.runs.last_mut() {
             Some(last)
                 if (last.bold, last.italic, last.mono, last.script)
-                    == (run.bold, run.italic, run.mono, run.script) =>
+                    == (run.bold, run.italic, run.mono, run.script)
+                    && (last.size, &last.link, &last.family)
+                        == (run.size, &run.link, &run.family) =>
             {
                 last.text.push_str(&run.text);
             }
@@ -685,19 +958,172 @@ impl Reader {
         }
     }
 
+    /// The element `name` with the attributes of `tag`, styled by the book's rules.
+    fn element(&self, name: &str, tag: &str) -> Open {
+        let attrs = attributes(tag);
+        let element = Element {
+            tag: name.to_owned(),
+            id: attrs.get("id").cloned(),
+            classes: attrs
+                .get("class")
+                .map(|class| class.split_whitespace().map(str::to_owned).collect())
+                .unwrap_or_default(),
+            attributes: attrs.clone(),
+        };
+        let mut path: Vec<Node> = self
+            .open
+            .iter()
+            .enumerate()
+            .map(|(depth, open)| Node {
+                element: &open.element,
+                before: &self.children[depth][..open.index.min(self.children[depth].len())],
+            })
+            .collect();
+        path.push(Node {
+            element: &element,
+            before: &self.children[self.open.len()],
+        });
+        let decls = cascade(&self.rules, &path, attrs.get("style").map(String::as_str));
+        let first_letter = first_letter(&self.rules, &path);
+        let parent = self.open.last();
+        let parent_size = parent.map_or(12.0, |open| open.size);
+        let (size, sized) = match decls.font_size {
+            Some(length) => (length.points(parent_size).max(1.0), true),
+            None => (
+                parent_size * tag_scale(name),
+                parent.is_some_and(|open| open.sized),
+            ),
+        };
+        let link = (name == "a")
+            .then(|| attrs.get("href"))
+            .flatten()
+            .and_then(|href| {
+                let lower = href.to_ascii_lowercase();
+                if ["http://", "https://", "mailto:"]
+                    .iter()
+                    .any(|scheme| lower.starts_with(scheme))
+                {
+                    Some(href.clone())
+                } else {
+                    resolve_href(&self.base, href)
+                        .map(|(path, fragment)| format!("{path}#{fragment}"))
+                }
+            });
+        let hidden = decls.hidden == Some(true) || attrs.contains_key("hidden");
+        Open {
+            element,
+            decls,
+            size,
+            sized,
+            hidden,
+            inert: false,
+            link,
+            index: 0,
+            first_letter,
+        }
+    }
+
+    /// Counts `element` among the children of the innermost open element.
+    fn sibling(&mut self, element: Element) -> usize {
+        let list = &mut self.children[self.open.len()];
+        list.push(element);
+        list.len() - 1
+    }
+
+    /// Opens `open`, named `name`: one more element whose content follows.
+    fn enter(&mut self, name: String, mut open: Open) {
+        let element = if open.inert {
+            Element {
+                tag: name.clone(),
+                ..Element::default()
+            }
+        } else {
+            open.element.clone()
+        };
+        open.index = self.sibling(element);
+        self.stack.push(name);
+        self.open.push(open);
+        self.children.push(Vec::new());
+    }
+
+    /// The image `path` as the element `open` shows it, with the attributes of `tag`.
+    fn picture(&self, path: String, open: &Open, tag: &str) -> Picture {
+        let attrs = attributes(tag);
+        let dimension = |css: Option<Length>, attribute: &str| {
+            css.or_else(|| {
+                let value = attrs.get(attribute)?.trim().to_owned();
+                if value.ends_with('%') {
+                    crate::epub_css::length(&value)
+                } else {
+                    crate::epub_css::length(&format!("{}px", value.trim_end_matches("px")))
+                }
+            })
+            .map(|length| length.points(open.size))
+        };
+        let para = self.para();
+        let block = self
+            .open
+            .iter()
+            .rev()
+            .find(|open| BLOCKS.contains(&open.element.tag.as_str()));
+        let margin = |css: Option<f32>| {
+            css.or_else(|| {
+                block.and_then(|open| tag_margin(&open.element.tag).map(|em| em * open.size))
+            })
+            .unwrap_or(0.0)
+        };
+        Picture {
+            before: margin(para.before),
+            after: margin(para.after),
+            path,
+            width: dimension(open.decls.width, "width"),
+            height: dimension(open.decls.height, "height"),
+            align: para.align,
+            left: para.left
+                + if self.runs.is_empty() {
+                    para.indent.unwrap_or(0.0)
+                } else {
+                    0.0
+                },
+            float: open.decls.float,
+            margin: match open.decls.float {
+                Some(Align::Left) => open.decls.margin_right,
+                Some(_) => open.decls.margin_left,
+                None => None,
+            }
+            .map_or(0.0, |length| length.points(open.size).max(0.0)),
+        }
+    }
+
     fn open(&mut self, name: String, tag: &str, closed: bool) {
         if SKIPPED.contains(&name.as_str()) {
             if !closed {
                 self.skip += 1;
-                self.stack.push(name);
+                self.enter(
+                    name,
+                    Open {
+                        inert: true,
+                        ..Open::default()
+                    },
+                );
             }
             return;
         }
         if self.skip > 0 {
             if !closed {
-                self.stack.push(name);
+                self.enter(
+                    name,
+                    Open {
+                        inert: true,
+                        ..Open::default()
+                    },
+                );
             }
             return;
+        }
+        let open = self.element(&name, tag);
+        if closed || matches!(name.as_str(), "br" | "hr" | "img") {
+            self.sibling(open.element.clone());
         }
         match name.as_str() {
             "br" => {
@@ -705,8 +1131,10 @@ impl Reader {
                 return;
             }
             "hr" => {
-                self.flush();
-                self.blocks.push(Block::Rule);
+                if !open.hidden {
+                    self.flush();
+                    self.emit(Block::Rule);
+                }
                 return;
             }
             "img" | "image" => {
@@ -715,29 +1143,44 @@ impl Reader {
                     .get("src")
                     .or(attrs.get("xlink:href"))
                     .or(attrs.get("href"));
-                if let Some((path, _)) = source.and_then(|src| resolve_href(&self.base, src)) {
+                if !open.hidden
+                    && let Some((path, _)) = source.and_then(|src| resolve_href(&self.base, src))
+                {
+                    let picture = self.picture(path, &open, tag);
                     self.flush();
-                    self.blocks.push(Block::Image(path));
+                    self.emit(Block::Image(picture));
                 }
                 if !closed && name == "image" {
-                    self.stack.push(name);
+                    self.enter(name, open);
                 }
                 return;
             }
             _ => {}
         }
         if closed {
+            if let Some(id) = &open.element.id {
+                self.anchors.push(format!("{}#{id}", self.base));
+            }
             return;
         }
         let block = BLOCKS.contains(&name.as_str());
-        if block {
+        if block || open.hidden {
             self.flush();
         }
+        if let Some(id) = open.element.id.clone().filter(|_| !open.hidden) {
+            self.anchors.push(format!("{}#{id}", self.base));
+        }
+        if open.hidden {
+            self.skip += 1;
+            self.enter(name, open);
+            return;
+        }
+        self.open_table_part(&name, &open);
         if name == "ol" || name == "ul" {
             self.counters.push(0);
         }
         let is_item = name == "li";
-        self.stack.push(name);
+        self.enter(name, open);
         if block {
             self.kind = self.kind_now();
         }
@@ -759,6 +1202,71 @@ impl Reader {
         }
     }
 
+    /// Starts a table, a row or a cell of the outermost table; inner tables read as text in
+    /// their cell.
+    fn open_table_part(&mut self, name: &str, open: &Open) {
+        if name == "table" {
+            self.tables += 1;
+            if self.tables == 1 {
+                let size = open.size;
+                self.table = Some(TableBuild {
+                    borders: open.decls.border == Some(true),
+                    border_color: open.decls.border_color,
+                    collapse: open.decls.collapse == Some(true),
+                    para: Para {
+                        before: open.decls.margin_top.map(|l| l.points(size)),
+                        after: open.decls.margin_bottom.map(|l| l.points(size)),
+                        left: open.decls.margin_left.map_or(0.0, |l| l.points(size)),
+                        ..Para::default()
+                    },
+                    ..TableBuild::default()
+                });
+            }
+            return;
+        }
+        if self.tables != 1 {
+            return;
+        }
+        let align = self.open.iter().rev().find_map(|open| open.decls.align);
+        let Some(table) = self.table.as_mut() else {
+            return;
+        };
+        match name {
+            "tr" => {
+                if let Some(cell) = table.cell.take()
+                    && let Some(row) = table.rows.last_mut()
+                {
+                    row.push(cell);
+                }
+                table.rows.push(Vec::new());
+            }
+            "td" | "th" => {
+                if let Some(cell) = table.cell.take()
+                    && let Some(row) = table.rows.last_mut()
+                {
+                    row.push(cell);
+                }
+                if table.rows.is_empty() {
+                    table.rows.push(Vec::new());
+                }
+                table.borders |= open.decls.border == Some(true);
+                table.cell = Some(Cell {
+                    header: name == "th",
+                    align: open.decls.align.or(align),
+                    padding: open
+                        .decls
+                        .padding
+                        .map(|(v, h)| (v.points(open.size), h.points(open.size))),
+                    border_color: std::array::from_fn(|side| {
+                        open.decls.border_color[side].or(table.border_color[side])
+                    }),
+                    runs: Vec::new(),
+                });
+            }
+            _ => {}
+        }
+    }
+
     /// Text the reader adds itself (markers, line breaks), styled as the text around it.
     fn text_raw(&mut self, text: &str) {
         if self.skip > 0 {
@@ -776,40 +1284,170 @@ impl Reader {
         let Some(position) = self.stack.iter().rposition(|open| open == name) else {
             return;
         };
-        let skipping = SKIPPED.contains(&name);
+        let skipping = SKIPPED.contains(&name) || self.open[position].hidden;
         let block = BLOCKS.contains(&name);
         if block && self.skip == 0 {
             self.flush();
         }
-        for open in self.stack.drain(position..).collect::<Vec<_>>() {
-            if SKIPPED.contains(&open.as_str()) {
+        let closed: Vec<Open> = self.open.drain(position..).collect();
+        self.children.truncate(position + 1);
+        for (open, details) in self
+            .stack
+            .drain(position..)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .zip(closed)
+        {
+            if SKIPPED.contains(&open.as_str()) || details.hidden {
                 self.skip = self.skip.saturating_sub(1);
+                continue;
             }
-            if (open == "ol" || open == "ul") && self.skip == 0 {
+            if details.inert {
+                continue;
+            }
+            if open == "ol" || open == "ul" {
                 self.counters.pop();
             }
+            self.close_table_part(&open);
         }
         if block || skipping {
             self.kind = self.kind_now();
         }
     }
+
+    /// Ends a cell, or the outermost table, which becomes a block.
+    fn close_table_part(&mut self, name: &str) {
+        match name {
+            "td" | "th" if self.tables == 1 => {
+                if let Some(table) = self.table.as_mut()
+                    && let Some(cell) = table.cell.take()
+                    && let Some(row) = table.rows.last_mut()
+                {
+                    row.push(cell);
+                }
+            }
+            "table" => {
+                self.tables = self.tables.saturating_sub(1);
+                if self.tables > 0 {
+                    return;
+                }
+                let Some(mut table) = self.table.take() else {
+                    return;
+                };
+                if let Some(cell) = table.cell.take()
+                    && let Some(row) = table.rows.last_mut()
+                {
+                    row.push(cell);
+                }
+                table.rows.retain(|row| !row.is_empty());
+                self.blocks.extend(table.before);
+                if !table.rows.is_empty() {
+                    self.blocks.push(Block::Table {
+                        rows: table.rows,
+                        borders: table.borders,
+                        collapse: table.collapse,
+                        para: table.para,
+                    });
+                }
+                self.blocks.extend(table.after);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// The text of a chapter's style sheets: linked files of the archive, then `<style>` blocks.
+pub fn chapter_styles(zip: &Zip, xhtml: &str, base: &str) -> String {
+    static STYLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").unwrap());
+    let mut text = String::new();
+    for tag in tags(xhtml, "link") {
+        let attrs = attributes(tag);
+        if !attrs
+            .get("rel")
+            .is_some_and(|rel| rel.to_ascii_lowercase().contains("stylesheet"))
+        {
+            continue;
+        }
+        if let Some((path, _)) = attrs.get("href").and_then(|href| resolve_href(base, href))
+            && let Ok(css) = zip.read_text(&path)
+        {
+            text.push_str(&css);
+            text.push('\n');
+        }
+    }
+    for caps in STYLE.captures_iter(xhtml) {
+        text.push_str(&caps[1]);
+        text.push('\n');
+    }
+    text
+}
+
+/// The `@font-face` rules of a chapter's style sheets, each font file as an archive path
+/// (resolved from the sheet that names it).
+pub fn chapter_fonts(zip: &Zip, xhtml: &str, base: &str) -> Vec<FontFace> {
+    static STYLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").unwrap());
+    let mut sheets: Vec<(String, String)> = Vec::new();
+    for tag in tags(xhtml, "link") {
+        let attrs = attributes(tag);
+        if attrs
+            .get("rel")
+            .is_some_and(|rel| rel.to_ascii_lowercase().contains("stylesheet"))
+            && let Some((path, _)) = attrs.get("href").and_then(|href| resolve_href(base, href))
+            && let Ok(css) = zip.read_text(&path)
+        {
+            sheets.push((path, css));
+        }
+    }
+    for caps in STYLE.captures_iter(xhtml) {
+        sheets.push((base.to_owned(), caps[1].to_owned()));
+    }
+    sheets
+        .iter()
+        .flat_map(|(path, css)| {
+            font_faces(css).into_iter().filter_map(|face| {
+                let (source, _) = resolve_href(path, &face.source)?;
+                Some(FontFace { source, ..face })
+            })
+        })
+        .collect()
 }
 
 /// A chapter's XHTML (the file `base` of the archive) as blocks of styled text, images and
-/// rules, in reading order.
+/// rules, in reading order, styled by its own `<style>` blocks.
+#[cfg(test)]
 pub fn chapter_blocks(xhtml: &str, base: &str) -> Vec<Block> {
+    static STYLE: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"(?is)<style\b[^>]*>(.*?)</style>").unwrap());
+    let css: String = STYLE
+        .captures_iter(xhtml)
+        .map(|caps| caps[1].to_owned())
+        .collect::<Vec<_>>()
+        .join("\n");
+    styled_blocks(xhtml, base, &css)
+}
+
+/// A chapter's XHTML as blocks, styled by the style sheet text `css` (`chapter_styles`).
+pub fn styled_blocks(xhtml: &str, base: &str, css: &str) -> Vec<Block> {
     static TOKEN: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?s)<!--.*?-->|<!\[CDATA\[(.*?)\]\]>|<[!?][^>]*>|<(/?)([A-Za-z][\w:.-]*)([^>]*?)(/?)>|[^<]+|<")
             .unwrap()
     });
     let mut reader = Reader {
         base: base.to_owned(),
+        rules: sheet(css, 0),
         stack: Vec::new(),
+        open: Vec::new(),
+        children: vec![Vec::new()],
         blocks: Vec::new(),
         runs: Vec::new(),
         kind: Kind::Body,
         skip: 0,
         counters: Vec::new(),
+        anchors: Vec::new(),
+        table: None,
+        tables: 0,
     };
     for caps in TOKEN.captures_iter(xhtml) {
         let whole = caps.get(0).unwrap().as_str();
@@ -828,7 +1466,28 @@ pub fn chapter_blocks(xhtml: &str, base: &str) -> Vec<Block> {
         }
     }
     reader.flush();
+    if let Some(table) = reader.table.take() {
+        reader.blocks.extend(table.before);
+        reader.blocks.extend(table.after);
+    }
     reader.blocks
+}
+
+/// A link on a page of the converted book: its rectangle in PDF points (left, bottom, right,
+/// top) and where it goes, as `Run::link`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageLink {
+    pub page: usize,
+    pub rect: [f64; 4],
+    pub target: String,
+}
+
+/// What the layout found for links: where each anchor (`path#id`) landed, as a page and the
+/// height from the page's bottom, and the links drawn.
+#[derive(Debug, Clone, Default)]
+pub struct Links {
+    pub anchors: HashMap<String, (usize, f64)>,
+    pub links: Vec<PageLink>,
 }
 
 /// A PDF text string: plain when it is ASCII, else UTF-16BE with its byte-order mark.
@@ -845,15 +1504,84 @@ fn pdf_text(text: &str) -> lopdf::Object {
 
 /// `pdf` with the book's contents as its outline and its title, language and producer, as
 /// Electron's `addOutline` and `renderBook`: each entry goes to the first page of its chapter,
-/// an entry repeated for the same place is left out, and nested entries start collapsed.
+/// an entry repeated for the same place is left out, and nested entries start collapsed. The
+/// links of `links` become link annotations: one into the book goes to its anchor, or to the
+/// first page of its chapter, and one to the web opens the address.
 pub fn finish_pdf(
     pdf: &[u8],
     package: &Package,
     starts: &HashMap<String, usize>,
+    links: &Links,
 ) -> Result<Vec<u8>, String> {
     use lopdf::{Dictionary, Object};
     let mut doc = lopdf::Document::load_mem(pdf).map_err(|e| e.to_string())?;
     let pages: Vec<lopdf::ObjectId> = doc.get_pages().values().copied().collect();
+    let mut annotations: HashMap<usize, Vec<Object>> = HashMap::new();
+    for link in &links.links {
+        if link.page >= pages.len() {
+            continue;
+        }
+        let mut annotation = Dictionary::new();
+        annotation.set("Type", Object::Name(b"Annot".to_vec()));
+        annotation.set("Subtype", Object::Name(b"Link".to_vec()));
+        annotation.set(
+            "Rect",
+            link.rect
+                .iter()
+                .map(|value| Object::Real(*value))
+                .collect::<Vec<_>>(),
+        );
+        annotation.set(
+            "Border",
+            vec![Object::Integer(0), Object::Integer(0), Object::Integer(0)],
+        );
+        if link.target.contains("://") || link.target.starts_with("mailto:") {
+            let mut action = Dictionary::new();
+            action.set("S", Object::Name(b"URI".to_vec()));
+            action.set(
+                "URI",
+                Object::String(
+                    link.target.as_bytes().to_vec(),
+                    lopdf::StringFormat::Literal,
+                ),
+            );
+            annotation.set("A", Object::Dictionary(action));
+        } else {
+            let path = link.target.split('#').next().unwrap_or("");
+            let place = links
+                .anchors
+                .get(&link.target)
+                .copied()
+                .or_else(|| starts.get(path).map(|page| (*page, f64::NAN)));
+            let Some((page, top)) = place.filter(|(page, _)| *page < pages.len()) else {
+                continue;
+            };
+            annotation.set(
+                "Dest",
+                vec![
+                    Object::Reference(pages[page]),
+                    Object::Name(b"XYZ".to_vec()),
+                    Object::Null,
+                    if top.is_nan() {
+                        Object::Null
+                    } else {
+                        Object::Real(top)
+                    },
+                    Object::Null,
+                ],
+            );
+        }
+        let id = doc.add_object(Object::Dictionary(annotation));
+        annotations
+            .entry(link.page)
+            .or_default()
+            .push(Object::Reference(id));
+    }
+    for (page, list) in annotations {
+        doc.get_dictionary_mut(pages[page])
+            .map_err(|e| e.to_string())?
+            .set("Annots", list);
+    }
     let mut seen = std::collections::HashSet::new();
     let entries: Vec<(&TocEntry, usize)> = package
         .toc
@@ -960,8 +1688,8 @@ pub fn finish_pdf(
 pub fn convert(data: &[u8]) -> Result<(Vec<u8>, String), String> {
     let zip = Zip::open(data)?;
     let package = read_package(&zip)?;
-    let (pdf, starts) = crate::epub_layout::render(&zip, &package)?;
-    Ok((finish_pdf(&pdf, &package, &starts)?, package.title))
+    let (pdf, starts, links) = crate::epub_layout::render(&zip, &package)?;
+    Ok((finish_pdf(&pdf, &package, &starts, &links)?, package.title))
 }
 
 #[cfg(not(target_os = "macos"))]
@@ -1116,12 +1844,14 @@ c</pre><hr/><img src="../img/dot.png" alt=""/></body></html>"#,
         let texts: Vec<String> = blocks
             .iter()
             .map(|block| match block {
-                Block::Text { kind, runs } => format!(
+                Block::Text { kind, runs, .. } => format!(
                     "{kind:?}:{}",
                     runs.iter().map(|r| r.text.as_str()).collect::<String>()
                 ),
-                Block::Image(path) => format!("image:{path}"),
+                Block::Image(picture) => format!("image:{}", picture.path),
                 Block::Rule => "rule".into(),
+                Block::Table { .. } => "table".into(),
+                Block::Anchor(key) => format!("anchor:{key}"),
             })
             .collect();
         assert_eq!(
@@ -1129,6 +1859,7 @@ c</pre><hr/><img src="../img/dot.png" alt=""/></body></html>"#,
             vec![
                 "Heading(1):Chapter One",
                 "Body:Synthetic control methods compare a treated unit\u{a0}with a weighted donor pool.",
+                "anchor:OEBPS/text/one.xhtml#s2",
                 "Body:E = mc2\u{2028}next line",
                 "Item(1):• first",
                 "Item(1):• second",
@@ -1143,10 +1874,206 @@ c</pre><hr/><img src="../img/dot.png" alt=""/></body></html>"#,
         };
         assert!(runs.iter().any(|r| r.italic && r.text == "compare"));
         assert!(runs.iter().any(|r| r.bold && r.text == "weighted"));
-        let Block::Text { runs, .. } = &blocks[2] else {
+        let Block::Text { runs, .. } = &blocks[3] else {
             panic!()
         };
         assert!(runs.iter().any(|r| r.script == 1 && r.text == "2"));
+    }
+
+    #[test]
+    fn style_sheets_set_sizes_margins_alignment_and_hidden_content() {
+        let css = "p { text-indent: 2em; margin: 0 } .c { text-align: center; text-indent: 0 } \
+                   .big { font-size: 150% } .gone { display: none } h2 { font-weight: normal }";
+        let xhtml = r#"<html><body style="margin-left: 1em"><h2>Plain heading</h2>
+<p>First <span class="big">large</span> text.</p><p class="c">Centred</p>
+<div class="gone"><p>Hidden</p></div><p style="margin-top: 24px; text-align: justify">Last</p></body></html>"#;
+        let blocks = styled_blocks(xhtml, "a.xhtml", css);
+        let texts: Vec<(&Vec<Run>, &Para)> = blocks
+            .iter()
+            .filter_map(|block| match block {
+                Block::Text { runs, para, .. } => Some((runs, para)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(texts.len(), 4, "{blocks:?}");
+        assert!(!texts[0].0[0].bold);
+        let (runs, para) = texts[1];
+        assert_eq!(
+            (para.indent, para.before, para.after, para.left),
+            (Some(24.0), Some(0.0), Some(0.0), 12.0)
+        );
+        assert!(
+            runs.iter()
+                .any(|run| run.text == "large" && run.size == Some(18.0))
+        );
+        assert!(
+            runs.iter()
+                .any(|run| run.text == "First " && run.size.is_none())
+        );
+        assert_eq!(
+            (texts[2].1.align, texts[2].1.indent),
+            (Some(Align::Center), Some(0.0))
+        );
+        assert_eq!(
+            (texts[3].1.align, texts[3].1.before),
+            (Some(Align::Justify), Some(18.0))
+        );
+        assert!(
+            !blocks
+                .iter()
+                .any(|block| format!("{block:?}").contains("Hidden"))
+        );
+    }
+
+    #[test]
+    fn cells_take_their_border_colours_or_the_tables() {
+        let css = "table { border-collapse: collapse; border-color: blue } \
+                   td { border: 1px solid #444 } td.plain { border: 1px solid; border-top-color: red }";
+        let xhtml = r#"<html><body><table><tr><td>a</td><td class="plain">b</td><th>c</th></tr></table></body></html>"#;
+        let blocks = styled_blocks(xhtml, "OEBPS/a.xhtml", css);
+        let Some(Block::Table { rows, borders, .. }) = blocks
+            .iter()
+            .find(|block| matches!(block, Block::Table { .. }))
+        else {
+            panic!("{blocks:?}")
+        };
+        assert!(*borders);
+        let grey = Some([68.0 / 255.0, 68.0 / 255.0, 68.0 / 255.0, 1.0]);
+        assert_eq!(rows[0][0].border_color, [grey; 4]);
+        let black = Some([0.0, 0.0, 0.0, 1.0]);
+        assert_eq!(
+            rows[0][1].border_color,
+            [Some([1.0, 0.0, 0.0, 1.0]), black, black, black]
+        );
+        assert_eq!(rows[0][2].border_color, [Some([0.0, 0.0, 1.0, 1.0]); 4]);
+    }
+
+    #[test]
+    fn monospace_ems_and_float_margins() {
+        let css = "p { text-indent: 1.5em; margin: 0 } .code { font-family: monospace } \
+                   img { float: left; margin: 0 6px 0 2px }";
+        let xhtml = r#"<html><body><p class="code">Une ligne</p><p>Text <img src="i.png"/>beside</p></body></html>"#;
+        let blocks = styled_blocks(xhtml, "OEBPS/a.xhtml", css);
+        let Block::Text { para, .. } = &blocks[0] else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!(para.indent, Some(1.5 * 9.75));
+        let Some(Block::Image(picture)) =
+            blocks.iter().find(|block| matches!(block, Block::Image(_)))
+        else {
+            panic!("{blocks:?}")
+        };
+        assert_eq!((picture.float, picture.margin), (Some(Align::Left), 4.5));
+    }
+
+    #[test]
+    fn tables_links_and_anchors() {
+        let xhtml = r#"<html><body><table border="1" style="border: 1px solid"><caption>Table 1</caption>
+<tr><th>Name</th><th>Value</th></tr><tr><td>alpha</td><td><p>1</p><p>2</p></td></tr></table>
+<p>See <a href="b.xhtml#part">part two</a> and <a href="https://example.com/">the web</a>.</p>
+<h2 id="end">End</h2></body></html>"#;
+        let blocks = styled_blocks(xhtml, "OEBPS/a.xhtml", "");
+        let Some(Block::Table { rows, borders, .. }) = blocks
+            .iter()
+            .find(|block| matches!(block, Block::Table { .. }))
+        else {
+            panic!("{blocks:?}")
+        };
+        assert!(*borders);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0][0].header && rows[0][0].runs[0].bold);
+        let cell: String = rows[1][1]
+            .runs
+            .iter()
+            .map(|run| run.text.as_str())
+            .collect();
+        assert_eq!(cell, "1\u{2028}2");
+        assert!(matches!(
+            &blocks[0],
+            Block::Text {
+                kind: Kind::Caption,
+                ..
+            }
+        ));
+        let links: Vec<(&str, &str)> = blocks
+            .iter()
+            .flat_map(|block| match block {
+                Block::Text { runs, .. } => runs.clone(),
+                _ => Vec::new(),
+            })
+            .filter_map(|run| Some((run.text.clone(), run.link.clone()?)))
+            .map(|(text, link)| {
+                (
+                    Box::leak(text.into_boxed_str()) as &str,
+                    Box::leak(link.into_boxed_str()) as &str,
+                )
+            })
+            .collect();
+        assert_eq!(
+            links,
+            vec![
+                ("part two", "OEBPS/b.xhtml#part"),
+                ("the web", "https://example.com/")
+            ]
+        );
+        assert!(blocks.contains(&Block::Anchor("OEBPS/a.xhtml#end".into())));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn links_in_a_book_become_link_annotations() {
+        let data = zip(&[
+            ("mimetype", "application/epub+zip"),
+            (
+                "META-INF/container.xml",
+                r#"<container><rootfiles><rootfile full-path="content.opf"/></rootfiles></container>"#,
+            ),
+            (
+                "content.opf",
+                r#"<package><metadata><dc:title>Links</dc:title></metadata><manifest>
+<item id="a" href="a.xhtml" media-type="application/xhtml+xml"/><item id="b" href="b.xhtml" media-type="application/xhtml+xml"/>
+<item id="css" href="book.css" media-type="text/css"/></manifest><spine><itemref idref="a"/><itemref idref="b"/></spine></package>"#,
+            ),
+            ("book.css", "p { text-indent: 1.5em }"),
+            (
+                "a.xhtml",
+                r#"<html><head><link rel="stylesheet" href="book.css"/></head><body><p>Go to <a href="b.xhtml#part">the part</a> or <a href="https://example.com/">away</a>.</p></body></html>"#,
+            ),
+            (
+                "b.xhtml",
+                r#"<html><body><p>Intro</p><table border="1"><tr><td>x</td><td>y</td></tr></table><h2 id="part">Part</h2></body></html>"#,
+            ),
+        ]);
+        let (pdf, _) = convert(&data).unwrap();
+        let doc = lopdf::Document::load_mem(&pdf).unwrap();
+        let pages: Vec<_> = doc.get_pages().values().copied().collect();
+        assert_eq!(pages.len(), 2);
+        let annots = doc
+            .get_dictionary(pages[0])
+            .unwrap()
+            .get(b"Annots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .clone();
+        assert_eq!(annots.len(), 2);
+        let first = doc
+            .get_dictionary(annots[0].as_reference().unwrap())
+            .unwrap();
+        let dest = first.get(b"Dest").unwrap().as_array().unwrap();
+        assert_eq!(dest[0].as_reference().unwrap(), pages[1]);
+        let top = dest[3].as_float().unwrap();
+        assert!(top < 595.0 - 43.2 - 20.0, "{top}");
+        let second = doc
+            .get_dictionary(annots[1].as_reference().unwrap())
+            .unwrap();
+        let action = second.get(b"A").unwrap().as_dict().unwrap();
+        assert_eq!(
+            action.get(b"URI").unwrap().as_str().unwrap(),
+            b"https://example.com/"
+        );
+        let text = doc.extract_text(&[2]).unwrap();
+        assert!(text.contains('x') && text.contains("Part"), "{text}");
     }
 
     #[cfg(target_os = "macos")]
@@ -1182,5 +2109,16 @@ c</pre><hr/><img src="../img/dot.png" alt=""/></body></html>"#,
             read_package(&zip).unwrap_err(),
             "This EPUB has no container manifest."
         );
+    }
+}
+
+#[cfg(test)]
+mod scratch_convert {
+    #[test]
+    #[ignore]
+    fn convert_file() {
+        let input = std::env::var("EPUB_IN").unwrap();
+        let (pdf, _) = super::convert(&std::fs::read(input).unwrap()).unwrap();
+        std::fs::write(std::env::var("EPUB_OUT").unwrap(), pdf).unwrap();
     }
 }

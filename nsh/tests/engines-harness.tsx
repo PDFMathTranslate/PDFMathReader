@@ -6,6 +6,7 @@ import { BACKEND_OVERRIDE_KEY, startBackend } from '../src/backend';
 import type { PageGeometry } from '../src/reader/types';
 import { loadSavedPreferences, preferences, setPreference } from '../src/settings/preferences';
 import { activeEngine, engineAvailability, installEngine } from '../src/translation/engines';
+import { kernelFailure } from '../src/translation/kernelFailure';
 import { MathPageLayer } from '../src/translation/MathPageLayer';
 import { copyHoveredParagraph } from '../src/translation/commands';
 import { pageJob, setCurrentPage } from '../src/translation/scheduler';
@@ -69,6 +70,9 @@ function Status(props: { page: () => PageGeometry | null }) {
       <Text testID="active">{`active=${activeEngine()} chosen=${preferences().engine}`}</Text>
       <Text testID="installing">{`installing=${engineAvailability().installing ?? '-'}`}</Text>
       <Text testID="engine-error">{`error=${engineAvailability().error ?? '-'}`}</Text>
+      <Text testID="kernel-failure">
+        {`failure=${kernelFailure() ? `${kernelFailure()!.engine}:${kernelFailure()!.message}` : '-'}`}
+      </Text>
       <Text testID="math">{math()}</Text>
       <Text testID="backend">{`backend=${source()}`}</Text>
     </View>

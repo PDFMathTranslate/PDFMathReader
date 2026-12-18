@@ -34,6 +34,7 @@ export function TocGenerationBanner() {
             paddingHorizontal: 10,
             paddingVertical: 8,
             borderRadius: 8,
+            borderCurve: 'continuous',
             backgroundColor: withAlpha(colors.text, 0.05),
           }}
         >
@@ -48,6 +49,7 @@ export function TocGenerationBanner() {
                 height: 4,
                 overflow: 'hidden',
                 borderRadius: 999,
+                borderCurve: 'continuous',
                 backgroundColor: withAlpha(colors.accent, 0.16),
               }}
             >
@@ -56,6 +58,7 @@ export function TocGenerationBanner() {
                   width: `${percent()}%`,
                   height: 4,
                   borderRadius: 999,
+                  borderCurve: 'continuous',
                   backgroundColor: colors.accent,
                 }}
               />
@@ -88,7 +91,7 @@ export function OutlineTopicRows(props: {
           role="button"
           accessibilityLabel={topic().sentence}
           onPress={() => goToPage(topic().page - 1)}
-          class="flex-row rounded-[6px]"
+          class="flex-row rounded-[6px] corner-squircle"
           hoverStyle={{ backgroundColor: chrome.pressed }}
           style={{
             gap: 8,

@@ -57,10 +57,14 @@ async function startStub(port = 0, published = null) {
       return;
     }
     const text = String(request.messages?.at(-1)?.content ?? '');
+    // pdf2zh-next ends its prompt with the first marker, pdf2zh 1.9 wraps the text
+    // in "Source Text: … Translated Text:".
     const marker = 'Now translate the following text:';
     const source = text.includes(marker)
       ? text.slice(text.lastIndexOf(marker) + marker.length)
-      : text;
+      : text.includes('Source Text:')
+        ? text.slice(text.lastIndexOf('Source Text:') + 12).replace(/\s*Translated Text:\s*$/, '')
+        : text;
     const content = `[zh] ${source.trim()}`;
     const message = { role: 'assistant', content };
     if (request.stream) {

@@ -81,7 +81,7 @@ import {
 } from '../session';
 import { tabText } from '../tabs/strings';
 import { copyHoveredParagraph, translationCommands } from '../translation/commands';
-import { engineSelectable } from '../translation/engines';
+import { engineAvailability } from '../translation/engines';
 import { showTranslations } from '../translation/state';
 import { menuText } from './menu-strings';
 import { changeTabs, toggleSidebar } from './motion';
@@ -532,7 +532,7 @@ function optionMenus(): MenuItems {
       ENGINES.map((engine) => ({
         value: engine,
         title: st(ENGINE_NAMES[engine]),
-        disabled: !engineSelectable(engine),
+        disabled: engineAvailability().installing !== null,
       })),
       prefs.engine,
       (value) => setPreference('engine', value),

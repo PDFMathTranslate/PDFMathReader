@@ -172,7 +172,7 @@ function CloseButton(props: { tab: () => Tab; index: () => number; active: () =>
       accessibilityLabel={tabText('closeTab')}
       tooltip={tabText('closeTab')}
       onPress={() => changeTabs(() => closeTab(props.tab()))}
-      class="absolute items-center justify-center rounded-[4px]"
+      class="absolute items-center justify-center rounded-[4px] corner-squircle"
       hoverStyle={{ backgroundColor: tone().closeHover }}
       style={{
         left: 5,
@@ -238,6 +238,7 @@ function TabItem(props: { tab: () => Tab; index: () => number; width: () => numb
         height: TAB_HEIGHT,
         paddingHorizontal: 26,
         borderRadius: TAB_HEIGHT / 2,
+        borderCurve: 'continuous',
         backgroundColor: active() ? tone().active : hovered() ? tone().hover : 'transparent',
         boxShadow: active()
           ? '0 0 0 0.5px rgb(0 0 0 / 0.06), 0 1px 2px rgb(0 0 0 / 0.1)'
@@ -321,6 +322,7 @@ export function TabBar() {
           height: TRACK_HEIGHT,
           padding: TRACK_PADDING,
           borderRadius: TRACK_HEIGHT / 2,
+          borderCurve: 'continuous',
           backgroundColor: tone().track,
         }}
       >

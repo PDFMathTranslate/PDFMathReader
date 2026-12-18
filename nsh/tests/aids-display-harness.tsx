@@ -52,6 +52,7 @@ async function probe(): Promise<void> {
     const plainKernel = folder(await Pdf.renderPage(kernel.id, 0, 400));
     Pdf.setDocumentFonts(['Georgia', '', '', '', '', ''], []);
     const fonted = folder(await Pdf.renderPage(original.id, 0, 400));
+    const thumbnail = folder(await Pdf.renderThumbnail(original.id, 0, 128));
     const kernelSame = folder(await Pdf.renderPage(kernel.id, 0, 400));
     Pdf.setDocumentFonts([`No Such Font ${Date.now()}`, '', '', '', '', ''], ['Georgia']);
     const missing = folder(await Pdf.renderPage(original.id, 0, 400));
@@ -60,6 +61,7 @@ async function probe(): Promise<void> {
     push(
       `fonts-original:${plain === original.id}:${fonted !== original.id}`,
       `fonts-missing:${missing === original.id}`,
+      `fonts-thumbnail:${thumbnail === original.id}`,
       `fonts-kernel:${plainKernel === kernel.id}:${kernelSame === kernel.id}:${kernelFonted !== kernel.id}`,
     );
   } catch (error) {

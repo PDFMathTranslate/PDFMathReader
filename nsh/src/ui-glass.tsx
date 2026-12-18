@@ -15,7 +15,7 @@ import {
 import { reducedMotion as reduceMotion } from './shell/motion';
 import { MOTION_CURVE, slow } from './shell/motion';
 import { chrome, colors, glass, overlayGlass, solid } from './shell/theme';
-import { liquidGlass, preferences } from './settings/preferences';
+import { liquidGlass, transparencyReduced } from './settings/preferences';
 
 export { liquidGlass };
 
@@ -23,7 +23,7 @@ export { liquidGlass };
  * window at all times (Electron's `vibrancy: 'sidebar'` with `visualEffectState: 'active'`; the
  * window's own `backdrop` turns grey when it loses the focus). None under Reduce transparency. */
 export const windowMaterial = () =>
-  preferences().reduceTransparency
+  transparencyReduced()
     ? undefined
     : ({
         backdrop: { material: 'sidebar', blending: 'behindWindow', state: 'active' },
@@ -31,7 +31,7 @@ export const windowMaterial = () =>
 
 /** A window root's fill: nothing over the material, Electron's opaque one under Reduce
  * transparency. */
-export const windowFill = () => (preferences().reduceTransparency ? solid.chrome : 'transparent');
+export const windowFill = () => (transparencyReduced() ? solid.chrome : 'transparent');
 
 /** The overlays that take Liquid Glass, as the Electron app's macOS Liquid Glass style draws them:
  * - `palette`: the highlight toolbar (`.annotation-toolbar`, a capsule);

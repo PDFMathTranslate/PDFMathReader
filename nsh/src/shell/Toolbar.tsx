@@ -23,12 +23,14 @@ import { ChromeButton } from './ChromeButton';
 import { MOTION_CURVE, MOTION_MS, slow, toggleSidebar } from './motion';
 import { t } from './strings';
 import { symbols } from './symbols';
-import { liquidGlass, preferences } from '../settings/preferences';
+import { liquidGlass, transparencyReduced } from '../settings/preferences';
 import { chrome, colors, fills, glass, solid } from './theme';
 import { TITLEBAR_OVERHANG } from './TitlebarWash';
 
+/** A document's name as Electron shows it: its file name, `.pdf` added unless it already ends in
+ * `.pdf` or, for a converted book, `.epub`. */
 export function documentTitle(title: string): string {
-  return title.toLowerCase().endsWith('.pdf') ? title : `${title}.pdf`;
+  return /\.(pdf|epub)$/i.test(title) ? title : `${title}.pdf`;
 }
 
 /** Electron's seven blur levels (`progressive-titlebar.css`): each layer's radius, and where its
@@ -74,8 +76,8 @@ function ProgressiveTitlebar() {
 }
 
 /** The titlebar with Liquid Glass off: Electron's `.content-glass .toolbar`, a translucent fill
- * over a blur of the pages under it; under Reduce transparency opaque (`#fcfcfc` / `#28282b`) with
- * a hairline. */
+ * over a blur of the pages under it, with its `--chrome-divider` hairline along the bottom; under
+ * Reduce transparency opaque (`#fcfcfc` / `#28282b`). */
 function SolidTitlebar() {
   return (
     <View
@@ -85,9 +87,9 @@ function SolidTitlebar() {
         height: toolbarHeight(),
         pointerEvents: 'none',
         backgroundColor: fills.toolbar,
-        ...(preferences().reduceTransparency
-          ? { borderBottomWidth: 1, borderColor: solid.innerEdge }
-          : { backdropFilter: 'blur(20px) saturate(125%)' }),
+        borderBottomWidth: 1,
+        borderColor: transparencyReduced() ? solid.innerEdge : chrome.divider,
+        ...(transparencyReduced() ? {} : { backdropFilter: 'blur(20px) saturate(125%)' }),
       }}
     />
   );

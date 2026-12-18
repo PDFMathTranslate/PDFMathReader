@@ -5,12 +5,15 @@
 //! character, for selecting and highlighting on the page image; highlights
 //! are kept as JSON beside the library.
 
+mod annotation_import;
 mod appshell;
 mod bundle;
 mod cover;
+mod diagnostics;
 mod edit;
 mod emphasis;
 mod epub;
+mod epub_css;
 #[cfg(target_os = "macos")]
 mod epub_layout;
 mod fonts;
@@ -33,6 +36,7 @@ mod pdfkit;
 use nsh_core::prelude::*;
 
 pub use appshell::AppShell;
+pub use diagnostics::Diagnostics;
 pub use glyphs::{PageText, TextLine};
 pub use keychain::Keychain;
 pub use links::PageLink;
@@ -102,9 +106,18 @@ fn discard(id: &str) -> Result<(), String> {
 
 /// Imports a document the user picked, dropped or opened: an import claims
 /// the bytes, so a page edit that made the same document no longer marks it
-/// history-only.
+/// history-only. The highlights and notes the PDF carries join the document's
+/// annotations and leave the copy the library keeps (`annotation_import`).
 fn import(data: &[u8], name: &str) -> Result<PdfInfo, String> {
-    let id = store::save(data)?;
+    let imported = annotation_import::import(data);
+    let id = match &imported.stripped {
+        Some(kept) => store::save_kept(data, kept)?,
+        None => store::save(data)?,
+    };
+    store::merge_imported(&id, &imported.annotations, &imported.native_refs)?;
+    if let Some(links) = &imported.transfer_quick_links {
+        store::save_transfer(&id, links)?;
+    }
     store::set_history_only(&id, false)?;
     store::set_title(&id, name)?;
     platform::info(&id)
@@ -125,10 +138,11 @@ fn import_translated(data: &[u8]) -> Result<PdfInfo, String> {
 const MAX_EPUB_PDF_BYTES: usize = 200 * 1024 * 1024;
 /// Raised when the layout changes, so books are converted again (Electron's
 /// `CONVERTER_VERSION`).
-const EPUB_CONVERTER_VERSION: u32 = 2;
+const EPUB_CONVERTER_VERSION: u32 = 6;
 
 /// Imports an EPUB book as the paged PDF `epub::convert` makes of it, titled by its file name
-/// (or the book's title). A book converted before opens its earlier PDF: the conversion is
+/// with `.epub`, as Electron names it (`basename(path)`), or the book's title when there is no
+/// name. A book converted before opens its earlier PDF, retitled so: the conversion is
 /// remembered beside the library's documents, keyed by the book's bytes and the converter's
 /// version.
 fn import_epub(data: &[u8], name: &str) -> Result<PdfInfo, String> {
@@ -138,6 +152,9 @@ fn import_epub(data: &[u8], name: &str) -> Result<PdfInfo, String> {
         let id = id.trim();
         if store::document_path(id).is_ok_and(|path| path.exists()) {
             store::set_history_only(id, false)?;
+            if !name.trim().is_empty() {
+                store::set_title(id, &epub_file_name(name, ""))?;
+            }
             return platform::info(id);
         }
     }
@@ -145,15 +162,21 @@ fn import_epub(data: &[u8], name: &str) -> Result<PdfInfo, String> {
     if pdf.len() > MAX_EPUB_PDF_BYTES {
         return Err("The converted EPUB exceeds 200 MB.".into());
     }
+    let info = import(&pdf, &epub_file_name(name, &title))?;
+    store::write_atomically(&marker, info.id.as_bytes())?;
+    Ok(info)
+}
+
+/// The name a converted book is shown by: its file name, ending in `.epub`, or `title` with
+/// `.epub` when the file has no name.
+fn epub_file_name(name: &str, title: &str) -> String {
     let stem = name.trim();
     let stem = stem
         .strip_suffix(".epub")
         .or_else(|| stem.strip_suffix(".EPUB"))
         .unwrap_or(stem);
     let stem = if stem.is_empty() { title.trim() } else { stem };
-    let info = import(&pdf, &format!("{stem}.pdf"))?;
-    store::write_atomically(&marker, info.id.as_bytes())?;
-    Ok(info)
+    format!("{stem}.epub")
 }
 
 /// Discards the documents page edits made that `keep` does not name, and
@@ -180,6 +203,7 @@ fn native(registry: &mut Registry) {
     registry.module::<Pdf>();
     registry.module::<Keychain>();
     registry.module::<AppShell>();
+    registry.module::<Diagnostics>();
 }
 
 /// A document in the library.
@@ -431,6 +455,16 @@ impl Pdf {
         .map_err(|error| error.to_string())?
     }
 
+    /// Renders page `index` as `renderPage` does, but always in the PDF's
+    /// own fonts: the sidebar's thumbnails, the page gallery and the library's
+    /// covers, which Electron draws from the original document whatever
+    /// document fonts the reader uses. Watermark removal still applies.
+    pub async fn render_thumbnail(id: String, index: u32, width: u32) -> Result<String, String> {
+        blocking(move || platform::render(&watermark::source_id(&id)?, index, width))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
     /// Settings › General › Show translations over the original: the id of
     /// translated page `id` (one `importTranslatedPage` made) with the paper
     /// colour laid under each translated paragraph whose original is part of a
@@ -679,6 +713,43 @@ impl Pdf {
                 .join(&id)
                 .join(translated_pdf::file_name(&name));
             translated_pdf::write(&id, &pages, &path)?;
+            Ok(path.to_string_lossy().into_owned())
+        })
+        .await
+        .map_err(|error| error.to_string())?
+    }
+
+    /// The quick links a device sent along in document `id`'s PDF, as the JSON list it sent
+    /// (pages from 1), or `""` when none came: Electron's transfer quick links, which a
+    /// document without quick links of its own takes.
+    pub async fn transfer_quick_links(id: String) -> Result<String, String> {
+        blocking(move || store::transfer(&id))
+            .await
+            .map_err(|error| error.to_string())?
+    }
+
+    /// Writes document `id`'s PDF with its annotations in, as Electron keeps them in the file
+    /// (`embedAnnotationDocument`: a highlight as `/Highlight`, a note as `/Text`, each with the
+    /// annotation itself, so the app reads them back), as `<name>.pdf` in the app's data folder.
+    /// Resolves with its path; a document without annotations is its library copy.
+    pub async fn write_annotated_pdf(id: String, name: String) -> Result<String, String> {
+        blocking(move || {
+            let library = store::document_path(&id)?;
+            let json = store::annotations(&id)?;
+            if json.trim() == "[]" {
+                return Ok(library.to_string_lossy().into_owned());
+            }
+            let data = std::fs::read(&library).map_err(|error| error.to_string())?;
+            let bytes = annotation_import::embed(&data, &json)?;
+            let folder = library
+                .parent()
+                .and_then(|folder| folder.parent())
+                .ok_or("The data directory is unknown.")?
+                .join("annotated-files")
+                .join(&id);
+            std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
+            let path = folder.join(annotation_import::file_name(&name));
+            store::write_atomically(&path, &bytes)?;
             Ok(path.to_string_lossy().into_owned())
         })
         .await

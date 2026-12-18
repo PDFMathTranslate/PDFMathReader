@@ -91,7 +91,13 @@ export function KernelStatusLine() {
     >
       <View
         testID="kernel-light"
-        style={{ width: 8, height: 8, borderRadius: 4, backgroundColor: lightColor(engine()) }}
+        style={{
+          width: 8,
+          height: 8,
+          borderRadius: 4,
+          borderCurve: 'continuous',
+          backgroundColor: lightColor(engine()),
+        }}
       />
       <Text style={text}>{st(ENGINE_NAMES[engine()])}</Text>
       <Text testID="kernel-version" style={text}>
@@ -108,7 +114,7 @@ export function KernelStatusLine() {
   );
 }
 
-type StepState = 'pending' | 'working' | 'complete' | 'failed';
+export type StepState = 'pending' | 'working' | 'complete' | 'failed';
 
 const DANGER = '#d92d20';
 const SUCCESS = '#248a3d';
@@ -158,6 +164,27 @@ export function KernelInstallGuide() {
       }),
     );
   };
+  return (
+    <If when={!ready() || busy()}>
+      <InstallGuidePanel steps={steps()} failed={failed()} busy={busy()} onStart={start} />
+    </If>
+  );
+}
+
+/** The guide's panel: the four steps in `steps`, the failure of step `failed.step` with the
+ * network hint (and uv's help link for the first two steps), and the button that starts or
+ * retries the installation. The live guide and Developer options' simulated one both draw it. */
+export function InstallGuidePanel(props: {
+  steps: StepState[];
+  failed: { step: number; message: string } | null;
+  busy: boolean;
+  onStart: () => void;
+  testID?: string;
+}) {
+  const busy = () => props.busy;
+  const failed = () => props.failed;
+  const steps = () => props.steps;
+  const start = () => props.onStart();
   const stateColor = (state: StepState, rest: string) =>
     state === 'working'
       ? colors.accent
@@ -167,141 +194,141 @@ export function KernelInstallGuide() {
           ? SUCCESS
           : rest;
   return (
-    <If when={!ready() || busy()}>
-      <View
-        testID="kernel-install-guide"
-        role="group"
-        accessibilityLabel={w().title}
-        style={{
-          padding: 20,
-          borderRadius: 12,
-          borderWidth: 1,
-          borderColor: palette().divider,
-          backgroundColor: palette().control,
-        }}
-      >
-        <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{w().title}</Text>
-        <Text style={{ marginTop: 11, fontSize: 12, lineHeight: 18, color: colors.secondary }}>
-          {w().intro}
-        </Text>
-        <View style={{ marginVertical: 18 }}>
-          {[0, 1, 2, 3].map((index) => {
-            const state = () => steps()[index];
-            return (
-              <View
-                testID={`kernel-step-${index}`}
-                class="flex-row items-start"
-                style={{
-                  gap: 12,
-                  paddingVertical: 14,
-                  borderTopWidth: index ? 1 : 0,
-                  borderTopColor: palette().divider,
-                }}
-              >
-                <View
-                  class="items-center justify-center"
-                  style={{
-                    width: 28,
-                    height: 28,
-                    borderRadius: 14,
-                    backgroundColor:
-                      state() === 'working'
-                        ? accentAlpha(0.12)
-                        : state() === 'failed'
-                          ? 'rgba(217,45,32,0.1)'
-                          : state() === 'complete'
-                            ? 'rgba(36,138,61,0.1)'
-                            : palette().hover,
-                  }}
-                >
-                  <Text
-                    style={{
-                      fontSize: 12,
-                      fontWeight: '600',
-                      color: stateColor(state(), colors.secondary),
-                    }}
-                  >
-                    {state() === 'complete' ? '✓' : String(index + 1)}
-                  </Text>
-                </View>
-                <View class="flex-1" style={{ gap: 5 }}>
-                  <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>
-                    {w().steps[index]}
-                  </Text>
-                  <Text style={{ fontSize: 12, lineHeight: 18, color: colors.secondary }}>
-                    {w().descriptions[index]}
-                  </Text>
-                </View>
-                <Text
-                  style={{
-                    paddingTop: 2,
-                    fontSize: 11,
-                    color:
-                      state() === 'complete'
-                        ? colors.tertiary
-                        : stateColor(state(), colors.tertiary),
-                  }}
-                >
-                  {w()[state()]}
-                </Text>
-              </View>
-            );
-          })}
-        </View>
-        <If when={busy() ? null : failed()}>
-          {(error) => (
+    <View
+      testID={props.testID ?? 'kernel-install-guide'}
+      role="group"
+      accessibilityLabel={w().title}
+      style={{
+        padding: 20,
+        borderRadius: 12,
+        borderCurve: 'continuous',
+        borderWidth: 1,
+        borderColor: palette().divider,
+        backgroundColor: palette().control,
+      }}
+    >
+      <Text style={{ fontSize: 15, fontWeight: '600', color: colors.text }}>{w().title}</Text>
+      <Text style={{ marginTop: 11, fontSize: 12, lineHeight: 18, color: colors.secondary }}>
+        {w().intro}
+      </Text>
+      <View style={{ marginVertical: 18 }}>
+        {[0, 1, 2, 3].map((index) => {
+          const state = () => steps()[index];
+          return (
             <View
-              testID="kernel-install-error"
-              role="alert"
+              testID={`kernel-step-${index}`}
+              class="flex-row items-start"
               style={{
-                gap: 5,
-                paddingVertical: 12,
-                paddingHorizontal: 14,
-                marginBottom: 16,
-                borderRadius: 8,
-                backgroundColor: 'rgba(217,45,32,0.1)',
+                gap: 12,
+                paddingVertical: 14,
+                borderTopWidth: index ? 1 : 0,
+                borderTopColor: palette().divider,
               }}
             >
-              <Text style={{ fontSize: 12, lineHeight: 18, color: DANGER }}>{error().message}</Text>
-              <Text style={{ fontSize: 12, lineHeight: 18, color: colors.secondary }}>
-                {w().network}
-              </Text>
-              <If when={error().step <= 1}>
+              <View
+                class="items-center justify-center"
+                style={{
+                  width: 28,
+                  height: 28,
+                  borderRadius: 14,
+                  borderCurve: 'continuous',
+                  backgroundColor:
+                    state() === 'working'
+                      ? accentAlpha(0.12)
+                      : state() === 'failed'
+                        ? 'rgba(217,45,32,0.1)'
+                        : state() === 'complete'
+                          ? 'rgba(36,138,61,0.1)'
+                          : palette().hover,
+                }}
+              >
                 <Text
-                  role="link"
-                  onPress={() =>
-                    void openUrl('https://docs.astral.sh/uv/getting-started/installation/').catch(
-                      () => undefined,
-                    )
-                  }
-                  style={{ fontSize: 12, color: colors.accent }}
+                  style={{
+                    fontSize: 12,
+                    fontWeight: '600',
+                    color: stateColor(state(), colors.secondary),
+                  }}
                 >
-                  {`${w().help} ↗`}
+                  {state() === 'complete' ? '✓' : String(index + 1)}
                 </Text>
-              </If>
+              </View>
+              <View class="flex-1" style={{ gap: 5 }}>
+                <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>
+                  {w().steps[index]}
+                </Text>
+                <Text style={{ fontSize: 12, lineHeight: 18, color: colors.secondary }}>
+                  {w().descriptions[index]}
+                </Text>
+              </View>
+              <Text
+                style={{
+                  paddingTop: 2,
+                  fontSize: 11,
+                  color:
+                    state() === 'complete' ? colors.tertiary : stateColor(state(), colors.tertiary),
+                }}
+              >
+                {w()[state()]}
+              </Text>
             </View>
-          )}
-        </If>
-        <View
-          role="button"
-          testID="kernel-install-start"
-          accessibilityState={{ disabled: busy() }}
-          disabled={busy()}
-          onPress={start}
-          class="items-center justify-center self-start"
-          style={{
-            height: 32,
-            paddingHorizontal: 16,
-            borderRadius: 7,
-            backgroundColor: colors.accent,
-            opacity: busy() ? 0.45 : 1,
-          }}
-        >
-          <Text style={{ fontSize: 13, fontWeight: '500', color: '#ffffff' }}>
-            {busy() ? w().running : failed() ? w().retry : w().start}
-          </Text>
-        </View>
+          );
+        })}
       </View>
-    </If>
+      <If when={busy() ? null : failed()}>
+        {(error) => (
+          <View
+            testID="kernel-install-error"
+            role="alert"
+            style={{
+              gap: 5,
+              paddingVertical: 12,
+              paddingHorizontal: 14,
+              marginBottom: 16,
+              borderRadius: 8,
+              borderCurve: 'continuous',
+              backgroundColor: 'rgba(217,45,32,0.1)',
+            }}
+          >
+            <Text style={{ fontSize: 12, lineHeight: 18, color: DANGER }}>{error().message}</Text>
+            <Text style={{ fontSize: 12, lineHeight: 18, color: colors.secondary }}>
+              {w().network}
+            </Text>
+            <If when={error().step <= 1}>
+              <Text
+                role="link"
+                onPress={() =>
+                  void openUrl('https://docs.astral.sh/uv/getting-started/installation/').catch(
+                    () => undefined,
+                  )
+                }
+                style={{ fontSize: 12, color: colors.accent }}
+              >
+                {`${w().help} ↗`}
+              </Text>
+            </If>
+          </View>
+        )}
+      </If>
+      <View
+        role="button"
+        testID="kernel-install-start"
+        accessibilityState={{ disabled: busy() }}
+        disabled={busy()}
+        onPress={start}
+        class="items-center justify-center self-start"
+        style={{
+          height: 32,
+          paddingHorizontal: 16,
+          borderRadius: 7,
+          borderCurve: 'continuous',
+          backgroundColor: colors.accent,
+          opacity: busy() ? 0.45 : 1,
+        }}
+      >
+        <Text style={{ fontSize: 13, fontWeight: '500', color: '#ffffff' }}>
+          {busy() ? w().running : failed() ? w().retry : w().start}
+        </Text>
+      </View>
+    </View>
   );
 }

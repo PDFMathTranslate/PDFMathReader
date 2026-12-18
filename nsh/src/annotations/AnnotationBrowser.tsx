@@ -10,12 +10,14 @@ import {
   View,
   type ViewRef,
 } from 'nsh';
+import filterLines from '../../assets/symbols/filter-lines.svg';
+import selectChevron from '../../assets/symbols/select-chevron.svg';
 import { createFocusGroup } from '../shell/focus-group';
 import { DatePicker, Input } from 'nsh/base';
 import { Menu } from 'nsh/desktop';
 import type { OutlineItem, PdfInfo } from 'pdf-native';
 import { goToPage, notice } from '../session';
-import { chrome, colors, fills } from '../shell/theme';
+import { chrome, colors } from '../shell/theme';
 import { symbols } from '../shell/symbols';
 import { popupGlassMenu } from '../ui-glass';
 import {
@@ -55,74 +57,253 @@ function sectionTitle(key: string, label: string): string {
 }
 
 function formatDate(item: Annotation): string {
-  const date = new Date(item.modifiedAt || item.createdAt);
-  return Number.isNaN(date.getTime())
+  const value = item.modifiedAt || (!item.dateUnknown && item.createdAt) || '';
+  const date = new Date(value);
+  return !value || Number.isNaN(date.getTime())
     ? strings().browser.unknownDate
     : date.toLocaleDateString(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' });
 }
 
-/** Electron's filter popover as a native menu: Type, Color and Chapter, each a radio list with
- * All, and Reset Filters. */
-function openFilterMenu(outline: readonly OutlineItem[], at: { x: number; y: number }) {
+/** Whether Electron's filter panel is open under the Filter button. */
+const filtersOpen = signal(false);
+
+type Choice = { value: string; label: string };
+
+/** The choices of Electron's Type, Color and Chapter selects, All first. */
+function filterChoices(outline: readonly OutlineItem[]) {
   const words = strings().browser;
-  const current = filter();
+  const all = { value: '', label: words.all };
+  const used = [...new Set(annotations().items.map((item) => item.color.toLowerCase()))]
+    .filter(Boolean)
+    .sort();
+  return {
+    kind: [
+      all,
+      { value: 'highlight', label: words.highlight },
+      { value: 'comment', label: words.commentKind },
+    ],
+    color: [all, ...used.map((color) => ({ value: color, label: colorName(color) }))],
+    chapter: [
+      all,
+      ...outline.map((entry, index) => ({
+        value: String(index),
+        label: `${'  '.repeat(Math.min(entry.depth, 6))}${oneLine(entry.label)}`,
+      })),
+    ],
+  } satisfies Record<string, Choice[]>;
+}
+
+/** Electron's bordered select capsule: the chosen value, its list a native menu as a `<select>`'s
+ * on macOS. */
+function SelectField(props: {
+  testID: string;
+  label: string;
+  value: string;
+  choices: Choice[];
+  onChange: (value: string) => void;
+}) {
+  const shown = () =>
+    props.choices.find((choice) => choice.value === props.value)?.label.trim() ?? props.value;
+  return (
+    <View
+      role="button"
+      testID={props.testID}
+      accessibilityLabel={`${props.label}: ${shown()}`}
+      onPress={(event) =>
+        void Menu.popup(
+          props.choices.map((choice) => ({
+            label: choice.label,
+            checked: choice.value === props.value,
+            onSelect: () => props.onChange(choice.value),
+          })),
+          event.pagePosition,
+        )
+      }
+      class="flex-1 flex-row items-center"
+      style={{
+        minHeight: 28,
+        paddingLeft: 8,
+        paddingRight: 9,
+        gap: 6,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: chrome.border,
+      }}
+    >
+      <Text class="flex-1" style={{ numberOfLines: 1, fontSize: 11, color: colors.secondary }}>
+        {shown()}
+      </Text>
+      <Image src={selectChevron} style={{ width: 10, height: 10, tintColor: colors.secondary }} />
+    </View>
+  );
+}
+
+/** How an empty `<input type="date">` reads in the user's locale, as `mm/dd/yyyy`. */
+function datePattern(): string {
+  return new Intl.DateTimeFormat(undefined, { year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date(2000, 0, 1))
+    .map((part) =>
+      part.type === 'year'
+        ? 'yyyy'
+        : part.type === 'month'
+          ? 'mm'
+          : part.type === 'day'
+            ? 'dd'
+            : part.value,
+    )
+    .join('');
+}
+
+/** Electron's From or To `<input type="date">`: the day in a bordered capsule, picked from a
+ * calendar; the clear button empties it. */
+function DateField(props: {
+  testID: string;
+  label: string;
+  value: string;
+  onChange: (value: string) => void;
+}) {
+  const shown = () => {
+    if (!props.value) return datePattern();
+    const [year, month, day] = props.value.split('-').map(Number);
+    return new Date(year, month - 1, day).toLocaleDateString(undefined, {
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+    });
+  };
+  return (
+    <DatePicker
+      cleanable
+      value={props.value || null}
+      onChange={({ value }) => props.onChange(typeof value === 'string' ? value : '')}
+      accessibilityLabel={props.label}
+      clearButton={<Text style={{ fontSize: 11, color: colors.secondary }}>×</Text>}
+      clearButtonAccessibilityLabel={strings().browser.reset}
+      offset={4}
+      popupStyle={{
+        padding: 10,
+        borderRadius: 12,
+        borderCurve: 'continuous',
+        backgroundColor: chrome.raised,
+        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
+      }}
+      itemClass="h-7 min-w-7 items-center justify-center rounded-md corner-squircle selected:bg-accent"
+      headerClass="flex-row items-center justify-between"
+      rowClass="flex-row justify-between"
+      class="flex-1 flex-row items-center"
+      trigger={
+        <View
+          testID={props.testID}
+          class="flex-1 flex-row items-center"
+          style={{
+            minHeight: 28,
+            paddingHorizontal: 8,
+            borderRadius: 14,
+            borderWidth: 1,
+            borderColor: chrome.border,
+          }}
+        >
+          <Text style={{ numberOfLines: 1, fontSize: 11, color: colors.secondary }}>{shown()}</Text>
+        </View>
+      }
+    />
+  );
+}
+
+/** One row of Electron's filter panel: the name in a 65-point column, the control after it. */
+function FilterRow(props: { label: string; children: unknown }) {
+  return (
+    <View class="flex-row items-center" style={{ gap: 5 }}>
+      <Text style={{ width: 65, numberOfLines: 1, fontSize: 11, color: colors.secondary }}>
+        {props.label}
+      </Text>
+      {props.children as never}
+    </View>
+  );
+}
+
+/** Electron's filter panel (`.annotation-browser-filters`), open under the Filter button: Type,
+ * Color, Chapter (when the document has contents), From and To, and Reset filters while any is
+ * set. */
+function FilterPanel(props: { outline: () => OutlineItem[] }) {
+  const words = () => strings().browser;
+  const choices = computed(() => filterChoices(props.outline()));
   const set = (change: Partial<BrowserFilter>) =>
     filter.update((value) => ({ ...value, ...change }));
-  const used = [...new Set(annotations().items.map((item) => item.color.toLowerCase()))].sort();
-  void Menu.popup(
-    [
-      {
-        label: words.kind,
-        submenu: [
-          { label: words.all, checked: !current.kind, onSelect: () => set({ kind: '' }) },
-          {
-            label: words.highlight,
-            checked: current.kind === 'highlight',
-            onSelect: () => set({ kind: 'highlight' }),
-          },
-          {
-            label: words.commentKind,
-            checked: current.kind === 'comment',
-            onSelect: () => set({ kind: 'comment' }),
-          },
-        ],
-      },
-      {
-        label: words.color,
-        submenu: [
-          { label: words.all, checked: !current.color, onSelect: () => set({ color: '' }) },
-          ...used.map((color) => ({
-            label: colorName(color),
-            checked: current.color === color,
-            onSelect: () => set({ color }),
-          })),
-        ],
-      },
-      outline.length > 0 && {
-        label: words.chapter,
-        submenu: [
-          { label: words.all, checked: !current.chapter, onSelect: () => set({ chapter: '' }) },
-          ...outline.map((entry, index) => ({
-            label: `${'  '.repeat(Math.min(entry.depth, 6))}${oneLine(entry.label)}`,
-            checked: current.chapter === String(index),
-            onSelect: () => set({ chapter: String(index) }),
-          })),
-          {
-            label: words.noChapter,
-            checked: current.chapter === 'unknown',
-            onSelect: () => set({ chapter: 'unknown' }),
-          },
-        ],
-      },
-      { type: 'separator' },
-      {
-        label: words.reset,
-        disabled: filterCount(current) === 0,
-        onSelect: () => set({ kind: '', color: '', chapter: '', from: '', to: '' }),
-      },
-    ],
-    at,
+  return (
+    <View testID="annotation-browser-filters" style={{ gap: 6, paddingTop: 9, paddingBottom: 5 }}>
+      <FilterRow label={words().kind}>
+        <SelectField
+          testID="annotation-browser-filter-kind"
+          label={words().kind}
+          value={filter().kind}
+          choices={choices().kind}
+          onChange={(kind) => set({ kind: kind as BrowserFilter['kind'] })}
+        />
+      </FilterRow>
+      <FilterRow label={words().color}>
+        <SelectField
+          testID="annotation-browser-filter-color"
+          label={words().color}
+          value={filter().color}
+          choices={choices().color}
+          onChange={(color) => set({ color })}
+        />
+      </FilterRow>
+      <If when={props.outline().length > 0}>
+        <FilterRow label={words().chapter}>
+          <SelectField
+            testID="annotation-browser-filter-chapter"
+            label={words().chapter}
+            value={filter().chapter}
+            choices={choices().chapter}
+            onChange={(chapter) => set({ chapter })}
+          />
+        </FilterRow>
+      </If>
+      <FilterRow label={words().from}>
+        <DateField
+          testID="annotation-browser-from"
+          label={words().from}
+          value={filter().from}
+          onChange={(from) => set({ from })}
+        />
+      </FilterRow>
+      <FilterRow label={words().to}>
+        <DateField
+          testID="annotation-browser-to"
+          label={words().to}
+          value={filter().to}
+          onChange={(to) => set({ to })}
+        />
+      </FilterRow>
+      <If when={filterCount(filter()) > 0}>
+        <View
+          role="button"
+          testID="annotation-browser-reset"
+          accessibilityLabel={words().reset}
+          onPress={() => set({ kind: '', color: '', chapter: '', from: '', to: '' })}
+          style={{ alignSelf: 'flex-end', padding: 3 }}
+        >
+          <Text style={{ fontSize: 11, color: colors.secondary, textDecorationLine: 'underline' }}>
+            {words().reset}
+          </Text>
+        </View>
+      </If>
+    </View>
   );
+}
+
+/** A grouping's name as Electron's Group select shows it. */
+function groupLabel(group: BrowserGroup): string {
+  const words = strings().browser;
+  return {
+    none: words.none,
+    kind: words.kind,
+    date: words.date,
+    color: words.color,
+    chapter: words.chapter,
+  }[group];
 }
 
 function openGroupMenu(hasOutline: boolean, at: { x: number; y: number }) {
@@ -144,28 +325,61 @@ function openGroupMenu(hasOutline: boolean, at: { x: number; y: number }) {
   );
 }
 
-function ToolButton(props: {
-  testID: string;
+/** Electron's Filter button: the three-line icon and the label, 28 tall, pressed while its panel
+ * is open; it opens and closes the panel. */
+function FilterButton(props: { label: string; active: boolean; onPress: () => void }) {
+  return (
+    <View
+      role="button"
+      testID="annotation-browser-filter"
+      accessibilityLabel={props.label}
+      accessibilityState={{ expanded: props.active }}
+      onPress={() => props.onPress()}
+      class="flex-row items-center"
+      hoverStyle={{ backgroundColor: chrome.pressed }}
+      style={{
+        minHeight: 28,
+        paddingHorizontal: 7,
+        gap: 4,
+        borderRadius: 14,
+        backgroundColor: props.active ? chrome.pressed : 'transparent',
+      }}
+    >
+      <Image src={filterLines} style={{ width: 14, height: 14, tintColor: colors.secondary }} />
+      <Text style={{ fontSize: 11, color: colors.secondary }}>{props.label}</Text>
+    </View>
+  );
+}
+
+/** Electron's Group select: the chosen grouping in a bordered capsule with a chevron, 28 tall,
+ * at most 110 wide. */
+function GroupButton(props: {
   label: string;
-  active: boolean;
+  value: string;
   onPress: (at: { x: number; y: number }) => void;
 }) {
   return (
     <View
       role="button"
-      testID={props.testID}
-      accessibilityLabel={props.label}
+      testID="annotation-browser-group"
+      accessibilityLabel={`${props.label}: ${props.value}`}
       onPress={(event) => props.onPress(event.pagePosition)}
-      class="items-center justify-center rounded-[7px] px-2"
-      hoverStyle={{ backgroundColor: chrome.pressed }}
+      class="flex-row items-center"
       style={{
-        height: 24,
-        backgroundColor: props.active ? fills.selectedThumbnail : 'transparent',
+        minHeight: 28,
+        maxWidth: 110,
+        paddingLeft: 8,
+        paddingRight: 9,
+        gap: 6,
+        borderRadius: 14,
+        borderWidth: 1,
+        borderColor: chrome.border,
       }}
     >
-      <Text style={{ fontSize: 11, color: props.active ? colors.text : colors.secondary }}>
-        {props.label}
+      <Text style={{ flexShrink: 1, numberOfLines: 1, fontSize: 11, color: colors.secondary }}>
+        {props.value}
       </Text>
+      <Image src={selectChevron} style={{ width: 10, height: 10, tintColor: colors.secondary }} />
     </View>
   );
 }
@@ -173,56 +387,6 @@ function ToolButton(props: {
 type Row =
   | { type: 'header'; key: string; title: string; count: number; swatch?: string }
   | { type: 'item'; key: string; item: Annotation };
-
-/** Electron's From and To as one range picker beside Filter and Group: the annotations made in
- * the days picked; the clear button lifts the bound. */
-function DateRangeButton() {
-  const words = () => strings().browser;
-  const value = (): [string, string] | null =>
-    filter().from || filter().to ? [filter().from, filter().to] : null;
-  return (
-    <DatePicker
-      range
-      cleanable
-      value={value() as never}
-      onChange={({ value: picked }) => {
-        const [from, to] = Array.isArray(picked) ? picked : ['', ''];
-        filter.update((current) => ({ ...current, from: from ?? '', to: to ?? '' }));
-      }}
-      accessibilityLabel={`${words().from} – ${words().to}`}
-      clearButton={<Text style={{ fontSize: 11, color: colors.secondary }}>×</Text>}
-      clearButtonAccessibilityLabel={words().reset}
-      offset={4}
-      popupStyle={{
-        padding: 10,
-        borderRadius: 12,
-        backgroundColor: chrome.raised,
-        boxShadow: '0 8px 24px rgba(0,0,0,0.18)',
-      }}
-      itemClass="h-7 min-w-7 items-center justify-center rounded-md selected:bg-accent"
-      headerClass="flex-row items-center justify-between"
-      rowClass="flex-row justify-between"
-      class="flex-row items-center"
-      trigger={
-        <View
-          testID="annotation-browser-dates"
-          class="items-center justify-center rounded-[7px] px-2"
-          hoverStyle={{ backgroundColor: chrome.pressed }}
-          style={{
-            height: 24,
-            backgroundColor: value() ? fills.selectedThumbnail : 'transparent',
-          }}
-        >
-          <Text style={{ fontSize: 11, color: value() ? colors.text : colors.secondary }}>
-            {value()
-              ? `${filter().from || '…'} – ${filter().to || '…'}`
-              : `${words().from} – ${words().to}`}
-          </Text>
-        </View>
-      }
-    />
-  );
-}
 
 /** ↑ and ↓ between the focused annotation and its neighbours, as Electron's `sidebarKeyboard`. */
 const itemArrows = createFocusGroup();
@@ -279,41 +443,29 @@ function ItemRow(props: {
       accessibilityLabel={`${text() || comment()} · ${words.browser.page.replace('{page}', String(props.item.page + 1))}`}
       onPress={open}
       onContextMenu={(event) => menu(event.pagePosition)}
-      class="flex-row rounded-[12px]"
       hoverStyle={{ backgroundColor: chrome.pressed }}
-      style={{ gap: 8, paddingVertical: 7, paddingHorizontal: 8 }}
+      style={{
+        gap: 5,
+        padding: 10,
+        marginBottom: 4,
+        borderRadius: 14,
+      }}
     >
-      <View
-        style={{
-          width: 4,
-          borderRadius: 2,
-          alignSelf: 'stretch',
-          backgroundColor: props.item.color || colors.tertiary,
-          opacity: props.item.kind === 'comment' && !props.item.color ? 0.5 : 0.85,
-        }}
-      />
-      <View class="flex-1" style={{ gap: 3 }}>
-        <If when={text()}>
-          <Text style={{ numberOfLines: 3, fontSize: 12, lineHeight: 17, color: colors.text }}>
-            {text()}
-          </Text>
-        </If>
-        <If when={comment()}>
-          <Text
-            style={{
-              numberOfLines: 3,
-              fontSize: 12,
-              lineHeight: 17,
-              color: colors.secondary,
-              fontStyle: 'italic',
-            }}
-          >
-            {comment()}
-          </Text>
-        </If>
+      <View class="flex-row items-center" style={{ gap: 4 }}>
+        <View
+          style={{
+            width: 10,
+            height: 10,
+            borderRadius: 5,
+            borderWidth: 1,
+            borderColor: 'rgba(0,0,0,0.13)',
+            backgroundColor: props.item.kind === 'comment' ? '#8e8e93' : props.item.color,
+          }}
+        />
         <Text
           testID={`annotation-browser-meta-${props.item.id}`}
-          style={{ fontSize: 10, color: colors.tertiary }}
+          class="flex-1"
+          style={{ fontSize: 10, color: colors.secondary }}
         >
           {[
             props.item.origin === 'translation' ? words.browser.translation : words.browser.source,
@@ -322,6 +474,19 @@ function ItemRow(props: {
           ].join(' · ')}
         </Text>
       </View>
+      <If when={text()}>
+        <Text style={{ numberOfLines: 4, fontSize: 12, color: colors.text }}>{text()}</Text>
+      </If>
+      <If when={props.item.comment}>
+        <Text style={{ numberOfLines: 4, fontSize: 12, color: colors.text }}>
+          {props.item.comment}
+        </Text>
+      </If>
+      <If when={!text() && !props.item.comment}>
+        <Text style={{ fontSize: 12, color: colors.text }}>
+          {props.item.kind === 'comment' ? words.browser.commentKind : words.browser.highlight}
+        </Text>
+      </If>
     </View>
   );
 }
@@ -376,7 +541,9 @@ export function AnnotationBrowser(props: {
             paddingHorizontal: 7,
             gap: 6,
             borderRadius: 14,
-            backgroundColor: chrome.pressed,
+            borderCurve: 'continuous',
+            borderWidth: 1,
+            borderColor: chrome.border,
           }}
         >
           <Image
@@ -390,24 +557,24 @@ export function AnnotationBrowser(props: {
             onChange={({ value }) => filter.update((current) => ({ ...current, query: value }))}
             placeholder={words().search}
             accessibilityLabel={words().search}
-            style={{ fontSize: 12, color: colors.text, backgroundColor: 'transparent' }}
+            style={{ fontSize: 11, color: colors.text, backgroundColor: 'transparent' }}
           />
         </View>
-        <View class="flex-row justify-end" style={{ gap: 6 }}>
-          <ToolButton
-            testID="annotation-browser-filter"
+        <View class="flex-row items-center justify-between" style={{ gap: 6 }}>
+          <FilterButton
             label={filtered() ? `${words().filter} · ${filterCount(filter())}` : words().filter}
-            active={filtered()}
-            onPress={(at) => openFilterMenu(props.outline(), at)}
+            active={filtersOpen()}
+            onPress={() => filtersOpen.update((open) => !open)}
           />
-          <ToolButton
-            testID="annotation-browser-group"
+          <GroupButton
             label={words().group}
-            active={filter().group !== 'none'}
+            value={groupLabel(filter().group)}
             onPress={(at) => openGroupMenu(props.outline().length > 0, at)}
           />
-          <DateRangeButton />
         </View>
+        <If when={filtersOpen()}>
+          <FilterPanel outline={props.outline} />
+        </If>
       </View>
       <If
         when={rows().length > 0}
@@ -432,7 +599,11 @@ export function AnnotationBrowser(props: {
           each={rows()}
           keyExtractor={(row) => row.key}
           estimatedItemSize={64}
-          contentStyle={{ padding: 8, paddingBottom: props.bottomInset }}
+          contentStyle={{
+            paddingVertical: 10,
+            paddingHorizontal: 10,
+            paddingBottom: props.bottomInset,
+          }}
         >
           {(row) => (
             <If
@@ -458,6 +629,7 @@ export function AnnotationBrowser(props: {
                       width: 8,
                       height: 8,
                       borderRadius: 4,
+                      borderCurve: 'continuous',
                       backgroundColor: (row() as Extract<Row, { type: 'header' }>).swatch,
                     }}
                   />

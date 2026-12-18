@@ -1,4 +1,5 @@
 import { signal, Storage } from 'nsh';
+import { lineage } from '../document-lineage';
 import { documentStatus, drainChangedDocuments, type DocumentTranslationStatus } from './scheduler';
 
 /** Each document's last translation snapshot, kept across launches under this storage key. */
@@ -20,9 +21,16 @@ async function load(): Promise<void> {
 }
 
 /** The last snapshot of `docId`'s translation (Electron's `translationStatus` of a recent
- * document), or `undefined` when it was never translated. */
+ * document), or `undefined` when it was never translated. A document a page edit made shows its
+ * predecessors' latest until it is translated itself, as Electron's recent entry keeps its status
+ * across an edit. */
 export function documentTranslationStatus(docId: string): DocumentTranslationStatus | undefined {
-  return translationStatuses()[docId];
+  const statuses = translationStatuses();
+  if (statuses[docId]) return statuses[docId];
+  return lineage(docId)
+    .map((id) => statuses[id])
+    .filter((status) => status !== undefined)
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0];
 }
 
 async function record(): Promise<void> {

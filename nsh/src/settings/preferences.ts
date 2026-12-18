@@ -67,8 +67,9 @@ export const LANGUAGES = [
 ] as const;
 
 /** Translation kernels, as Electron's kernel mode switcher lists them. Fast and Precise are the
- * Python kernels: a stored choice of one is kept while it is not installed, and translations use
- * `pdf_inspector` until it is (`activeEngine` in `translation/engines.ts`). */
+ * Python kernels: a stored choice of one is kept while it is not installed, and translation
+ * reports the kernel as unavailable until it is (`kernelUnavailable` in `translation/engines.ts`),
+ * as Electron does. */
 export const ENGINES = ['pdf_inspector', 'pdf_math_fast', 'pdf_math_precise'] as const;
 export type Engine = (typeof ENGINES)[number];
 export const SUPPORTED_ENGINES: readonly Engine[] = ENGINES;
@@ -345,14 +346,30 @@ export const PREFERENCES_KEY = 'preferences';
 const LEGACY_LANGUAGE_KEY = 'targetLanguage';
 
 export const preferences = signal<Preferences>(DEFAULT_PREFERENCES);
-/** Whether surfaces draw Liquid Glass: Settings › Appearance › Liquid Glass is on and Reduce
- * transparency off. Otherwise the floating glass surfaces take a solid fill; the window's own
- * surfaces stay translucent over its material until Reduce transparency is on (`setOpaqueSource`). NSH reads no system reduce-transparency
- * setting, so this is the app's own. */
-export const liquidGlass = computed(
-  () => preferences().interfaceStyle === 'liquid-glass' && !preferences().reduceTransparency,
+/** System Settings › Accessibility › Display as last read (`refreshSystemAccessibility` in
+ * `aids/display.ts`): Electron's `prefers-reduced-transparency` and `prefers-contrast` media
+ * queries. */
+export const systemDisplay = signal({ reduceTransparency: false, increaseContrast: false });
+
+/** Whether transparency is reduced: Settings › Performance › Reduce transparency, or the system's
+ * own setting, as Electron's `data-reduce-transparency` and `prefers-reduced-transparency` rules
+ * both make the window's surfaces opaque. */
+export const transparencyReduced = computed(
+  () => preferences().reduceTransparency || systemDisplay().reduceTransparency,
 );
-setOpaqueSource(() => preferences().reduceTransparency);
+
+/** Whether surfaces draw Liquid Glass: Settings › Appearance › Liquid Glass is on, and neither
+ * transparency is reduced nor the system's Increase contrast is on (Electron's `accessible` in
+ * `liquid-glass.mjs`). Otherwise the floating glass surfaces take a solid fill; the window's own
+ * surfaces stay translucent over its material until transparency is reduced
+ * (`setOpaqueSource`). */
+export const liquidGlass = computed(
+  () =>
+    preferences().interfaceStyle === 'liquid-glass' &&
+    !transparencyReduced() &&
+    !systemDisplay().increaseContrast,
+);
+setOpaqueSource(() => transparencyReduced());
 /** Why the Keychain did not take the API key last time, shown under the key's field. */
 export const keychainError = signal<string | null>(null);
 

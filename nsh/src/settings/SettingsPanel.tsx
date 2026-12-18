@@ -186,7 +186,13 @@ function ParallelSlider(props: {
               style={{ left: left(mark.level), width: 80, marginLeft: -40, top: 4.5, gap: 5.5 }}
             >
               <View
-                style={{ width: 3, height: 3, borderRadius: 1.5, backgroundColor: '#aaaaaa' }}
+                style={{
+                  width: 3,
+                  height: 3,
+                  borderRadius: 1.5,
+                  borderCurve: 'continuous',
+                  backgroundColor: '#aaaaaa',
+                }}
               />
               <Text style={{ fontSize: 11, lineHeight: 14, color: colors.secondary }}>
                 {mark.label}
@@ -232,6 +238,7 @@ function Field(props: {
           height: 26,
           paddingHorizontal: 8,
           borderRadius: 7,
+          borderCurve: 'continuous',
           borderWidth: 1,
           borderColor: palette().border,
           backgroundColor: palette().control,
@@ -537,7 +544,7 @@ function CategoryButton(props: { section: Category; detail?: string; onPress?: (
         if (props.onPress) props.onPress();
         else settingsSection.set(section.id);
       }}
-      class="flex-row items-center rounded-[6px]"
+      class="flex-row items-center rounded-[6px] corner-squircle"
       style={{
         minHeight: 32,
         gap: 10,
@@ -552,6 +559,7 @@ function CategoryButton(props: { section: Category; detail?: string; onPress?: (
           width: 22,
           height: 22,
           borderRadius: 5,
+          borderCurve: 'continuous',
           backgroundImage: `linear-gradient(180deg, ${section.tile[0]}, ${section.tile[1]})`,
           boxShadow: '0 1px 2px rgba(0,0,0,0.19)',
         }}
@@ -591,6 +599,7 @@ function SettingsSearchField() {
       style={{
         height: 30,
         borderRadius: 15,
+        borderCurve: 'continuous',
         marginBottom: 15,
         paddingHorizontal: 10,
         gap: 7,
@@ -804,7 +813,7 @@ function SettingsWorkspace(props: { windowed: boolean }) {
                 testID="settings-close"
                 accessibilityLabel={st('close')}
                 onPress={close}
-                class="items-center justify-center rounded-[6px]"
+                class="items-center justify-center rounded-[6px] corner-squircle"
                 hoverStyle={{ backgroundColor: palette().hover }}
                 style={{ width: 28, height: 28 }}
               >

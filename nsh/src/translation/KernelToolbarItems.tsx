@@ -6,7 +6,7 @@ import { preferences, setPreference } from '../settings/preferences';
 import { ChromeButton } from '../shell/ChromeButton';
 import { symbols } from '../shell/symbols';
 import { colors } from '../shell/theme';
-import { engineAvailability, engineSelectable } from './engines';
+import { engineAvailability } from './engines';
 import {
   ignoreKernelFailure,
   ignoreKernelFailureForNow,
@@ -20,7 +20,8 @@ import { engineLabel } from './strings';
 const ENGINES: EngineId[] = ['pdf_inspector', 'pdf_math_fast', 'pdf_math_precise'];
 
 /** Electron's toolbar kernel group: the kernel pop-up while Settings › Appearance › Show kernel
- * switching shortcut is on, and the "Translation failed." popover under a warning button while
+ * switching shortcut is on (every kernel can be chosen, as in Electron, but not while a kernel
+ * installs), and the "Translation failed." popover under a warning button while
  * the kernel in use fails. Pressing outside hides the popover for five minutes; "Don't prompt
  * again for this document" hides it for the document for good; Retry checks the kernel and
  * translates the failed pages again. */
@@ -36,7 +37,7 @@ export function KernelToolbarItems() {
           items={ENGINES.map((engine) => ({
             value: engine,
             title: engineLabel(engine),
-            disabled: busy() || !engineSelectable(engine),
+            disabled: busy(),
           }))}
           value={preferences().engine}
           onChange={(value) => setPreference('engine', value as EngineId)}

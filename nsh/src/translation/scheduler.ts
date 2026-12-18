@@ -29,8 +29,8 @@ import {
   rememberLayout,
   splitParagraphTranslation,
 } from './continuation';
-import { activeEngine, kernelService } from './engines';
-import { onKernelRetry, reportKernelFailure } from './kernelFailure';
+import { activeEngine, engineAvailability, engineReady, kernelService } from './engines';
+import { onKernelRetry, reportKernelFailure, reportUnavailableKernel } from './kernelFailure';
 import { readingAids } from '../aids/preferences';
 import { withoutWatermarks } from '../aids/watermark';
 import { remoteKernelFor, remoteKernelKey } from '../remote/remoteKernel';
@@ -429,6 +429,7 @@ export function setCurrentDocument(id: string | null, deferred = false): void {
     return;
   }
   currentDoc = id;
+  reportUnavailableKernel(id);
   void planBackground();
 }
 
@@ -491,7 +492,13 @@ function pump(): void {
   while (running < pageConcurrency()) {
     let next: PageJob | null = null;
     for (const job of jobs.values())
-      if ((job.users || job.background) && !job.finished && !job.controller && inScope(job))
+      if (
+        (job.users || job.background) &&
+        !job.finished &&
+        !job.controller &&
+        inScope(job) &&
+        untracked(() => engineReady(job.engine))
+      )
         if (!next || priority(job) < priority(next)) next = job;
     if (!next) return;
     void run(next);
@@ -1050,3 +1057,14 @@ export function drainChangedDocuments(): string[] {
   changedDocuments.clear();
   return list;
 }
+
+/** A kernel's pages wait until it is available (Electron settles only once `checkEngine` finds it
+ * so); they start as it becomes available, and its unavailability is reported meanwhile. */
+effect(() => {
+  engineAvailability();
+  activeEngine();
+  untracked(() => {
+    reportUnavailableKernel(currentDoc);
+    pump();
+  });
+});

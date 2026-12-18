@@ -6,6 +6,7 @@ import type { PdfInfo } from 'pdf-native';
 import { errorMessage, startBackend } from './src/backend';
 import { startDisplay } from './src/aids/display';
 import { resumeCompanionSharing } from './src/companion/companion';
+import './src/companion/documents';
 import './src/documents/autoAlign';
 import { sweepHistoryDocuments } from './src/gallery/edits';
 import { loadTargetLanguage } from './src/languages';
@@ -42,6 +43,7 @@ import { refreshPdfApplications } from './src/shell/open-with';
 import { colors, glass, solid } from './src/shell/theme';
 import { Toast } from './src/shell/Toast';
 import { Toolbar } from './src/shell/Toolbar';
+import { DeveloperWindow } from './src/developer/DeveloperWindow';
 import { TranslationDialogs } from './src/translation/TranslationDialogs';
 import {
   DOCUMENT_WINDOW,
@@ -230,5 +232,6 @@ mount(() => (
       {() => <WindowContent id="main" />}
     </Window>
     <SettingsWindow />
+    <DeveloperWindow />
   </>
 ));

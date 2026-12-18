@@ -1,6 +1,6 @@
 import { colorScheme, computed, effect, signal, untracked } from 'nsh';
 import { AppShell } from 'pdf-native';
-import { preferences, setPreference } from '../settings/preferences';
+import { preferences, setPreference, systemDisplay } from '../settings/preferences';
 import { setAccentSource } from '../shell/theme';
 import { DARK_APP_ICON, type DisplayPreferences } from './display-options';
 import './documentFonts';
@@ -27,6 +27,59 @@ export function refreshSystemAccentColor(): void {
     if (color !== untracked(systemAccentColor)) systemAccentColor.set(color);
   } catch {
     /* hosts without the extension keep the default blue */
+  }
+}
+
+/** Reads System Settings › Accessibility › Display again (Reduce transparency, Increase
+ * contrast), which Electron's media queries follow live: at startup and when a window takes the
+ * focus; `followSystemAccessibility` takes in each change as macOS reports it. */
+export function refreshSystemAccessibility(): void {
+  try {
+    const [reduceTransparency = false, increaseContrast = false] =
+      AppShell.systemDisplayAccessibility();
+    const last = untracked(systemDisplay);
+    if (
+      last.reduceTransparency !== reduceTransparency ||
+      last.increaseContrast !== increaseContrast
+    )
+      systemDisplay.set({ reduceTransparency, increaseContrast });
+  } catch {
+    /* hosts without the extension follow the app's own setting */
+  }
+}
+
+/** Takes in each change of Reduce transparency and Increase contrast as macOS reports it, for as
+ * long as the app runs (`AppShell.nextSystemDisplayAccessibility`, which observes
+ * `NSWorkspaceAccessibilityDisplayOptionsDidChangeNotification`). */
+async function followSystemAccessibility(): Promise<void> {
+  for (;;) {
+    let next: boolean[];
+    try {
+      next = await AppShell.nextSystemDisplayAccessibility();
+    } catch {
+      return;
+    }
+    const [reduceTransparency = false, increaseContrast = false] = next;
+    const last = untracked(systemDisplay);
+    if (
+      last.reduceTransparency !== reduceTransparency ||
+      last.increaseContrast !== increaseContrast
+    )
+      systemDisplay.set({ reduceTransparency, increaseContrast });
+  }
+}
+
+/** Takes in each change of the system accent colour as macOS reports it, for as long as the app
+ * runs (`AppShell.nextSystemAccentColor`, which observes the change natively). */
+async function followSystemAccentColor(): Promise<void> {
+  for (;;) {
+    let color: string | null;
+    try {
+      color = await AppShell.nextSystemAccentColor();
+    } catch {
+      return;
+    }
+    if (color !== untracked(systemAccentColor)) systemAccentColor.set(color);
   }
 }
 
@@ -64,6 +117,9 @@ export function startDisplay(): void {
   started = true;
   setAccentSource(chosenAccentColor);
   refreshSystemAccentColor();
+  void followSystemAccentColor();
+  refreshSystemAccessibility();
+  void followSystemAccessibility();
   effect(() => {
     const chosen = display().appIcon;
     const shown = colorScheme() === 'dark' ? DARK_APP_ICON : chosen;

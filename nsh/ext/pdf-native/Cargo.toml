@@ -14,15 +14,18 @@ hex = "0.4"
 regex = "1"
 unicode-normalization = "0.1"
 lopdf = { version = "0.48.0", default-features = false }
+serde_json = "1"
 flate2 = "1"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 security-framework = "3"
 objc2 = "0.6"
-objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSData", "NSGeometry", "NSArray", "NSRange"] }
-objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFAttributedString", "CFString", "CFData", "CFDictionary", "CFNumber"] }
+objc2-foundation = { version = "0.3", features = ["NSString", "NSURL", "NSData", "NSGeometry", "NSArray", "NSRange", "NSNotification", "NSDistributedNotificationCenter", "NSOperation", "NSObject", "block2"] }
+block2 = "0.6"
+objc2-core-foundation = { version = "0.3", features = ["CFCGTypes", "CFAttributedString", "CFString", "CFData", "CFDictionary", "CFNumber", "CFArray"] }
 objc2-pdf-kit = { version = "0.3", features = ["PDFDocument", "PDFPage", "PDFOutline", "PDFDestination", "PDFSelection", "objc2-core-graphics"] }
-objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGPDFDictionary", "CGPDFArray", "CGPDFObject", "CGPDFString", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGAffineTransform", "CGPDFContext", "CGDataConsumer", "CGDataProvider", "CGPath"] }
-objc2-core-text = { version = "0.3", features = ["CTFont", "CTFramesetter", "CTFrame", "CTParagraphStyle", "CTStringAttributes", "CTFontTraits", "CTFontDescriptor", "objc2-core-graphics"] }
-objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSColor", "NSColorSpace", "NSWorkspace", "objc2-core-foundation"] }
+objc2-core-graphics = { version = "0.3", features = ["CGPDFDocument", "CGPDFPage", "CGPDFDictionary", "CGPDFArray", "CGPDFObject", "CGPDFString", "CGContext", "CGBitmapContext", "CGColorSpace", "CGImage", "CGAffineTransform", "CGPDFContext", "CGDataConsumer", "CGDataProvider", "CGPath", "CGColor"] }
+objc2-core-text = { version = "0.3", features = ["CTFont", "CTFramesetter", "CTFrame", "CTParagraphStyle", "CTStringAttributes", "CTFontTraits", "CTFontDescriptor", "CTLine", "CTFontManager", "objc2-core-graphics"] }
+objc2-image-io = { version = "0.3", default-features = false, features = ["std", "CGImageSource", "objc2-core-graphics"] }
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSApplication", "NSResponder", "NSImage", "NSImageRep", "NSGraphicsContext", "NSColor", "NSColorSpace", "NSWorkspace", "objc2-core-foundation", "objc2-core-graphics"] }
 dispatch2 = "0.3"

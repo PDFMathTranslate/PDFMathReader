@@ -11,13 +11,25 @@
 //   {"type":"regenerate"}                 make a new pairing code
 //   {"type":"discovery","enabled":true}   advertise on the local network or stop
 //   {"type":"connections"}                report the connected devices
+//   {"type":"documents","documents":[…]}  share the library with devices (`companion-bridge.mjs`
+//                                         `push`); answered by `documents` with each library id's
+//                                         companion id
+//   {"type":"claim","document":"<id>","sessionID":"…","accept":false}
+//                                         hold a document for this Mac, as Electron's
+//                                         `claimDesktopDocument`; answered by `claim` with the
+//                                         `result` or the `error`, its `code` and `deviceName`,
+//                                         and what devices changed in it (`changes`)
+//   {"type":"release","document":"<id>","sessionID":"…"}  let it go again
+//   {"type":"adopted","document":"<id>","nshId":"…"}     the app took a device's changes over
 //   {"type":"settings","id":1,"settings":{…}} or {"type":"settings","id":1,"error":"…"}
 // and reads `PMR_COMPANION {…}` lines from standard output: `state`, `connections` and
 // `settings-request` (the translation settings and credentials the shared kernels use, asked
-// for at each page as Electron's `getCompanionTranslationSettings`). It exits when standard
+// for at each page as Electron's `getCompanionTranslationSettings`), and `document-changes`, what
+// devices changed in the shared documents since the app took them over. It exits when standard
 // input closes, which happens when the NSH app goes away.
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
+import { stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -25,9 +37,12 @@ import { createInterface } from 'node:readline';
 import { parseArgs } from 'node:util';
 import { createCompanionServer } from '../../electron/main/services/companion-server.mjs';
 import { startServer } from '../../server/app.mjs';
+import { createBridge } from './companion-bridge.mjs';
 import { packagedResources } from './packaged-resources.mjs';
 
 const SETTINGS_TIMEOUT_MS = 15_000;
+/** How often the store's files are looked at for a device's changes. */
+const CHANGES_POLL_MS = 1500;
 
 const { values } = parseArgs({
   options: {
@@ -85,6 +100,11 @@ const backendOptions = () => ({
   getCompanionTranslationSettings: translationSettings,
 });
 
+const bridge = await createBridge(dataDir);
+/** The documents this Mac holds, which a restarted sharing backend claims again
+ * (Electron's `getDesktopClaims`). */
+const desktopClaims = new Map();
+
 let companion;
 /** Why sharing is on but not running: the last start's error, with a port in use spelled
  * `port-in-use:<port>` for the client to word. */
@@ -121,11 +141,88 @@ companion = await createCompanionServer({
   },
   backendOptions,
   dialog: null,
+  documents: bridge.documentsOptions,
+  getDesktopClaims: () => [...desktopClaims.values()],
   discoveryEnabled: values.discovery === true,
   onStateChange: () => {
     if (companion) state();
   },
 });
+
+/** The answer to a document command, with the error's code and the device holding it. */
+const failure = (error) => ({
+  error: error?.message || String(error),
+  ...(error?.code ? { code: error.code } : {}),
+  ...(typeof error?.deviceName === 'string' ? { deviceName: error.deviceName } : {}),
+});
+
+/** Runs a document command and answers it; `false` for another kind of command. */
+async function documentCommand(command) {
+  const reply = { type: command.type, reply: command.id };
+  try {
+    if (command.type === 'documents') {
+      send({ ...reply, ids: await bridge.push(command.documents ?? []) });
+    } else if (command.type === 'claim') {
+      const document = String(command.document);
+      const result = await companion.claimDesktopDocument(document, command.sessionID, 'This Mac', {
+        acceptCurrentRevision: command.accept === true,
+      });
+      if (result?.available !== false)
+        desktopClaims.set(document, {
+          id: document,
+          sessionID: command.sessionID,
+          deviceName: 'This Mac',
+        });
+      send({ ...reply, result, changes: await bridge.changes([document]) });
+    } else if (command.type === 'release') {
+      const document = String(command.document);
+      const result = await companion.releaseDesktopDocument(document, command.sessionID);
+      if (desktopClaims.get(document)?.sessionID === command.sessionID)
+        desktopClaims.delete(document);
+      send({ ...reply, result });
+    } else if (command.type === 'adopted') {
+      await bridge.adopted(String(command.document), String(command.nshId));
+      reported = '';
+      lastSeen = '';
+      send({ ...reply, result: { adopted: true } });
+    } else return false;
+  } catch (error) {
+    send({ ...reply, ...failure(error) });
+  }
+  return true;
+}
+
+/** The changes last reported, so the same ones are not sent again while the app takes them. */
+let reported = '';
+let lastSeen = '';
+async function reportChanges() {
+  const seen = await Promise.all(
+    [bridge.paths.statePath, bridge.paths.recentsPath].map((path) =>
+      stat(path).then(
+        (info) => `${info.size}:${info.mtimeMs}`,
+        () => '',
+      ),
+    ),
+  );
+  const key = seen.join('|');
+  if (key === lastSeen) return;
+  lastSeen = key;
+  const changes = await bridge.changes();
+  const text = JSON.stringify(changes);
+  if (!changes.length || text === reported) return;
+  reported = text;
+  send({ type: 'document-changes', changes });
+}
+let polling = false;
+setInterval(() => {
+  if (polling) return;
+  polling = true;
+  reportChanges()
+    .catch(() => {})
+    .finally(() => {
+      polling = false;
+    });
+}, CHANGES_POLL_MS).unref?.();
 
 const lines = createInterface({ input: process.stdin });
 lines.on('line', async (line) => {
@@ -149,6 +246,7 @@ lines.on('line', async (line) => {
     else if (command.type === 'regenerate') await companion.regenerate();
     else if (command.type === 'discovery')
       await companion.setDiscoveryEnabled(command.enabled === true);
+    else if (await documentCommand(command)) return;
     else if (command.type === 'connections') {
       send({ type: 'connections', connections: await companion.connections() });
       return;

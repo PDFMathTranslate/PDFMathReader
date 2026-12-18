@@ -69,7 +69,7 @@ function ShortcutField(props: { entry: ShortcutEntry }) {
           setShortcut(id, keystroke);
           recordingShortcut.set(null);
         }}
-        class="items-center justify-center rounded-[7px]"
+        class="items-center justify-center rounded-[7px] corner-squircle"
         style={{
           minWidth: 96,
           height: 24,

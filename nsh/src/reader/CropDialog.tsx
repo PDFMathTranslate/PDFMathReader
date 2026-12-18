@@ -54,6 +54,7 @@ function DialogButton(props: {
         minWidth: 72,
         paddingHorizontal: 14,
         borderRadius: 7,
+        borderCurve: 'continuous',
         borderWidth: props.prominent ? 0 : 1,
         borderColor: palette().edge,
         backgroundColor: props.prominent ? CROP_BLUE : palette().control,
@@ -207,6 +208,7 @@ export function CropDialog() {
                   width: across ? 7 : 30,
                   height: across ? 30 : 7,
                   borderRadius: 5,
+                  borderCurve: 'continuous',
                   borderWidth: 2,
                   borderColor: CROP_BLUE,
                   backgroundColor: '#ffffff',
@@ -255,6 +257,7 @@ export function CropDialog() {
                 paddingHorizontal: 24,
                 paddingVertical: 22,
                 borderRadius: 20,
+                borderCurve: 'continuous',
                 borderWidth: 1,
                 borderColor: palette().edge,
                 backgroundColor: palette().card,
@@ -278,6 +281,7 @@ export function CropDialog() {
                   height: stageHeight(),
                   overflow: 'hidden',
                   borderRadius: 10,
+                  borderCurve: 'continuous',
                   backgroundColor: 'rgba(119,119,119,0.13)',
                 }}
               >

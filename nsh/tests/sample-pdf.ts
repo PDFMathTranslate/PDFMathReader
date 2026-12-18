@@ -6,12 +6,14 @@ export interface SampleOutlineItem {
 }
 
 /** A PDF of Letter-sized pages (or the `[width, height]` of `sizes`, page by page), each showing
- * its lines in 12 pt Helvetica, with `outline` as its table of contents. Lines and titles must be
- * printable ASCII. */
+ * its lines in 12 pt Helvetica, with `outline` as its table of contents and `annots[page]` (PDF
+ * dictionaries, written as given) as each page's annotations. Lines and titles must be printable
+ * ASCII. */
 export function samplePdf(
   pages: string[][],
   sizes: [number, number][] = [],
   outline: SampleOutlineItem[] = [],
+  annots: string[][] = [],
 ): Uint8Array {
   const objects: string[] = [];
   const pageIds = pages.map((_, index) => 4 + index * 2);
@@ -55,6 +57,17 @@ export function samplePdf(
       ].join(' ');
     });
   }
+  annots.forEach((dicts, page) => {
+    if (!dicts.length || !objects[pageIds[page]]) return;
+    const refs = dicts.map((dict) => {
+      objects.push(dict);
+      return `${objects.length - 1} 0 R`;
+    });
+    objects[pageIds[page]] = objects[pageIds[page]].replace(
+      / >>$/,
+      ` /Annots [${refs.join(' ')}] >>`,
+    );
+  });
   let pdf = '%PDF-1.4\n';
   const offsets: number[] = [];
   for (let id = 1; id < objects.length; id++) {

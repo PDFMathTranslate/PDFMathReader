@@ -131,11 +131,14 @@ export function CommentReader(props: {
   closing: () => boolean;
 }) {
   const close = () => commentReader.set(null);
-  const date = () =>
-    new Date(props.annotation().modifiedAt).toLocaleString(
+  const date = () => {
+    const annotation = props.annotation();
+    if (annotation.dateUnknown && !annotation.modifiedAt) return strings().browser.unknownDate;
+    return new Date(annotation.modifiedAt || annotation.createdAt).toLocaleString(
       uiLanguage() === 'en' ? 'en-US' : uiLanguage(),
       { dateStyle: 'medium', timeStyle: 'short' },
     );
+  };
   const motion = popoverMotion(props.closing, 'left');
   return (
     <Overlay

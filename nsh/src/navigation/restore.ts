@@ -2,6 +2,7 @@ import { effect, Storage, untracked } from 'nsh';
 import { onLeaveForeground, watchActivity } from '../activity/activity';
 import { Application, isAvailable as desktopAvailable } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
+import { lineage, lineageLoaded } from '../document-lineage';
 import { normalizeCrop, type PageCrop } from '../reader/crop-geometry';
 import {
   PAGES_PER_ROW,
@@ -180,6 +181,17 @@ type DocumentView = SavedDocumentView & { showTranslations: boolean };
 const documentViews = new Map<string, DocumentView>();
 let savedViews: string | null = null;
 
+/** Document `id`'s last view, or, for a document a page edit made, the latest of the documents
+ * it was made from: Electron keeps a recent document's view across an edit. */
+function savedViewOf(id: string): DocumentView | null {
+  const own = documentViews.get(id);
+  if (own) return own;
+  const ids = new Set(lineage(id));
+  let latest: DocumentView | null = null;
+  for (const [other, view] of documentViews) if (ids.has(other)) latest = view;
+  return latest;
+}
+
 function noteDocument(entry: SessionDocument): void {
   const { id, ...view } = entry;
   documentViews.delete(id);
@@ -221,14 +233,15 @@ async function loadDocumentViews(): Promise<void> {
   const text = await Storage.getItem(DOCUMENT_VIEWS_KEY).catch(() => null);
   for (const [id, view] of parseDocumentViews(text)) documentViews.set(id, view);
   savedViews = text;
+  await lineageLoaded();
   setDocumentViews({
-    saved: (id) => documentViews.get(id) ?? null,
+    saved: (id) => savedViewOf(id),
     note(tab) {
       if (!untracked(tab.document)) return;
       noteDocument(tabDocument(tab));
       void saveDocumentViews();
     },
-    showedTranslations: (id) => documentViews.get(id)?.showTranslations ?? null,
+    showedTranslations: (id) => savedViewOf(id)?.showTranslations ?? null,
   });
   await loadLastLayout();
 }

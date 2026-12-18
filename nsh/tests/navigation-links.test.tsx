@@ -113,16 +113,16 @@ test('a quick link joins a search result with where the search began, both ways'
   await app.waitUntil(() => pageAtTop(app, 0), { timeout: 5000 });
   await app.waitUntil(() => !app.shows('id:search-field'), { timeout: 5000 });
   await app.waitUntil(
-    () => Object.keys(app.storage()).some((key) => key.startsWith('quick-links:')),
+    () => Object.keys(app.storage()).some((key) => key.startsWith('document-quick-links:')),
     { timeout: 5000 },
   );
-  const key = Object.keys(app.storage()).find((name) => name.startsWith('quick-links:'))!;
+  const key = Object.keys(app.storage()).find((name) => name.startsWith('document-quick-links:'))!;
   const [link] = JSON.parse(app.storage()[key]) as {
     origin: { page: number };
     result: { page: number; box: { y: number } };
   }[];
-  expect(link.origin.page).toBe(0);
-  expect(link.result.page).toBe(3);
+  expect(link.origin.page).toBe(1);
+  expect(link.result.page).toBe(4);
 
   await app.waitFor('id:quick-link-1-origin', { timeout: 5000 });
   await app.press('id:quick-link-1-origin');
@@ -161,16 +161,16 @@ test("a quick link snaps to the translation layout's paragraphs and keeps their 
   });
   await app.press('id:quick-link-create');
   await app.waitUntil(
-    () => Object.keys(app.storage()).some((key) => key.startsWith('quick-links:')),
+    () => Object.keys(app.storage()).some((key) => key.startsWith('document-quick-links:')),
     { timeout: 5000 },
   );
-  const key = Object.keys(app.storage()).find((name) => name.startsWith('quick-links:'))!;
+  const key = Object.keys(app.storage()).find((name) => name.startsWith('document-quick-links:'))!;
   const [link] = JSON.parse(app.storage()[key]) as {
     origin: { page: number; blockId?: string; box: { y: number } };
     result: { page: number; blockId?: string; box: { y: number; height: number } };
   }[];
-  expect(link.origin.blockId).toBe('p:1');
-  expect(link.result.blockId).toBe('p:2');
+  expect(link.origin.blockId).toBe('1');
+  expect(link.result.blockId).toBe('2');
   expect(link.result.box.y).toBe(320);
   expect(link.result.box.height).toBe(120);
 });
@@ -208,4 +208,42 @@ test('with paragraph gaps optimized, a link and the saved position still mean th
     },
     { timeout: 8000 },
   );
+});
+
+test("an earlier build's quick links move to Electron's store under the annotation key", async () => {
+  const first = await openPaper();
+  const [entry] = JSON.parse(first.storage()['library']) as { id: string }[];
+  const box = { x: 72, y: 320, width: 400, height: 120 };
+  const legacy = [
+    {
+      id: 'q1',
+      origin: { page: 0, blockId: 'p:1', box },
+      result: { page: 3, blockId: 'm:2', box },
+    },
+  ];
+  const app = await open('../App.tsx', {
+    storage: {
+      backend: BACKEND,
+      preferences: JSON.stringify({ autoHideHeader: false }),
+      [`quick-links:${entry.id}`]: JSON.stringify(legacy),
+    },
+    network: NETWORK as never,
+    width: 1280,
+    height: 860,
+    platform: 'macos',
+    locale: 'en-US',
+  });
+  app.onPick(() => [{ name: 'linked.pdf', type: 'application/pdf', data: linkedPdf() }]);
+  await app.keyboard.press('mod+o');
+  await app.waitFor('id:quick-link-1-origin', { timeout: 20000 });
+  await app.waitUntil(() => !!app.storage()[`document-quick-links:${entry.id}`], {
+    timeout: 5000,
+  });
+  const [link] = JSON.parse(app.storage()[`document-quick-links:${entry.id}`]) as {
+    origin: { page: number; blockId: string };
+    result: { page: number; blockId: string };
+  }[];
+  expect(link.origin).toMatchObject({ page: 1, blockId: '1' });
+  expect(link.result).toMatchObject({ page: 4, blockId: '2' });
+  expect(app.storage()[`quick-links:${entry.id}`]).toBeUndefined();
 });

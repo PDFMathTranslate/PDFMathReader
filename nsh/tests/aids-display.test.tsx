@@ -127,6 +127,7 @@ describe('display end to end', () => {
       texts.find((text) => text.startsWith(prefix)) ?? texts.join(' / ');
     expect(line('fonts-')).toBe('fonts-original:true:true');
     expect(line('fonts-missing:')).toBe('fonts-missing:true');
+    expect(line('fonts-thumbnail:')).toBe('fonts-thumbnail:true');
     expect(line('fonts-kernel:')).toBe('fonts-kernel:true:true:true');
     expect(line('padding:')).toBe('padding:24/2,0/0');
     expect(line('accent:')).toBe('accent:#007aff,#ff2d55:base');

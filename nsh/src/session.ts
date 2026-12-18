@@ -184,6 +184,11 @@ export function setDocumentViews(views: DocumentViews | null): void {
   documentViews = views;
 }
 
+/** How document `id` was last being read, when it was read here. */
+export function savedDocumentView(id: string): SavedDocumentView | null {
+  return documentViews?.saved(id) ?? null;
+}
+
 /** Whether document `id` showed its translation when it was last read; `null` when unknown. */
 export function savedShowTranslations(id: string): boolean | null {
   return documentViews?.showedTranslations(id) ?? null;
@@ -688,12 +693,8 @@ export function closeActive(): void {
 export function reopenClosedTab(): void {
   const entry = closedTabs.pop();
   if (!entry) return;
+  if (focusShowing(entry.document.id)) return;
   const all = untracked(tabs);
-  const existing = all.find((tab) => untracked(tab.document)?.id === entry.document.id);
-  if (existing) {
-    selectTab(existing);
-    return;
-  }
   const tab = createTab(entry.document);
   const saved = documentViews?.saved(entry.document.id);
   if (saved?.sidebar !== undefined) tab.sidebarVisible.set(saved.sidebar);
@@ -712,22 +713,34 @@ export function reopenClosedTab(): void {
   });
 }
 
-/** Puts an opened document in a tab as the Electron app does: the tab that already shows it is
- * selected; else the active start page, or another start page, takes it; else a new tab opens. */
-function deliver(info: PdfInfo): void {
-  const all = untracked(tabs);
-  const existing = all.find((tab) => untracked(tab.document)?.id === info.id);
-  if (existing) {
-    selectTab(existing);
-    return;
+/** Selects the tab that shows document `id`, in whichever open window it is, and brings that
+ * window to the front: Electron's `findDocumentWindow` and `focusDocumentWindow`, which look in
+ * every window in both window modes. False when no tab shows it. */
+function focusShowing(id: string): boolean {
+  const here = untracked(tabs).find((tab) => untracked(tab.document)?.id === id);
+  if (here) {
+    selectTab(here);
+    return true;
   }
+  for (const [windowId, entry] of untracked(parked)) {
+    const tab = entry.tabs.find((other) => untracked(other.document)?.id === id);
+    if (!tab || !untracked(openWindows).includes(windowId)) continue;
+    park(windowId, { ...entry, activeId: tab.id });
+    activateWindow(windowId);
+    windowControls?.focus(windowId);
+    return true;
+  }
+  return false;
+}
+
+/** Puts an opened document in a tab as the Electron app does: the tab that already shows it is
+ * selected, in whichever window it is (`focusShowing`); else the active start page, or another
+ * start page, takes it; else a new tab opens. */
+function deliver(info: PdfInfo): void {
+  if (focusShowing(info.id)) return;
+  const all = untracked(tabs);
   const active = untracked(activeTab);
   if (untracked(opensWindows) && windowControls) {
-    for (const [id, entry] of untracked(parked))
-      if (entry.tabs.some((tab) => untracked(tab.document)?.id === info.id)) {
-        windowControls.focus(id);
-        return;
-      }
     if (untracked(active.document)) {
       const tab = createTab(info);
       applySavedView(tab, info);

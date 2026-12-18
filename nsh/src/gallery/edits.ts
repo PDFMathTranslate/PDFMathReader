@@ -1,7 +1,8 @@
 import { batch, signal, untracked } from 'nsh';
 import { Pdf, type PageSize, type PdfInfo } from 'pdf-native';
 import { type Annotation, type AnnotationRect, annotationsSaved } from '../annotations/state';
-import { forget, library, remember } from '../library';
+import { library, replaceInLibrary } from '../library';
+import { carryAnnotationKey } from '../navigation/quick-links';
 import { activeTab, replaceDocument, type Tab, tabs } from '../session';
 import type { GalleryString } from './strings';
 
@@ -201,15 +202,16 @@ export async function sweepHistoryDocuments(): Promise<void> {
   await Pdf.sweepHistoryDocuments([...keep]).catch(() => []);
 }
 
-/** Shows `info` in `tab` in place of `current`, and in the library list. */
+/** Shows `info` in `tab` in place of `current`, and in the library list where `current` was,
+ * with its pin and opening time: Electron saves an edit into the same recent entry. */
 async function install(
   tab: Tab,
   current: PdfInfo,
   info: PdfInfo,
   from: (number | null)[],
 ): Promise<void> {
-  await forget(current.id);
-  await remember(info);
+  await carryAnnotationKey(current.id, info.id);
+  await replaceInLibrary(current.id, info, false);
   if (untracked(tab.document)?.id !== current.id) return;
   lastMove.set({ before: current.id, after: info.id, from });
   if (untracked(activeTab) === tab) replaceDocument(info);

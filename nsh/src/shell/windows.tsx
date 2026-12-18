@@ -1,7 +1,11 @@
 import { effect, Image, type JSX, pixelRatio, resource, Scroll, Text, untracked, View } from 'nsh';
 import { currentWindow, focusedWindow, isAvailable, Window, type WindowOptions } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
-import { opensWindows, refreshSystemAccentColor } from '../aids/display';
+import {
+  opensWindows,
+  refreshSystemAccentColor,
+  refreshSystemAccessibility,
+} from '../aids/display';
 import { renderRevision } from '../aids/watermark';
 import { navText } from '../navigation/strings';
 import {
@@ -75,7 +79,10 @@ export function WindowContent(props: { id: string }) {
 
 /** A document window took the keyboard focus: it becomes the live one. */
 export function windowFocused(id: string, focused: boolean): void {
-  if (focused) refreshSystemAccentColor();
+  if (focused) {
+    refreshSystemAccentColor();
+    refreshSystemAccessibility();
+  }
   if (focused && untracked(openWindows).includes(id)) activateWindow(id);
 }
 
