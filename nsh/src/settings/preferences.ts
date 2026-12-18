@@ -1,5 +1,12 @@
-import { computed, setColorScheme, signal, Storage } from 'nsh';
-import { Keychain } from 'pdf-native';
+import { computed, setColorScheme, signal, Storage, untracked } from 'nsh';
+import { Credentials, Keychain, UserData } from 'pdf-native';
+import {
+  applyChanges,
+  createPreferenceFile,
+  moveInto,
+  OPENAI_FIELDS,
+  overlay,
+} from '../storage/preferences-file';
 import { DEFAULT_GENERAL, type GeneralPreferences, parseGeneral } from './general';
 import {
   DEFAULT_READING_AIDS,
@@ -9,6 +16,7 @@ import {
 import { DEFAULT_DISPLAY, type DisplayPreferences, parseDisplay } from '../aids/display-options';
 import { SUPPORTED_UI_LANGUAGES } from '../i18n/generated/options';
 import { setOpaqueSource } from '../shell/theme';
+import { electronBindings } from './shortcut-catalog';
 
 /** Translation languages by the names the backend's routes take
  * (`languageName` in `language-names.ts` shows them). The order is the Electron app's (`shared/translation/languages.mjs`). */
@@ -158,6 +166,8 @@ export function customServiceAccount(id: string): string {
 }
 
 export interface Preferences {
+  /** Electron's shortcut override map; null clears a command and missing restores its default. */
+  shortcutBindings: Record<string, string | null>;
   engine: Engine;
   sourceLanguage: string;
   targetLanguage: string;
@@ -280,6 +290,7 @@ export interface RemoteKernelPreferences {
  * `interfaceStyle`: Electron starts on `default`, this app on the Liquid Glass it is drawn for.
  * The interface language starts on English, as Electron's `uiLanguage`. */
 export const DEFAULT_PREFERENCES: Preferences = {
+  shortcutBindings: {},
   engine: 'pdf_inspector',
   sourceLanguage: 'English',
   targetLanguage: 'Simplified Chinese',
@@ -342,10 +353,29 @@ export const MAX_PARALLEL = 12;
 
 /** All preferences under this storage key, as JSON. */
 export const PREFERENCES_KEY = 'preferences';
+const PREFERENCES_FILE = 'reader-preferences.json';
+/** Electron's own settings file, which both apps read and write (`storage/preferences-file.ts`).
+ * Storage keeps the settings only this app has, and a copy of the others. */
+export const preferenceFile = createPreferenceFile({
+  read: () => UserData.read(PREFERENCES_FILE),
+  write: (text) => UserData.write(PREFERENCES_FILE, text),
+  modified: () => UserData.modified(PREFERENCES_FILE),
+});
+/** Set in Storage once this app's earlier settings were added to the shared file. */
+export const PREFERENCES_MOVED_KEY = 'preferences-moved-to-electron';
+/** Why the shared settings file could not be read or written last time; it is left as it is. */
+export const preferenceFileError = signal<string | null>(null);
+
+function message(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
 /** Where earlier builds kept the target language alone. */
 const LEGACY_LANGUAGE_KEY = 'targetLanguage';
 
 export const preferences = signal<Preferences>(DEFAULT_PREFERENCES);
+/** Whether the saved preferences and keys are still being read, which waits for the user's answer
+ * when the Keychain asks: no translation is requested with the defaults meanwhile. */
+export const preferencesPending = signal(false);
 /** System Settings › Accessibility › Display as last read (`refreshSystemAccessibility` in
  * `aids/display.ts`): Electron's `prefers-reduced-transparency` and `prefers-contrast` media
  * queries. */
@@ -518,7 +548,11 @@ export function parsePreferences(saved: unknown): Preferences {
   const custom = customServices(value.customServices);
   const kernelServices = parseKernelServices(value, custom);
   const kernelOpenAI = parseKernelOpenAI(value);
+  const shortcutBindings = electronBindings(
+    value.shortcutBindings ?? record(value.general).shortcutBindings,
+  );
   return {
+    shortcutBindings,
     engine,
     sourceLanguage: language(value.sourceLanguage, defaults.sourceLanguage),
     targetLanguage: language(value.targetLanguage, defaults.targetLanguage),
@@ -662,9 +696,7 @@ async function withOpenAIKeys(
   migrate: boolean,
 ): Promise<{ prefs: Preferences; copy: Engine[] }> {
   const left = loaded.openai.key.trim();
-  const found = await Promise.all(
-    ENGINES.map((engine) => Keychain.get(openAIKeyAccount(engine)).catch(() => null)),
-  );
+  const found = await Promise.all(ENGINES.map((engine) => savedOpenAIKey(engine)));
   const kept = perKernel((engine) => found[ENGINES.indexOf(engine)] ?? '');
   const shared = migrate ? kept.pdf_inspector || left : '';
   const kernelOpenAI = perKernel((engine) => ({
@@ -684,50 +716,212 @@ async function copySharedKey(shared: Record<Engine, OpenAISettings>, copy: Engin
   try {
     for (const engine of copy)
       if (preferences().kernelOpenAI[engine].key === shared[engine].key)
-        await Keychain.set(openAIKeyAccount(engine), shared[engine].key);
+        await saveKey(engine, 'openai', shared[engine].key);
     keysPerKernel = true;
     if (preferences().kernelOpenAI.pdf_inspector.key || copy.length)
       await Storage.setItem(PREFERENCES_KEY, stored(preferences()));
   } catch {}
 }
 
-/** Reads the saved preferences into `preferences`, and the API keys from the Keychain. */
+/** Reads the saved preferences into `preferences`, and the API keys from the Keychain. The keys
+ * come first: setting `preferences` starts the translation requests that carry them. */
 export async function loadSavedPreferences(): Promise<void> {
+  preferencesPending.set(true);
+  try {
+    await loadAllPreferences();
+  } finally {
+    preferencesPending.set(false);
+  }
+}
+
+async function loadAllPreferences(): Promise<void> {
   const saved = await Storage.getItem(PREFERENCES_KEY);
   let parsed: unknown = {};
   if (saved) {
     try {
       parsed = JSON.parse(saved);
-    } catch {
-      parsed = {};
-    }
+    } catch {}
   } else {
     const legacy = await Storage.getItem(LEGACY_LANGUAGE_KEY);
     if (legacy) parsed = { targetLanguage: legacy };
   }
+  if (record(parsed).openai && !record(parsed).kernelOpenAI)
+    parsed = { ...record(parsed), kernelOpenAI: parseKernelOpenAI(record(parsed)) };
+  await showSavedPreferences(record(parsed));
+  await loadSharedKeys();
+  parsed = await withSharedPreferences(record(parsed));
   const loaded = parsePreferences(parsed);
   const migrate = record(parsed).openAIKeysPerKernel !== true;
   keysPerKernel = !migrate;
-  const { prefs, copy } = await withOpenAIKeys(loaded, migrate);
+  const [{ prefs, copy }] = await Promise.all([
+    withOpenAIKeys(loaded, migrate),
+    loadCustomServiceKeys(loaded.customServices),
+  ]);
   preferences.set(prefs);
   setColorScheme(loaded.appearance);
-  await loadCustomServiceKeys(loaded.customServices);
   if (migrate) await copySharedKey(prefs.kernelOpenAI, copy);
+}
+
+/** Applies the saved settings before the keys are read: macOS may ask for the Keychain password
+ * first, and the app looks as it was left meanwhile. `preferencesPending` holds the requests. */
+async function showSavedPreferences(saved: Record<string, unknown>): Promise<void> {
+  const raw = await preferenceFile.load().catch(() => null);
+  const shown = parsePreferences(raw ? overlay(saved, raw) : saved);
+  preferences.set(shown);
+  setColorScheme(shown.appearance);
+}
+
+/** `saved` with the shared file's settings laid over it. The first time, what only this app has is
+ * added to the file, and the keys of custom services both apps had go to Electron's ids. */
+async function withSharedPreferences(
+  saved: Record<string, unknown>,
+): Promise<Record<string, unknown>> {
+  try {
+    if (Object.keys(saved).length && !(await Storage.getItem(PREFERENCES_MOVED_KEY))) {
+      const own = JSON.parse(stored(parsePreferences(saved))) as Record<string, unknown>;
+      let ids: Record<string, string> = {};
+      await preferenceFile.update((raw) => {
+        const moved = moveInto(raw, own);
+        ids = moved.ids;
+        return moved.raw;
+      });
+      await moveKeys(own, ids);
+      await Storage.setItem(PREFERENCES_MOVED_KEY, 'true');
+    }
+    const raw = await preferenceFile.load();
+    preferenceFileError.set(null);
+    return raw ? overlay(saved, raw) : saved;
+  } catch (error) {
+    preferenceFileError.set(message(error));
+    return saved;
+  }
+}
+
+const KEYS_FILE = 'translation-service-credentials.enc';
+type KeyEngine = Engine | 'custom';
+/** The keys in Electron's encrypted file, which this app shares once installed; `null` in a
+ * checkout or a test, which keep theirs under the Keychain accounts of this app. */
+let sharedKeys: Record<string, unknown> | null = null;
+let sharedKeysModified: number | null = null;
+
+async function loadSharedKeys(): Promise<void> {
+  try {
+    const modified = await UserData.modified(KEYS_FILE);
+    const text = await Credentials.load();
+    sharedKeys = text === null ? null : record(JSON.parse(text));
+    sharedKeysModified = modified;
+  } catch (error) {
+    keychainError.set(message(error));
+  }
+}
+
+function keyField(engine: KeyEngine): string {
+  return engine === 'custom' ? 'key' : OPENAI_FIELDS[engine].key;
+}
+
+function sharedKey(engine: KeyEngine, service: string): string {
+  return text(record(record(sharedKeys?.[engine])[service])[keyField(engine)]);
+}
+
+/** This app's own Keychain account of a key, from before it shared Electron's. */
+function ownAccount(engine: KeyEngine, service: string): string {
+  return engine === 'custom' ? customServiceAccount(service) : openAIKeyAccount(engine);
+}
+
+/** A kernel's OpenAI key as saved; `null` when there is none. */
+async function savedOpenAIKey(engine: Engine): Promise<string | null> {
+  if (sharedKeys) return sharedKey(engine, 'openai') || null;
+  return Keychain.get(openAIKeyAccount(engine)).catch(() => null);
+}
+
+/** Saves a key where this run keeps them (empty removes it). */
+async function saveKey(engine: KeyEngine, service: string, key: string): Promise<void> {
+  if (!sharedKeys) return Keychain.set(ownAccount(engine, service), key);
+  await Credentials.set(engine, service, keyField(engine), key);
+  await loadSharedKeys();
+}
+
+/** Adds the keys only this app had to Electron's, those of `ids` under Electron's ids. */
+async function moveKeys(own: Record<string, unknown>, ids: Record<string, string>): Promise<void> {
+  const services = (Array.isArray(own.customServices) ? own.customServices : []).map((service) =>
+    text(record(service).id),
+  );
+  const keys: [KeyEngine, string, string][] = [
+    ...ENGINES.map((engine): [KeyEngine, string, string] => [engine, 'openai', 'openai']),
+    ...services.map((id): [KeyEngine, string, string] => ['custom', id, ids[id] ?? id]),
+  ];
+  for (const [engine, from, to] of keys) {
+    if (!sharedKeys && from === to) continue;
+    const key = await Keychain.get(ownAccount(engine, from)).catch(() => null);
+    if (!key) continue;
+    const kept = sharedKeys
+      ? sharedKey(engine, to)
+      : await Keychain.get(ownAccount(engine, to)).catch(() => key);
+    if (!kept) await saveKey(engine, to, key);
+  }
+}
+
+/** Takes over the settings and keys the Electron app wrote since they were last read. */
+export async function reloadSharedPreferences(): Promise<void> {
+  try {
+    const changedKeys =
+      sharedKeys !== null && (await UserData.modified(KEYS_FILE)) !== sharedKeysModified;
+    if (changedKeys) await loadSharedKeys();
+    const raw = (await preferenceFile.loadChanged()) ?? (changedKeys ? {} : null);
+    if (!raw) return;
+    const openAIKeys = sharedKeys
+      ? perKernel((engine) => sharedKey(engine, 'openai'))
+      : perKernel((engine) => untracked(preferences).kernelOpenAI[engine].key);
+    const current = untracked(preferences);
+    const next = parsePreferences(overlay(JSON.parse(stored(current)), raw));
+    const kernelOpenAI = perKernel((engine) => ({
+      ...next.kernelOpenAI[engine],
+      key: openAIKeys[engine],
+    }));
+    preferenceFileError.set(null);
+    await loadCustomServiceKeys(next.customServices);
+    preferences.set({ ...next, kernelOpenAI, openai: kernelOpenAI[next.engine] });
+    setColorScheme(next.appearance);
+  } catch (error) {
+    preferenceFileError.set(message(error));
+  }
+}
+
+/** Makes `next` the preferences and saves them: the settings Electron has too into its file, only
+ * those that changed. */
+function commit(next: Preferences): void {
+  const before = JSON.parse(stored(untracked(preferences))) as Record<string, unknown>;
+  const text = stored(next);
+  preferences.set(next);
+  void Storage.setItem(PREFERENCES_KEY, text);
+  const after = JSON.parse(text) as Record<string, unknown>;
+  preferenceFile
+    .update((raw) => applyChanges(raw, before, after))
+    .then(
+      () => preferenceFileError.set(null),
+      (error: unknown) => preferenceFileError.set(message(error)),
+    );
 }
 
 /** Reads the custom services' API keys from the Keychain into `customServiceKeys`. */
 export async function loadCustomServiceKeys(services: CustomService[]): Promise<void> {
-  const keys: Record<string, string> = {};
-  for (const service of services)
-    keys[service.id] =
-      (await Keychain.get(customServiceAccount(service.id)).catch(() => null)) ?? '';
-  customServiceKeys.set(keys);
+  const keys = await Promise.all(
+    services.map(async (service) => {
+      if (sharedKeys) return [service.id, sharedKey('custom', service.id)] as const;
+      const key = await Keychain.get(customServiceAccount(service.id)).catch((error: unknown) => {
+        keychainError.set(error instanceof Error ? error.message : String(error));
+        return null;
+      });
+      return [service.id, key ?? ''] as const;
+    }),
+  );
+  customServiceKeys.set(Object.fromEntries(keys));
 }
 
 /** Saves a custom service's API key in the Keychain (empty deletes it). */
 export function setCustomServiceKey(id: string, key: string): void {
   customServiceKeys.update((keys) => ({ ...keys, [id]: key.trim() }));
-  Keychain.set(customServiceAccount(id), key.trim()).then(
+  saveKey('custom', id, key.trim()).then(
     () => keychainError.set(null),
     (error: unknown) => keychainError.set(error instanceof Error ? error.message : String(error)),
   );
@@ -779,9 +973,8 @@ export function setPreference<K extends keyof Preferences>(key: K, value: Prefer
     next.kernelServices = parseKernelServices({ ...next }, next.customServices);
   if (key === 'engine' || key === 'customServices' || key === 'kernelServices')
     Object.assign(next, serviceFields(next.kernelServices[next.engine], next.customServices));
-  preferences.set(next);
+  commit(next);
   if (key === 'appearance') setColorScheme(next.appearance);
-  void Storage.setItem(PREFERENCES_KEY, stored(next));
 }
 
 /** Changes one of a kernel's OpenAI-compatible fields; the API key goes to the Keychain. */
@@ -796,7 +989,7 @@ export function setOpenAI(
     [engine]: { ...kernelOpenAI[engine], [field]: value },
   });
   if (field !== 'key') return;
-  Keychain.set(openAIKeyAccount(engine), value.trim()).then(
+  saveKey(engine, 'openai', value.trim()).then(
     () => keychainError.set(null),
     (error: unknown) => keychainError.set(error instanceof Error ? error.message : String(error)),
   );
@@ -922,6 +1115,5 @@ export function useCustomService(id: string): void {
     customService: id,
     kernelServices: { ...current.kernelServices, [current.engine]: id || 'openai' },
   };
-  preferences.set(next);
-  void Storage.setItem(PREFERENCES_KEY, stored(next));
+  commit(next);
 }

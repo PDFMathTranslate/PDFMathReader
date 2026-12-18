@@ -1,7 +1,7 @@
 import { batch, computed, Picker, signal, type Signal, Storage, untracked } from 'nsh';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { errorMessage } from './backend';
-import { remember } from './library';
+import { copyIsCurrent, library, RECENT_PREFIX, remember, sourcePathOf } from './library';
 import { croppedSize, NO_CROP, normalizeCrop, type PageCrop } from './reader/crop-geometry';
 import type { FitMode, PagesPerRow, ReadingDirection, ViewMode } from './reader/mode';
 import { at } from './aids/strings';
@@ -798,8 +798,23 @@ export function onDocumentOpened(listener: (info: PdfInfo) => void): () => void 
   return () => openedListeners.delete(listener);
 }
 
+/** Opens a recent document: from its file, which the Electron app may have changed, or this app's
+ * copy when the file is gone, was edited here or never was. */
 export function openFromLibrary(id: string): Promise<void> {
-  return show(() => Pdf.open(id));
+  const path = sourcePathOf(id);
+  if (id.startsWith(RECENT_PREFIX)) return path ? openPaths([path], true) : Promise.resolve();
+  const edited = untracked(library).find((entry) => entry.id === id)?.edited;
+  if (!path || edited || !openablePath(path)) return show(() => Pdf.open(id));
+  return show(
+    async () =>
+      (await copyIsCurrent(id, path)) ? Pdf.open(id) : importOpened(path).catch(() => Pdf.open(id)),
+    path,
+  );
+}
+
+/** The document in the file at `path`, as the system or the recent documents gave it. */
+export function importOpened(path: string): Promise<PdfInfo> {
+  return isEpub(path) ? importEpubPath(path, true) : Pdf.importOpenedPath(path);
 }
 
 /** The start page's Try a sample document: Electron's bundled sample, opened as a picked file. */
@@ -808,6 +823,17 @@ export function openSample(): Promise<void> {
 }
 
 export async function openFromPicker(): Promise<void> {
+  let path: string | null;
+  try {
+    path = await Pdf.pickDocumentPath();
+  } catch {
+    return openPickedBytes();
+  }
+  if (path) await openPaths([path], true);
+}
+
+/** Where the system has no open panel that gives paths: the picked file's bytes. */
+async function openPickedBytes(): Promise<void> {
   const [picked] = await Picker.pickFiles({
     filters: [{ name: 'PDF documents', extensions: openableExtensions() }],
     maxSize: MAX_PDF_BYTES,

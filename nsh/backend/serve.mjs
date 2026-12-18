@@ -16,6 +16,7 @@ import { parseArgs } from 'node:util';
 import { startServer } from '../../server/app.mjs';
 import { packagedResources } from './packaged-resources.mjs';
 import { createChatGPTAccount } from './chatgpt-account.mjs';
+import { registerSharedAnnotationRoutes } from './shared-annotations.mjs';
 
 const { values } = parseArgs({
   options: {
@@ -46,10 +47,10 @@ const uvCacheDir =
   (existsSync(electronUvCache) ? electronUvCache : join(enginesRoot, 'uv-cache'));
 
 // The app writes `PMR_KEY <base64>` first on standard input: the key the ChatGPT Subscription
-// account file is encrypted with. Without it (an older app, a test) the account cannot be saved.
+// account file is encrypted with (16 bytes for Electron's file, 32 for a checkout's own). Without it (an older app, a test) the account cannot be saved.
 const storageKey = new Promise((resolve) => {
   let text = '';
-  const timer = setTimeout(() => finish(null), 3000);
+  const timer = setTimeout(() => finish(null), 120000);
   function finish(key) {
     clearTimeout(timer);
     process.stdin.off('data', read);
@@ -87,6 +88,7 @@ const backend = await startServer({
   development: false,
   token: values.token,
   cacheDir: join(values['data-dir'], 'translations'),
+  registerRoutes: (app) => registerSharedAnnotationRoutes(app, { root: values['data-dir'] }),
   enginesRoot,
   uvCacheDir,
   appVersion: 'nsh-pilot',

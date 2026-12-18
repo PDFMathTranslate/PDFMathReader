@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './user-data';
 import { detectTextLinks } from '../src/navigation/text-links';
 import { LINK_TOPS, linkedPdf, TEXT_URLS } from './navigation-pdf';
 
@@ -47,6 +48,7 @@ const TRANSLATING = {
 
 async function openPaper(network: object = NETWORK) {
   const app = await open('../App.tsx', {
+    modules: ownUserData(),
     storage: { backend: BACKEND, preferences: JSON.stringify({ autoHideHeader: false }) },
     network: network as never,
     width: 1280,
@@ -177,6 +179,7 @@ test("a quick link snaps to the translation layout's paragraphs and keeps their 
 
 test('with paragraph gaps optimized, a link and the saved position still mean the same point', async () => {
   const app = await open('../App.tsx', {
+    modules: ownUserData(),
     storage: {
       backend: BACKEND,
       preferences: JSON.stringify({ autoHideHeader: false, optimizeParagraphGaps: true }),
@@ -222,6 +225,7 @@ test("an earlier build's quick links move to Electron's store under the annotati
     },
   ];
   const app = await open('../App.tsx', {
+    modules: ownUserData(),
     storage: {
       backend: BACKEND,
       preferences: JSON.stringify({ autoHideHeader: false }),

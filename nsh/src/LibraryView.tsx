@@ -172,7 +172,8 @@ function Cover(props: { entry: LibraryEntry; small?: boolean }) {
       };
       return request;
     },
-    (request) => Pdf.renderThumbnail(request.id, 0, request.pixels).catch(() => null),
+    (request) =>
+      props.entry.cover ?? Pdf.renderThumbnail(request.id, 0, request.pixels).catch(() => null),
   );
   return (
     <View

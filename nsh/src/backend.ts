@@ -1,7 +1,7 @@
 import process from 'process';
 import { signal, Storage } from 'nsh';
 import { AlertDialog } from 'nsh/base';
-import { Keychain, Pdf } from 'pdf-native';
+import { Credentials, Keychain, Pdf, UserData } from 'pdf-native';
 import { at } from './aids/strings';
 
 export type BackendState =
@@ -55,9 +55,15 @@ export function errorMessage(error: unknown): string {
  * with (as Electron's `safeStorage` key lives in the Keychain). */
 const ACCOUNT_KEY_ACCOUNT = 'chatgpt-subscription-storage-key';
 
-/** That key, base64, made at first use; null when the Keychain refuses. */
+/** The key of Electron's account file, base64, when this app shares it; else that key of the
+ * app's own, made at first use. Null when the Keychain refuses. */
 async function accountStorageKey(): Promise<string | null> {
   try {
+    const shared = await Credentials.accountKey();
+    if (shared)
+      return btoa(
+        String.fromCharCode(...(shared.match(/../g) ?? []).map((byte) => parseInt(byte, 16))),
+      );
     const kept = await Keychain.get(ACCOUNT_KEY_ACCOUNT);
     if (kept) return kept;
     const bytes = new Uint8Array(32);
@@ -94,9 +100,16 @@ export async function startBackend(): Promise<void> {
     backendState.set({ status: 'ready', origin: override.origin });
     return;
   }
-  const dataDir = process.dataDir;
-  if (!dataDir) {
+  if (!process.dataDir) {
     backendState.set({ status: 'failed', message: 'This host gives the app no data directory.' });
+    return;
+  }
+  // Electron's directory: both apps use the same kernels, translations and term corpus.
+  let dataDir: string;
+  try {
+    dataDir = await UserData.prepare();
+  } catch (error) {
+    backendDidNotStart(errorMessage(error));
     return;
   }
   token = randomToken();
@@ -105,7 +118,7 @@ export async function startBackend(): Promise<void> {
     const child = spawnNode([Pdf.backendScript(), '--token', token, '--data-dir', dataDir]);
     backendPid = child.pid;
     void accountStorageKey().then((key) => {
-      if (key) child.write(`PMR_KEY ${key}\n`);
+      child.write(key ? `PMR_KEY ${key}\n` : '\n');
     });
     child.on('stdout', (line) => {
       if (!line.startsWith('PMR_READY ')) return;
@@ -148,7 +161,9 @@ export function spawnNode(args: string[]): ReturnType<typeof process.spawn> {
 /** Sends one request (POST unless `method` says otherwise) to the backend.
  * Resolves with the response, or `null` for 204; rejects with a
  * `BackendError` for other failures. `signal` aborts it; it gives up by
- * itself after `timeoutMs` (90 seconds unless given). */
+ * itself after `timeoutMs` (90 seconds unless given). NSH's `fetch` drops a
+ * request that hears nothing for 60 seconds, so `x-report-processing` asks the
+ * backend for `102 Processing` responses while it works. */
 async function request(
   path: string,
   init: {
@@ -171,7 +186,12 @@ async function request(
   try {
     const response = await fetch(`${state.origin}${path}`, {
       method: init.method ?? 'POST',
-      headers: { 'content-type': 'application/json', ...init.headers, 'x-preview-token': token },
+      headers: {
+        'content-type': 'application/json',
+        ...init.headers,
+        'x-preview-token': token,
+        'x-report-processing': '1',
+      },
       body: init.body,
       signal: controller.signal,
     });
@@ -437,6 +457,42 @@ export async function postBytes<T>(
   });
   if (!response) throw new Error(`${path} answered without content.`);
   return (await response.json()) as T;
+}
+
+/** What `/api/annotations/save` and `/replace` leave: the document's annotations in Electron's
+ * form, its file's SHA-256, and why the file itself could not be rewritten, if so. */
+export interface SharedAnnotations {
+  annotations: Record<string, unknown>[];
+  nativeRefs: string[];
+  hash: string | null;
+  warning?: string;
+}
+
+/** Resolves once the backend started or failed to, or after a minute. */
+async function backendSettled(): Promise<void> {
+  for (let tries = 0; tries < 600 && backendState().status === 'starting'; tries += 1)
+    await new Promise((done) => setTimeout(done, 100));
+}
+
+/** Changes the annotations of one of Electron's recent documents, in its sidecar and its file. */
+export async function saveSharedAnnotations(change: {
+  recentId: string;
+  upsert: Record<string, unknown>[];
+  remove: string[];
+  nativeRefs: string[];
+}): Promise<SharedAnnotations> {
+  await backendSettled();
+  return postJson<SharedAnnotations>('/api/annotations/save', change, 120_000);
+}
+
+/** Makes `file` (this app's copy after a page edit) the document's file, with `annotations`. */
+export async function replaceSharedDocument(change: {
+  recentId: string;
+  file: string;
+  annotations: Record<string, unknown>[];
+}): Promise<SharedAnnotations> {
+  await backendSettled();
+  return postJson<SharedAnnotations>('/api/annotations/replace', change, 120_000);
 }
 
 /** The kernels' states (`GET /api/engines`). */

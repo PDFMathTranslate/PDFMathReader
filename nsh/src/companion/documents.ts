@@ -2,9 +2,15 @@ import { batch, computed, effect, Storage, untracked } from 'nsh';
 import { AlertDialog } from 'nsh/base';
 import { Pdf, type PdfInfo } from 'pdf-native';
 import { at } from '../aids/strings';
-import { annotations, annotationsSaved, loadAnnotations } from '../annotations/state';
+import {
+  type Annotation,
+  annotationsOf,
+  annotationsSaved,
+  replaceAnnotations,
+} from '../annotations/state';
 import { lineage } from '../document-lineage';
-import { library, replaceInLibrary } from '../library';
+import { writeEdit } from '../gallery/edits';
+import { library, recentIdOf, replaceInLibrary } from '../library';
 import {
   carryAnnotationKey,
   electronQuickLinks,
@@ -115,16 +121,17 @@ async function push(): Promise<Record<string, string>> {
         } catch {
           return null;
         }
-        const json = await Pdf.annotations(entry.id).catch(() => '[]');
+        const annotations = await annotationsOf(entry.id).catch(() => []);
         const view = electronView(entry.id);
         return {
           nshId: entry.id,
+          ...(entry.recentId ? { recentId: entry.recentId } : {}),
           lineage: lineage(entry.id),
           title: entry.title,
           path,
           pinned: entry.pinned === true,
           openedAt: entry.openedAt,
-          annotations: JSON.parse(json) as unknown[],
+          annotations,
           quickLinks: await storedLinks(entry.id),
           ...(view ? { view } : {}),
         };
@@ -171,14 +178,15 @@ async function adopt(changes: DocumentChange[]): Promise<void> {
       if (change.pdf || !old) {
         const info: PdfInfo = await Pdf.importPath(change.path);
         if (old) await carryAnnotationKey(old, info.id);
-        const json = change.annotations
-          ? JSON.stringify(change.annotations)
-          : old
-            ? await Pdf.annotations(old).catch(() => '[]')
-            : '[]';
-        await Pdf.saveAnnotations(info.id, json);
-        await storeLinks(info.id, change.quickLinks ?? (old ? await storedLinks(old) : []));
-        await replaceInLibrary(old, info);
+        const items = change.annotations ?? (old ? await annotationsOf(old).catch(() => []) : []);
+        const links = change.quickLinks ?? (old ? await storedLinks(old) : []);
+        await Pdf.saveAnnotations(info.id, JSON.stringify(items));
+        await replaceInLibrary(
+          old,
+          info,
+          !old || !recentIdOf(old) || (await writeEdit(old, info.id)),
+        );
+        await storeLinks(info.id, links);
         if (old) {
           for (const tab of tabsShowing(old)) tab.document.set(info);
           const holding = held.get(old);
@@ -190,11 +198,7 @@ async function adopt(changes: DocumentChange[]): Promise<void> {
         id = info.id;
       } else {
         if (change.annotations) {
-          await Pdf.saveAnnotations(old, JSON.stringify(change.annotations));
-          if (untracked(annotations).docId === old) {
-            annotations.set({ docId: null, items: [] });
-            void loadAnnotations(old);
-          }
+          await replaceAnnotations(old, change.annotations as Annotation[]);
         }
         if (change.quickLinks) await storeLinks(old, change.quickLinks);
       }

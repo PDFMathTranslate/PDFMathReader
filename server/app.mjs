@@ -33,6 +33,7 @@ import {
   registerDiagnosticMiddleware,
   registerErrorMiddleware,
   registerPerformanceMiddleware,
+  registerProcessingMiddleware,
 } from './http/middleware.mjs';
 import { registerProxyRoutes } from './http/proxy-routes.mjs';
 import { registerCacheRoutes } from './http/cache-routes.mjs';
@@ -83,6 +84,8 @@ export async function startServer({
   // { port, token, host }: also serve the companion kernel API for iPhone and
   // iPad on the local network. Only the dedicated companion backend sets this.
   companion,
+  // The NSH app's own routes, behind the same token (`nsh/backend/serve.mjs`).
+  registerRoutes,
 } = {}) {
   const app = express();
   const developerDiagnostics = createDeveloperDiagnostics({
@@ -231,6 +234,7 @@ export async function startServer({
     providerClient: providerRuntime.providerClient,
   });
   registerAccessMiddleware(app, { token, origin: () => origin, development });
+  registerProcessingMiddleware(app);
   registerPerformanceMiddleware(app, performanceTracker);
   registerProviderModelRoutes(app, { providerFetch, getApiKey });
   if (chatGPTAccount) registerChatGPTAccountRoutes(app, chatGPTAccount);
@@ -305,6 +309,7 @@ export async function startServer({
     adaptiveLimits,
   });
   registerReaderTaskRoutes(app, { readerTasks });
+  registerRoutes?.(app);
 
   registerErrorMiddleware(app);
   let vite;

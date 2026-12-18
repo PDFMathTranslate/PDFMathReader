@@ -1,6 +1,11 @@
 import { signal, Storage, untracked } from 'nsh';
-import { Pdf } from 'pdf-native';
+import { Pdf, UserData } from 'pdf-native';
 import type { Box } from './geometry';
+import { noteFileHash, recentIdOf } from '../library';
+import { errorMessage, saveSharedAnnotations } from '../backend';
+import { notice } from '../session';
+import { preferences } from '../settings/preferences';
+import { fromElectron, fromElectronFile, mergeOwn, toElectron } from '../storage/annotations-file';
 
 /** Toolbar eye button: show or hide highlights and comments. */
 export const annotationsVisible = signal(true);
@@ -45,7 +50,6 @@ export interface Annotation {
 }
 
 export const HIGHLIGHT_COLORS = ['#FFFF00', '#00FF00', '#00FFFF', '#FF0000', '#AF52DE'];
-
 /** The open document's annotations, `docId` naming whose they are. */
 export const annotations = signal<{ docId: string | null; items: Annotation[] }>({
   docId: null,
@@ -116,6 +120,87 @@ const DRAFT_SAVE_DELAY_MS = 300;
 let draftsLoading: Promise<void> | null = null;
 let draftsTimer: ReturnType<typeof setTimeout> | undefined;
 let draftsSaving: Promise<void> = Promise.resolve();
+/** The annotation ids last seen in each recent document's sidecar, by its Electron id. */
+const KNOWN_KEY = 'shared-annotation-ids';
+let known: Record<string, string[]> | null = null;
+
+async function knownIds(recentId: string): Promise<Set<string>> {
+  if (!known) {
+    const text = await Storage.getItem(KNOWN_KEY).catch(() => null);
+    try {
+      known = (JSON.parse(text ?? '{}') as Record<string, string[]>) ?? {};
+    } catch {
+      known = {};
+    }
+  }
+  return new Set(known[recentId]);
+}
+
+async function noteKnown(recentId: string, items: readonly { id: string }[]): Promise<void> {
+  await knownIds(recentId);
+  known![recentId] = items.map((item) => item.id);
+  await Storage.setItem(KNOWN_KEY, JSON.stringify(known)).catch(() => undefined);
+}
+
+/** What the sidecar of Electron's recent document `recentId` holds (empty without one); `null`,
+ * with the reason shown, when it cannot be read. */
+async function readSidecar(
+  recentId: string,
+): Promise<{ items: Annotation[]; nativeRefs: string[] } | null> {
+  try {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recentId));
+    const name = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'));
+    const text = await UserData.read(`annotations/${name.join('')}.json`);
+    if (text === null) return { items: [], nativeRefs: [] };
+    const file = fromElectronFile(JSON.parse(text));
+    return { items: file.annotations as unknown as Annotation[], nativeRefs: file.nativeRefs };
+  } catch (error) {
+    notice.set(errorMessage(error));
+    return null;
+  }
+}
+
+/** Document `docId`'s annotations: its sidecar's, when it is among Electron's recent documents,
+ * with what this app's copy of the PDF brought; else this app's own. */
+async function savedAnnotations(docId: string): Promise<Annotation[]> {
+  const own = parse(await Pdf.annotations(docId));
+  const recentId = untracked(() => recentIdOf(docId));
+  const sidecar = recentId ? await readSidecar(recentId) : null;
+  if (!recentId || !sidecar) return own;
+  const merged = mergeOwn(sidecar.items, own, sidecar.nativeRefs, await knownIds(recentId));
+  await noteKnown(recentId, sidecar.items);
+  if (JSON.stringify(merged) !== JSON.stringify(own))
+    await Pdf.saveAnnotations(docId, JSON.stringify(merged));
+  return merged;
+}
+
+/** Document `docId`'s annotations as saved, whether it is open or not. */
+export async function annotationsOf(docId: string): Promise<Annotation[]> {
+  await saving;
+  return savedAnnotations(docId);
+}
+
+/** Makes `items` document `docId`'s annotations: a device changed them. */
+export async function replaceAnnotations(docId: string, items: Annotation[]): Promise<void> {
+  await save(docId, await annotationsOf(docId), items);
+  if (untracked(annotations).docId !== docId) return;
+  annotations.set({ docId, items });
+  hasAnnotations.set(items.length > 0);
+}
+
+/** Takes over what Electron changed in the open document's annotations, when this app becomes
+ * active again and nothing here waits to be saved. */
+export async function reloadAnnotations(): Promise<void> {
+  const docId = untracked(annotations).docId;
+  if (!docId || !untracked(() => recentIdOf(docId))) return;
+  await saving;
+  const before = untracked(annotations).items;
+  const items = await savedAnnotations(docId);
+  if (untracked(annotations).docId !== docId || untracked(annotations).items !== before) return;
+  if (JSON.stringify(items) === JSON.stringify(before)) return;
+  annotations.set({ docId, items });
+  hasAnnotations.set(items.length > 0);
+}
 
 /** Reads the stored drafts once. Drafts typed before they arrive win. */
 export function loadCommentDrafts(): Promise<void> {
@@ -219,10 +304,9 @@ export function loadAnnotations(docId: string): Promise<void> {
   toolbar.set(null);
   commentEditor.set(null);
   commentReader.set(null);
-  const load = Promise.all([Pdf.annotations(docId), loadCommentDrafts()])
-    .then(([json]) => {
+  const load = Promise.all([savedAnnotations(docId), loadCommentDrafts()])
+    .then(([items]) => {
       if (annotations().docId !== docId) return;
-      const items = parse(json);
       annotations.set({ docId, items });
       hasAnnotations.set(items.length > 0);
       return recoverHighlightedText(docId, items);
@@ -237,10 +321,37 @@ export function loadAnnotations(docId: string): Promise<void> {
 
 function commit(docId: string, items: Annotation[]) {
   if (annotations().docId !== docId) return;
+  const previous = annotations().items;
   annotations.set({ docId, items });
   hasAnnotations.set(items.length > 0);
-  const json = JSON.stringify(items);
-  saving = saving.then(() => Pdf.saveAnnotations(docId, json)).catch(() => undefined);
+  saving = saving.then(() => save(docId, previous, items)).catch(showError);
+}
+
+const showError = (error: unknown) => notice.set(errorMessage(error));
+
+/** Saves the change from `previous` to `items`: in this app's own store, and through the backend
+ * in Electron's when the document is among its recent ones. */
+async function save(docId: string, previous: Annotation[], items: Annotation[]): Promise<void> {
+  await Pdf.saveAnnotations(docId, JSON.stringify(items));
+  const recentId = untracked(() => recentIdOf(docId));
+  if (!recentId) return;
+  const before = new Map(previous.map((item) => [item.id, item]));
+  const shared = await knownIds(recentId);
+  const { engine } = untracked(preferences);
+  const result = await saveSharedAnnotations({
+    recentId,
+    upsert: items
+      .filter((item) => before.get(item.id) !== item || !shared.has(item.id))
+      .map((item) => toElectron(item as unknown as Record<string, unknown>, engine)),
+    remove: previous
+      .filter((item) => !items.some((each) => each.id === item.id))
+      .map((item) => item.id),
+    nativeRefs: previous.flatMap((item) => (item.nativeRef ? [item.nativeRef] : [])),
+  });
+  const saved = result.annotations.map(fromElectron) as unknown as Annotation[];
+  await noteKnown(recentId, saved);
+  if (result.hash) await noteFileHash(recentId, docId, result.hash);
+  if (result.warning) notice.set(result.warning);
 }
 
 /** Resolves once every change so far is on disk. */

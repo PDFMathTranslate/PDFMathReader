@@ -1,6 +1,7 @@
 import { computed, signal, untracked } from 'nsh';
 import type { EngineId } from '../backend';
 import { firstId, lineage } from '../document-lineage';
+import { recentIdOf } from '../library';
 import { preferences, setPreference } from '../settings/preferences';
 import { localize } from '../i18n/localize';
 import { activeEngine, engineSelectable, kernelUnavailable, refreshEngines } from './engines';
@@ -49,16 +50,18 @@ let ignoreTimer: ReturnType<typeof setTimeout> | undefined;
 const retryHandlers = new Set<() => void>();
 
 /** The key `translationErrorDismissals` keeps for a document, as Electron's
- * `translation-error-dismissed:<id>`: by the document's first id (`document-lineage.ts`), as
- * Electron keys it by the annotation key a page edit keeps. */
+ * `translation-error-dismissed:<id>`: by its id among Electron's recent documents, else by the
+ * document's first id (`document-lineage.ts`). */
 export function dismissalKey(docId: string): string {
-  return `translation-error-dismissed:${firstId(docId)}`;
+  return `translation-error-dismissed:${untracked(() => recentIdOf(docId)) ?? firstId(docId)}`;
 }
 
 /** Whether `dismissals` holds document `docId`'s key, or one an earlier build saved under an id
  * it was edited from. */
 export function dismissedFor(docId: string, dismissals: readonly string[]): boolean {
-  return lineage(docId).some((id) => dismissals.includes(`translation-error-dismissed:${id}`));
+  return [untracked(() => recentIdOf(docId)), ...lineage(docId)].some((id) =>
+    dismissals.includes(`translation-error-dismissed:${id}`),
+  );
 }
 
 /** Electron's `reportKernelFailure`: a page the chosen Python kernel could not translate. */

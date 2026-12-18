@@ -195,9 +195,7 @@
   "settings/strings.runtimeVersion": "NSH-Laufzeitumgebung",
   "settings/strings.searchLanguages": "Sprachen suchen",
   "settings/strings.searchNoResults": "Keine passenden Einstellungen",
-  "settings/strings.shortcutConflict": "Konflikt mit „{name}“",
   "settings/strings.shortcutsDescription": "Die Tastenkürzel sind in dieser Version fest vorgegeben und können noch nicht geändert werden.",
-  "settings/strings.shortcutsEditHint": "Klicken Sie auf ein Tastenkürzel und drücken Sie dann die neuen Tasten. Esc bricht ab; die Löschtaste stellt den Standard wieder her.",
   "settings/strings.updates": "Updates",
   "settings/strings.updatesUnavailable": "Automatische Updates sind für diese Version nicht eingerichtet. Laden Sie neue Versionen von der Veröffentlichungsseite herunter.",
   "settings/strings.version": "Version",
@@ -242,5 +240,7 @@
   "translation/strings.statusMenu": "Übersetzungsstatus…",
   "translation/strings.translating": "Übersetzung {percent} %",
   "translation/strings.useVersion": "Verwenden",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "Die andere PDFMathReader-App läuft. Beide verwenden dieselben Daten; beende zuerst eine davon.",
+  "settings/strings.sharedSettingsFailed": "Die gemeinsame Einstellungsdatei konnte nicht gelesen oder gesichert werden. Sie blieb unverändert: {error}"
 }

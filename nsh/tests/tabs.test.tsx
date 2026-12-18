@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './user-data';
 import { samplePdf } from './sample-pdf';
 
 const ORIGIN = 'http://127.0.0.1:5199';
@@ -31,6 +32,7 @@ type Name = keyof typeof FILES;
  * `storage` adds entries to the app's storage. */
 async function openApp(storage: Record<string, string> = {}) {
   const app = await open('../App.tsx', {
+    modules: ownUserData(),
     storage: {
       backend: BACKEND,
       preferences: JSON.stringify({ display: { windowMode: 'tabs' } }),

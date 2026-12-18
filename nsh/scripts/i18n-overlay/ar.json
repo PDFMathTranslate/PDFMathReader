@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "بيئة تشغيل NSH",
   "settings/strings.searchLanguages": "البحث عن اللغات",
   "settings/strings.searchNoResults": "لا توجد إعدادات مطابقة",
-  "settings/strings.shortcutConflict": "يتعارض مع «{name}»",
   "settings/strings.shortcutsDescription": "الاختصارات ثابتة في هذا الإصدار ولا يمكن تغييرها بعد.",
-  "settings/strings.shortcutsEditHint": "انقر على اختصار ثم اضغط على المفاتيح الجديدة. يلغي Escape العملية، ويستعيد Delete الإعداد الافتراضي.",
   "settings/strings.updates": "التحديثات",
   "settings/strings.updatesUnavailable": "التحديثات التلقائية غير مُعدّة لهذا الإصدار. نزّل الإصدارات الجديدة من صفحة الإصدارات.",
   "settings/strings.version": "الإصدار",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "حالة الترجمة…",
   "translation/strings.translating": "جارٍ الترجمة {percent}%",
   "translation/strings.useVersion": "استخدام",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "تطبيق PDFMathReader الآخر قيد التشغيل. يستخدم التطبيقان البيانات نفسها، لذا أغلق أحدهما أولاً.",
+  "settings/strings.sharedSettingsFailed": "تعذّرت قراءة ملف الإعدادات المشترك أو حفظه، وبقي كما هو: {error}"
 }

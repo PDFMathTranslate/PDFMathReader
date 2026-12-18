@@ -221,13 +221,14 @@ export async function createBridge(dataDir) {
 
   /** The companion id of library document `nshId`. `lineage` lists the library ids that are the
    * same recent document, the first one first (a page edit saves a new library document, which
-   * Electron writes into the same file): the document keeps the id one of them has. */
-  function companionId(nshId, lineage = []) {
+   * Electron writes into the same file): the document keeps the id one of them has, else takes
+   * `recentId`, the one Electron shares it by. */
+  function companionId(nshId, lineage = [], recentId) {
     for (const candidate of [nshId, ...[...lineage].reverse()]) {
       const found = Object.entries(map.documents).find(([, entry]) => entry.nshId === candidate);
       if (found) return found[0];
     }
-    return lineage[0] ?? nshId;
+    return recentId ?? lineage[0] ?? nshId;
   }
 
   /** Whether a device changed `id`'s files since the app wrote or took them over. */
@@ -246,7 +247,7 @@ export async function createBridge(dataDir) {
   }
 
   /** Writes Electron's files for the app's documents: `documents` is the library, newest first,
-   * each `{ nshId, lineage?, title, path, pinned, openedAt, view?, annotations, quickLinks }`
+   * each `{ nshId, recentId?, lineage?, title, path, pinned, openedAt, view?, annotations, quickLinks }`
    * (the app's own shapes). A document a device holds, or changed and the app has not taken over,
    * keeps its files. Resolves with each library id's companion id. */
   async function push(documents) {
@@ -255,7 +256,7 @@ export async function createBridge(dataDir) {
     const ids = {};
     const entries = [];
     for (const document of documents) {
-      let id = companionId(document.nshId, document.lineage);
+      let id = companionId(document.nshId, document.lineage, document.recentId);
       if (Object.values(ids).includes(id)) id = document.nshId;
       if (!IDENTIFIER.test(id) || typeof document.path !== 'string') continue;
       ids[document.nshId] = id;

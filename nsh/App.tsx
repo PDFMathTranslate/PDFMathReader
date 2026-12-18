@@ -10,6 +10,7 @@ import './src/companion/documents';
 import './src/documents/autoAlign';
 import { sweepHistoryDocuments } from './src/gallery/edits';
 import { loadTargetLanguage } from './src/languages';
+import { followSharedData } from './src/settings/apply';
 import { loadLibrary } from './src/library';
 import { LibraryView } from './src/LibraryView';
 import { restoreSession } from './src/navigation/restore';
@@ -63,6 +64,7 @@ function setUp() {
   void loadLibrary().then(restoreSession).then(sweepHistoryDocuments);
   void startUpdates(APP_VERSION);
   void loadTargetLanguage();
+  followSharedData();
   void startBackend().then(resumeCompanionSharing);
   Application.on('openFiles', ({ paths }) => void openPaths(paths, true));
   Application.on('reopen', () => {

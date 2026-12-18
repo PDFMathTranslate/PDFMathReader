@@ -200,9 +200,7 @@
   "settings/strings.runtimeVersion": "Environnement d’exécution NSH",
   "settings/strings.searchLanguages": "Rechercher une langue",
   "settings/strings.searchNoResults": "Aucun réglage correspondant",
-  "settings/strings.shortcutConflict": "En conflit avec « {name} »",
   "settings/strings.shortcutsDescription": "Les raccourcis sont fixes dans cette version et ne peuvent pas encore être modifiés.",
-  "settings/strings.shortcutsEditHint": "Cliquez sur un raccourci, puis appuyez sur les nouvelles touches. Échap annule ; Suppr rétablit la valeur par défaut.",
   "settings/strings.updates": "Mises à jour",
   "settings/strings.updatesUnavailable": "Les mises à jour automatiques ne sont pas configurées pour cette version. Téléchargez les nouvelles versions depuis la page des versions publiées.",
   "settings/strings.version": "Version",
@@ -245,5 +243,7 @@
   "translation/strings.statusMenu": "État de la traduction…",
   "translation/strings.translating": "Traduction {percent} %",
   "translation/strings.useVersion": "Utiliser",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "L’autre app PDFMathReader est ouverte. Les deux utilisent les mêmes données ; quittez d’abord l’une d’elles.",
+  "settings/strings.sharedSettingsFailed": "Le fichier de réglages partagé n’a pas pu être lu ou enregistré. Il est resté inchangé : {error}"
 }

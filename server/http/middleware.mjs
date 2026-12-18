@@ -80,6 +80,21 @@ export function registerAccessMiddleware(app, { token, origin, development }) {
   });
 }
 
+// Clients whose HTTP stack drops a silent request (the NSH app's, after 60 seconds) ask for
+// `102 Processing` responses while a slow one, such as a kernel's page, is still working.
+export function registerProcessingMiddleware(app, { intervalMs = 15_000 } = {}) {
+  app.use((req, res, next) => {
+    if (req.headers['x-report-processing'] !== '1') return next();
+    const timer = setInterval(() => {
+      if (res.headersSent || res.destroyed) clearInterval(timer);
+      else res.writeProcessing();
+    }, intervalMs);
+    timer.unref?.();
+    res.once('close', () => clearInterval(timer));
+    next();
+  });
+}
+
 export function registerPerformanceMiddleware(app, performanceTracker) {
   // Install before any route body parser so byte counts reflect the actual streams.
   app.use(performanceTracker.middleware);

@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "NSH রানটাইম",
   "settings/strings.searchLanguages": "ভাষা খুঁজুন",
   "settings/strings.searchNoResults": "মিলে যাওয়া কোনো সেটিং নেই",
-  "settings/strings.shortcutConflict": "“{name}”-এর সঙ্গে সংঘর্ষ",
   "settings/strings.shortcutsDescription": "এই সংস্করণে শর্টকাটগুলি নির্দিষ্ট, এখনও বদলানো যায় না।",
-  "settings/strings.shortcutsEditHint": "একটি শর্টকাটে ক্লিক করে নতুন কীগুলি চাপুন। Escape বাতিল করে; Delete ডিফল্ট ফিরিয়ে আনে।",
   "settings/strings.updates": "আপডেট",
   "settings/strings.updatesUnavailable": "এই সংস্করণে স্বয়ংক্রিয় আপডেট কনফিগার করা নেই। রিলিজ পৃষ্ঠা থেকে নতুন সংস্করণ ডাউনলোড করুন।",
   "settings/strings.version": "সংস্করণ",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "অনুবাদের অবস্থা…",
   "translation/strings.translating": "অনুবাদ হচ্ছে {percent}%",
   "translation/strings.useVersion": "ব্যবহার করুন",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "অন্য PDFMathReader অ্যাপটি চলছে। দুটি অ্যাপ একই ডেটা ব্যবহার করে, তাই আগে একটি বন্ধ করুন।",
+  "settings/strings.sharedSettingsFailed": "যৌথ সেটিংস ফাইলটি পড়া বা সংরক্ষণ করা যায়নি। ফাইলটি অপরিবর্তিত আছে: {error}"
 }

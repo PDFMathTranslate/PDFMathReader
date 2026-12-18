@@ -1,8 +1,11 @@
 import { signal, Storage } from 'nsh';
 import { lineage } from '../document-lineage';
+import { recentIdOf, sharedRecent } from '../library';
 import { documentStatus, drainChangedDocuments, type DocumentTranslationStatus } from './scheduler';
+import { electronRecents } from '../storage/recents-native';
 
-/** Each document's last translation snapshot, kept across launches under this storage key. */
+/** Each document's last translation snapshot, kept across launches under this storage key, and in
+ * Electron's recent documents for those among them. */
 const STATUS_KEY = 'translationStatus';
 const LIMIT = 200;
 
@@ -26,7 +29,9 @@ async function load(): Promise<void> {
  * across an edit. */
 export function documentTranslationStatus(docId: string): DocumentTranslationStatus | undefined {
   const statuses = translationStatuses();
-  if (statuses[docId]) return statuses[docId];
+  const shared = sharedRecent(docId)?.translationStatus as DocumentTranslationStatus | undefined;
+  const local = statuses[docId];
+  if (local || shared) return local && local.updatedAt >= (shared?.updatedAt ?? 0) ? local : shared;
   return lineage(docId)
     .map((id) => statuses[id])
     .filter((status) => status !== undefined)
@@ -47,6 +52,24 @@ async function record(): Promise<void> {
     .slice(0, LIMIT);
   translationStatuses.set(Object.fromEntries(kept));
   await Storage.setItem(STATUS_KEY, JSON.stringify(Object.fromEntries(kept)));
+  for (const id of ids) {
+    const recentId = recentIdOf(id);
+    const status = next[id];
+    if (!recentId || !status) continue;
+    const { totalPages, completedPages, partialPages, failedPages, engine, language, updatedAt } =
+      status;
+    await electronRecents
+      .setTranslationStatus(recentId, {
+        totalPages,
+        completedPages,
+        partialPages,
+        failedPages,
+        engine,
+        language,
+        updatedAt,
+      })
+      .catch(() => undefined);
+  }
 }
 
 void load();

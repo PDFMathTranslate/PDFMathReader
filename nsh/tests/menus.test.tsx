@@ -1,13 +1,15 @@
 import { describe, expect, test } from 'nsh/test';
 import { loadUiLanguage } from '../src/i18n/languages';
 import { setPreference } from '../src/settings/preferences';
-import { DEFAULT_GENERAL } from '../src/settings/general';
 import {
   keystrokeOf,
+  key,
   recordingShortcut,
+  restoreShortcut,
+  shortcutGroups,
   setShortcut,
-  shortcutConflict,
 } from '../src/settings/shortcuts';
+import { catalog } from '../src/settings/shortcut-catalog';
 import { menuTemplate } from '../src/shell/menu';
 import { setDisplay } from '../src/aids/display';
 import { libraryEntryMenu } from '../src/LibraryView';
@@ -336,42 +338,55 @@ describe('context menus', () => {
 
 describe('keyboard shortcuts', () => {
   test('a changed shortcut shows in the menus and recording takes them off', () => {
-    setPreference('general', DEFAULT_GENERAL);
     setDisplay('windowMode', 'tabs');
     setShortcut('newTab', 'mod+shift+n');
     expect(submenu('File').find((item) => item.label === 'New Tab')!.shortcut).toBe('mod+shift+n');
     recordingShortcut.set('open');
     expect(submenu('File').find((item) => item.label === 'New Tab')!.shortcut).toBeUndefined();
     recordingShortcut.set(null);
-    setShortcut('newTab', null);
+    restoreShortcut('newTab');
     expect(submenu('File').find((item) => item.label === 'New Tab')!.shortcut).toBe('mod+t');
     setDisplay('windowMode', 'window');
   });
 
   test('a removed shortcut leaves its item without one', () => {
-    setShortcut('find', '');
-    expect(submenu('View').find((item) => item.label === 'Find…')!.shortcut).toBeUndefined();
     setShortcut('find', null);
+    expect(submenu('View').find((item) => item.label === 'Find…')!.shortcut).toBeUndefined();
+    restoreShortcut('find');
   });
 
-  test('key presses spell keystrokes; typing keys and reserved ones are refused', () => {
+  test('key presses spell keystrokes; a typing key is none', () => {
     const press = (key: string, code: string, mods: Partial<Record<string, boolean>> = {}) =>
       keystrokeOf({
         key,
         code,
         modifiers: { control: false, alt: false, shift: false, platform: false, ...mods },
       });
-    expect(press('T', 'KeyT', { platform: true, shift: true })).toBe('shift+mod+t');
-    expect(press('!', 'Digit1', { platform: true, shift: true })).toBe('shift+mod+1');
+    expect(press('T', 'KeyT', { platform: true, shift: true })).toBe('mod+shift+t');
+    expect(press('!', 'Digit1', { platform: true, shift: true })).toBe('mod+shift+1');
     expect(press('a', 'KeyA')).toBeNull();
     expect(press('Shift', 'ShiftLeft', { shift: true })).toBeNull();
-    expect(press('q', 'KeyQ', { platform: true })).toBeNull();
     expect(press('F5', 'F5')).toBe('f5');
   });
 
-  test('a keystroke another command uses is a conflict', () => {
-    expect(shortcutConflict('newTab', 'mod+o')?.label).toBe('Open…');
-    expect(shortcutConflict('open', 'mod+o')).toBeNull();
+  test('every command is named in the interface language', async () => {
+    const names = () => shortcutGroups().flatMap((group) => group.entries.map((e) => e.label));
+    const english = names();
+    expect(english).toEqual(
+      shortcutGroups().flatMap((group) =>
+        group.entries.map((e) => catalog.find((item) => item.id === e.id)!.label),
+      ),
+    );
+    setPreference('interfaceLanguage', 'zh-CN');
+    const chinese = names();
+    setPreference('interfaceLanguage', 'en');
+    expect(english.filter((name) => chinese.includes(name))).toEqual([]);
+  });
+
+  test('a key another command uses, or the system keeps, is refused', () => {
+    expect(() => setShortcut('new-tab', 'mod+o')).toThrow('Shortcut already in use: open');
+    expect(() => setShortcut('new-tab', 'mod+q')).toThrow('reserved');
+    expect(key('new-tab')).toBe('mod+t');
   });
 });
 

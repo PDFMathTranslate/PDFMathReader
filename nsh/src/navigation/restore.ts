@@ -3,6 +3,7 @@ import { onLeaveForeground, watchActivity } from '../activity/activity';
 import { Application, isAvailable as desktopAvailable } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import { lineage, lineageLoaded } from '../document-lineage';
+import { recentIdOf, remember, sharedRecent, sourcePathOf } from '../library';
 import { normalizeCrop, type PageCrop } from '../reader/crop-geometry';
 import {
   PAGES_PER_ROW,
@@ -10,10 +11,15 @@ import {
   type PagesPerRow,
   type ReadingDirection,
 } from '../reader/mode';
-import { parsePreferences, PREFERENCES_KEY } from '../settings/preferences';
+import { parsePreferences, preferenceFile, PREFERENCES_KEY } from '../settings/preferences';
+import type { SessionEntry } from '../storage/document-session';
+import { electronDocumentSession } from '../storage/document-session-native';
+import { electronRecents } from '../storage/recents-native';
+import { viewFromElectron, viewToElectron } from './view-offset';
 import {
   activeTab,
   defaultCrop,
+  importOpened,
   loadLastLayout,
   measuredView,
   parkedWindows,
@@ -35,7 +41,7 @@ import { showTranslations } from '../translation/state';
 
 /** Where the open documents are kept between launches, as Electron's `document-session.json`. */
 export const SESSION_KEY = 'document-session';
-/** Where each recent document's last reading view is kept, as Electron's recents keep `view`. */
+/** Where each document's last reading view is kept; Electron's recents keep it for theirs. */
 export const DOCUMENT_VIEWS_KEY = 'document-views';
 /** As many views as the library keeps recent documents. */
 const VIEWS_KEPT = 50;
@@ -184,6 +190,8 @@ let savedViews: string | null = null;
 /** Document `id`'s last view, or, for a document a page edit made, the latest of the documents
  * it was made from: Electron keeps a recent document's view across an edit. */
 function savedViewOf(id: string): DocumentView | null {
+  const shared = untracked(() => sharedRecent(id))?.view;
+  if (shared) return viewFromElectron(shared, defaultCrop());
   const own = documentViews.get(id);
   if (own) return own;
   const ids = new Set(lineage(id));
@@ -192,8 +200,24 @@ function savedViewOf(id: string): DocumentView | null {
   return latest;
 }
 
+/** The view last written for each recent document, as JSON. */
+const sharedViews = new Map<string, string>();
+
+function shareView(id: string, view: DocumentView): void {
+  const recentId = untracked(() => recentIdOf(id));
+  if (!recentId) return;
+  const next = viewToElectron(view);
+  const text = JSON.stringify(next);
+  if (sharedViews.get(recentId) === text) return;
+  sharedViews.set(recentId, text);
+  const recent = untracked(() => sharedRecent(id));
+  if (recent) recent.view = next;
+  electronRecents.setView(recentId, next).catch(() => sharedViews.delete(recentId));
+}
+
 function noteDocument(entry: SessionDocument): void {
   const { id, ...view } = entry;
+  shareView(id, { ...view, showTranslations: untracked(showTranslations) });
   documentViews.delete(id);
   documentViews.set(id, { ...view, showTranslations: untracked(showTranslations) });
   while (documentViews.size > VIEWS_KEPT)
@@ -275,10 +299,69 @@ export async function saveSession(): Promise<void> {
   if (text === saved) return;
   saved = text;
   try {
-    await Storage.setItem(SESSION_KEY, text);
+    const shared = await shareSession(session).catch(() => undefined);
+    await Storage.setItem(SESSION_KEY, JSON.stringify({ ...session, shared }));
   } catch {
     saved = null;
   }
+}
+
+/** Writes the open documents that have a file into Electron's session, and resolves with what the
+ * file then holds, by which the next launch sees whether Electron wrote it since. */
+function shareSession(session: SavedSession): Promise<string> {
+  const entry = (document: SessionDocument): SessionEntry | null => {
+    const path = sourcePathOf(document.id);
+    const { id: _id, ...view } = document;
+    return path
+      ? {
+          path,
+          view: viewToElectron({ ...view, showTranslations: untracked(showTranslations) }),
+        }
+      : null;
+  };
+  const documents = [session, ...session.windows]
+    .flatMap((each) => each.documents)
+    .map(entry)
+    .filter((each) => each !== null);
+  const shown = session.documents[session.active];
+  return electronDocumentSession.replace(documents, shown ? entry(shown) : null);
+}
+
+/** Electron's session when Electron wrote it after this app's last one. */
+async function newerSession(text: string | null): Promise<SessionEntry[] | null> {
+  try {
+    const own = text ? (JSON.parse(text) as { shared?: unknown }).shared : undefined;
+    const snapshot = await electronDocumentSession.snapshot();
+    if (snapshot === 'null' || snapshot === own) return null;
+    return (JSON.parse(snapshot) as { documents: SessionEntry[] }).documents;
+  } catch {
+    return null;
+  }
+}
+
+/** The tabs of Electron's open documents; files that are gone are left out. */
+async function openSharedDocuments(documents: SessionEntry[]): Promise<RestoredTab[]> {
+  const opened: RestoredTab[] = [];
+  // Last to first, so that the first one ends up first among the recent documents.
+  for (const { path, view } of [...documents].reverse()) {
+    const document = await importOpened(path).catch(() => null);
+    if (!document) continue;
+    await remember(document, path);
+    const shown = view ?? untracked(() => sharedRecent(document.id))?.view;
+    const { showTranslations: _shown, ...place } = shown
+      ? viewFromElectron(shown, defaultCrop())
+      : {
+          view: { page: 0, offsetX: 0, offsetY: 0 },
+          zoom: null,
+          fit: 'width' as const,
+          pagesPerRow: 1 as const,
+          crop: defaultCrop(),
+          direction: 'vertical' as const,
+          showTranslations: true,
+        };
+    opened.unshift({ ...place, document });
+  }
+  return opened;
 }
 
 function scheduleSave(): void {
@@ -347,6 +430,10 @@ async function openWindowDocuments(
 
 async function restoreEnabled(): Promise<boolean> {
   try {
+    const shared = (await preferenceFile.load())?.restoreDocuments;
+    if (typeof shared === 'boolean') return shared;
+  } catch {}
+  try {
     const text = await Storage.getItem(PREFERENCES_KEY);
     return parsePreferences(text ? JSON.parse(text) : {}).restoreDocuments;
   } catch {
@@ -362,7 +449,14 @@ export async function restoreSession(): Promise<void> {
   try {
     await loadDocumentViews();
     if (!(await restoreEnabled())) return;
-    const session = parseSession(await Storage.getItem(SESSION_KEY));
+    const text = await Storage.getItem(SESSION_KEY);
+    const newer = await newerSession(text);
+    if (newer) {
+      const entries: RestoredTab[] = await openSharedDocuments(newer);
+      if (entries.length) restoreTabs(entries, 0);
+      return;
+    }
+    const session = parseSession(text);
     const { entries, active } = await openWindowDocuments(session);
     if (entries.length)
       restoreTabs(

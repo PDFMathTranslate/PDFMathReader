@@ -2,7 +2,8 @@
 // NSH client, as Electron's main process does with `companion-server.mjs`: while sharing is on,
 // a dedicated backend also listens on the local network (port 8891 unless taken), behind a
 // pairing code, and, with auto-discovery, is advertised over Bonjour (`dns-sd`). The sharing
-// state and pairing code live in `<data-dir>/companion.json`, as Electron's `companion.json`.
+// state and pairing code live in `<shared-dir>/companion.json`, Electron's own, so a device stays
+// paired with both apps.
 //
 // The client talks to it in JSON lines. It writes commands to standard input:
 //   {"type":"state"}                      report the state
@@ -29,7 +30,7 @@
 // input closes, which happens when the NSH app goes away.
 import { randomBytes } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { stat } from 'node:fs/promises';
+import { copyFile, stat } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import process from 'node:process';
@@ -47,6 +48,7 @@ const CHANGES_POLL_MS = 1500;
 const { values } = parseArgs({
   options: {
     'data-dir': { type: 'string' },
+    'shared-dir': { type: 'string' },
     'engines-dir': { type: 'string' },
     'uv-cache-dir': { type: 'string' },
     discovery: { type: 'boolean', default: false },
@@ -55,6 +57,12 @@ const { values } = parseArgs({
 if (!values['data-dir']) throw Error('--data-dir is required');
 
 const dataDir = values['data-dir'];
+/** Electron's data directory: the pairing and the translation cache are common to both apps. */
+const sharedDir = values['shared-dir'] || dataDir;
+if (sharedDir !== dataDir && !existsSync(join(sharedDir, 'companion.json')))
+  await copyFile(join(dataDir, 'companion.json'), join(sharedDir, 'companion.json')).catch(
+    () => {},
+  );
 const enginesRoot =
   values['engines-dir'] || process.env.PMR_ENGINES_DIR || join(dataDir, 'engines');
 const electronUvCache = join(
@@ -92,7 +100,7 @@ const backendOptions = () => ({
   port: 0,
   development: false,
   token: randomBytes(24).toString('hex'),
-  cacheDir: join(dataDir, 'translations'),
+  cacheDir: join(sharedDir, 'translations'),
   enginesRoot,
   uvCacheDir,
   appVersion: 'nsh-pilot',
@@ -126,7 +134,7 @@ function state(reply) {
 }
 
 companion = await createCompanionServer({
-  path: join(dataDir, 'companion.json'),
+  path: join(sharedDir, 'companion.json'),
   startBackend: async (options) => {
     try {
       const backend = await startServer(options);

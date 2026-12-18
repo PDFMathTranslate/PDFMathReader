@@ -13,7 +13,7 @@ const CHECKOUT_SCRIPT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../backen
 /// The `Contents/Resources/` of the packaged app `executable` belongs to, or
 /// `None` for anything else, such as NSH's development host: a package holds
 /// its app under `Resources/nsh/`.
-fn packaged_resources(executable: &Path) -> Option<PathBuf> {
+pub(crate) fn packaged_resources(executable: &Path) -> Option<PathBuf> {
     let resources = executable.parent()?.parent()?.join("Resources");
     resources
         .join("nsh/app.json")

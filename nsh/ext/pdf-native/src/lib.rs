@@ -23,9 +23,11 @@ mod keychain;
 mod links;
 mod paragraphs;
 mod region;
+mod safe_storage;
 mod search;
 mod store;
 mod translated_pdf;
+mod userdata;
 mod watermark;
 
 #[cfg(target_os = "macos")]
@@ -33,6 +35,7 @@ mod pdf_links;
 #[cfg(target_os = "macos")]
 mod pdfkit;
 
+use nsh_core::file_dialog::{FileFilter, OpenDialog};
 use nsh_core::prelude::*;
 
 pub use appshell::AppShell;
@@ -41,7 +44,9 @@ pub use glyphs::{PageText, TextLine};
 pub use keychain::Keychain;
 pub use links::PageLink;
 pub use paragraphs::{Geometry, Line, paragraphs};
+pub use safe_storage::Credentials;
 pub use search::{SearchMatch, SearchRect};
+pub use userdata::UserData;
 
 use std::{
     collections::HashMap,
@@ -202,6 +207,8 @@ fn sweep_history(keep: &[String]) -> Result<Vec<String>, String> {
 fn native(registry: &mut Registry) {
     registry.module::<Pdf>();
     registry.module::<Keychain>();
+    registry.module::<UserData>();
+    registry.module::<Credentials>();
     registry.module::<AppShell>();
     registry.module::<Diagnostics>();
 }
@@ -274,6 +281,40 @@ pub struct Pdf;
 
 #[module]
 impl Pdf {
+    /// The SHA-256 of the file at `path` in hex, Electron's `contentHash`; `null` when it cannot
+    /// be read. It starts with the id of the copy `import_opened_path` makes of the same bytes.
+    pub async fn file_hash(path: String) -> Result<Option<String>, String> {
+        blocking(move || {
+            use sha2::{Digest, Sha256};
+            let mut digest = Sha256::new();
+            std::fs::File::open(path)
+                .and_then(|mut file| std::io::copy(&mut file, &mut digest))
+                .ok()
+                .map(|_| hex::encode(digest.finalize()))
+        })
+        .await
+        .map_err(|error| error.to_string())
+    }
+
+    /// Shows a native open panel and returns the selected document's absolute path.
+    /// Unlike `Picker.pickFiles`, this keeps the path so Electron can share the same
+    /// recent-document entry and observe changes to the original file.
+    pub async fn pick_document_path() -> Result<Option<String>, String> {
+        let picked = pick_paths(
+            OpenDialog::files()
+                .filter(FileFilter::new("PDF documents", ["pdf", "epub"]))
+                .button_label("Open"),
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        Ok(picked.and_then(|paths| {
+            paths
+                .into_iter()
+                .next()
+                .map(|path| path.to_string_lossy().into_owned())
+        }))
+    }
+
     /// Sets where documents (`dataDir`) and page images (`cacheDir`) go.
     /// Call once before the other functions. A host without these
     /// directories (headless tests, some embedding hosts) gets

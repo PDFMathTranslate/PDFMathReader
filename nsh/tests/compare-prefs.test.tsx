@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './user-data';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const TOKEN = 't'.repeat(48);
@@ -21,6 +22,7 @@ const SCHEMA = {
 async function openPrefs(preferences: Record<string, unknown> = {}, topic = true) {
   let polls = 0;
   const app = await open('./prefs-harness.tsx', {
+    modules: ownUserData(),
     storage: {
       backend: JSON.stringify({ origin: ORIGIN, token: TOKEN }),
       preferences: JSON.stringify({ engine: 'pdf_math_fast', ...preferences }),

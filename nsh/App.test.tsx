@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './tests/user-data';
 import { samplePdf } from './tests/sample-pdf';
 
 const ORIGIN = 'http://127.0.0.1:5199';
@@ -26,6 +27,7 @@ const TABS = JSON.stringify({ display: { windowMode: 'tabs' } });
 
 async function openPaper(locale = 'en-US', preferences?: string) {
   const app = await open('./App.tsx', {
+    modules: ownUserData(),
     storage: { backend: BACKEND, ...(preferences ? { preferences } : {}) },
     network: NETWORK as never,
     width: WIDTH,
@@ -45,6 +47,7 @@ function fitWidth(areaWidth: number): number {
 
 test('starts on the empty start page', async () => {
   const app = await open('./App.tsx', {
+    modules: ownUserData(),
     storage: { backend: BACKEND },
     network: {},
     platform: 'macos',
@@ -122,10 +125,10 @@ test('switches between translated and original text', async () => {
 
 test('remembers opened documents on the start page', async () => {
   const app = await openPaper();
-  await app.keyboard.press('mod+shift+l');
+  await app.keyboard.press('mod+w');
   await app.waitFor('text:Recent documents');
   await app.waitFor('id:recent-gallery');
-  expect(app.texts()).toContain('paper.pdf');
+  expect(app.shows('label:Open paper')).toBe(true);
   await app.press('id:recent-view-list');
   await app.waitFor('id:recent-list');
   expect(app.texts()).toContain('2 pages');
@@ -135,7 +138,7 @@ test('remembers opened documents on the start page', async () => {
 
 test('a recent cover’s secondary click offers Electron’s document actions', async () => {
   const app = await openPaper();
-  await app.keyboard.press('mod+shift+l');
+  await app.keyboard.press('mod+w');
   await app.waitFor('id:recent-gallery');
   const cover = app.accessibility('label:Open paper');
   expect(cover).not.toBeNull();
@@ -259,6 +262,7 @@ test('each window’s documents come back in a window of their own at the next l
   });
   const storage = app.storage();
   const relaunched = await open('./App.tsx', {
+    modules: ownUserData(),
     storage,
     network: NETWORK as never,
     width: WIDTH,
@@ -274,6 +278,7 @@ test('each window’s documents come back in a window of their own at the next l
 test('Rotate Current Page and Align Page Widths and Heights edit the pages; the gallery undoes each', async () => {
   const bindings = { rotatePage: 'mod+alt+r', alignWidths: 'mod+alt+w', alignHeights: 'mod+alt+j' };
   const app = await open('./App.tsx', {
+    modules: ownUserData(),
     storage: {
       backend: BACKEND,
       preferences: JSON.stringify({ general: { shortcutBindings: bindings } }),

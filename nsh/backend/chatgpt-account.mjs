@@ -1,9 +1,11 @@
 // The ChatGPT Subscription account for the NSH app, on Electron's own service
 // (`electron/main/services/chatgpt-subscription.mjs`): the same OAuth sign-in with PKCE through
 // a loopback callback, the same token refresh, revocation and models, the same encrypted file.
-// Electron encrypts that file with `safeStorage`, whose key the macOS Keychain keeps; here the
-// app keeps a key in the Keychain (`chatgpt-subscription-storage-key`) and hands it to this
-// backend on standard input, and `keySafeStorage` encrypts with it (AES-256-GCM).
+// Electron encrypts that file with `safeStorage`, whose key the macOS Keychain keeps. The
+// installed app shares the file: it hands that key to this backend on standard input, and
+// `chromiumSafeStorage` encrypts as Electron does. A checkout keeps a key of its own in the
+// Keychain (`chatgpt-subscription-storage-key`) for a file of its own, and `keySafeStorage`
+// encrypts with it (AES-256-GCM).
 // The browser is opened by the app: `signIn` answers with the authorization page's URL.
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
 import { createChatGPTSubscription } from '../../electron/main/services/chatgpt-subscription.mjs';
@@ -29,6 +31,26 @@ export function keySafeStorage(key) {
   };
 }
 
+/** `safeStorage` as Electron has it on macOS (Chromium's `v10`: AES-128-CBC), with its derived
+ * 16-byte `key`. */
+export function chromiumSafeStorage(key) {
+  const iv = Buffer.alloc(16, ' ');
+  const prefix = Buffer.from('v10');
+  return {
+    isEncryptionAvailable: () => Buffer.isBuffer(key) && key.length === 16,
+    encryptString(value) {
+      const cipher = createCipheriv('aes-128-cbc', key, iv);
+      return Buffer.concat([prefix, cipher.update(String(value), 'utf8'), cipher.final()]);
+    },
+    decryptString(data) {
+      const buffer = Buffer.from(data);
+      if (!buffer.subarray(0, 3).equals(prefix)) throw Error('Unknown encryption.');
+      const decipher = createDecipheriv('aes-128-cbc', key, iv);
+      return Buffer.concat([decipher.update(buffer.subarray(3)), decipher.final()]).toString();
+    },
+  };
+}
+
 /** The account service and the actions the settings use. `options` go to
  * `createChatGPTSubscription` (tests pass a stub `fetcher` and `serverFactory`). */
 export async function createChatGPTAccount({ path, key, platform = 'darwin', ...options }) {
@@ -39,7 +61,7 @@ export async function createChatGPTAccount({ path, key, platform = 'darwin', ...
     ...options,
     path,
     platform,
-    safeStorage: keySafeStorage(key),
+    safeStorage: key?.length === 16 ? chromiumSafeStorage(key) : keySafeStorage(key),
     openExternal: async (url) => {
       authUrl = url;
       opened?.();

@@ -2,7 +2,7 @@ import { readFile } from 'fs/promises';
 import { effect, signal, untracked } from 'nsh';
 import { AlertDialog } from 'nsh/base';
 import process from 'process';
-import { Pdf } from 'pdf-native';
+import { Pdf, UserData } from 'pdf-native';
 import { at } from '../aids/strings';
 import { spawnNode } from '../backend';
 import { preferences, translationProfile } from '../settings/preferences';
@@ -65,6 +65,11 @@ export function useCompanionDirectory(dir: string): void {
 
 function dataDirectory(): string | undefined {
   return directory ?? process.dataDir ?? undefined;
+}
+
+/** Electron's data directory, whose `companion.json` (the pairing) both apps use. */
+async function sharedDirectory(): Promise<string | undefined> {
+  return directory ?? (await UserData.prepare().catch(() => undefined)) ?? dataDirectory();
 }
 
 function helperScript(): string {
@@ -158,13 +163,15 @@ function handle(line: string): void {
 
 /** Starts `backend/companion.mjs` once; it reads `companion.json` and shares the kernels again
  * when sharing was on. Resolves with its first state. */
-function startHelper(): Promise<CompanionState> {
+async function startHelper(): Promise<CompanionState> {
+  const shared = helper ? undefined : await sharedDirectory();
   const first = new Promise<CompanionState>((resolve) => waiting.push(resolve));
   if (helper) {
     send({ type: 'state' });
     return first;
   }
   const args = [helperScript(), '--data-dir', dataDirectory() ?? ''];
+  if (shared) args.push('--shared-dir', shared);
   if (untracked(preferences).companionDiscoveryEnabled) args.push('--discovery');
   let child: Child;
   try {
@@ -268,11 +275,12 @@ export function regeneratePairingCode(): Promise<CompanionState> {
 export async function resumeCompanionSharing(): Promise<void> {
   const dir = dataDirectory();
   if (!dir) return;
+  const shared = await sharedDirectory();
   try {
-    const saved = JSON.parse(await readFile(`${dir}/companion.json`, 'utf8')) as {
-      enabled?: unknown;
-    };
-    if (saved.enabled === true) {
+    const text = await readFile(`${shared}/companion.json`, 'utf8').catch(() =>
+      readFile(`${dir}/companion.json`, 'utf8'),
+    );
+    if ((JSON.parse(text) as { enabled?: unknown }).enabled === true) {
       await startHelper();
       return;
     }

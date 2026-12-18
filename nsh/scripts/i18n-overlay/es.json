@@ -199,9 +199,7 @@
   "settings/strings.runtimeVersion": "Entorno de ejecución de NSH",
   "settings/strings.searchLanguages": "Buscar idiomas",
   "settings/strings.searchNoResults": "No hay ajustes que coincidan",
-  "settings/strings.shortcutConflict": "Entra en conflicto con «{name}»",
   "settings/strings.shortcutsDescription": "En esta versión los atajos son fijos y todavía no se pueden cambiar.",
-  "settings/strings.shortcutsEditHint": "Haz clic en un atajo y pulsa las teclas nuevas. Esc cancela; Suprimir restaura el valor predeterminado.",
   "settings/strings.updates": "Actualizaciones",
   "settings/strings.updatesUnavailable": "Las actualizaciones automáticas no están configuradas en esta versión. Descarga las versiones nuevas desde la página de versiones publicadas.",
   "settings/strings.version": "Versión",
@@ -245,5 +243,7 @@
   "translation/strings.statusMenu": "Estado de la traducción…",
   "translation/strings.translating": "Traduciendo {percent} %",
   "translation/strings.useVersion": "Usar",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "La otra app PDFMathReader está abierta. Ambas usan los mismos datos; cierra antes una de ellas.",
+  "settings/strings.sharedSettingsFailed": "No se pudo leer o guardar el archivo de ajustes compartido. Se dejó como estaba: {error}"
 }

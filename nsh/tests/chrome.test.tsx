@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './user-data';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const BACKEND = JSON.stringify({ origin: ORIGIN, token: 't'.repeat(48) });
@@ -58,6 +59,7 @@ async function openOutlined(
   nested = false,
 ) {
   const app = await open('../App.tsx', {
+    modules: ownUserData(),
     network: NETWORK as never,
     width: WIDTH,
     height: 860,

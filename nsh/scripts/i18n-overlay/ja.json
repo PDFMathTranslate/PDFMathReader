@@ -200,9 +200,7 @@
   "settings/strings.runtimeVersion": "NSH ランタイム",
   "settings/strings.searchLanguages": "言語を検索",
   "settings/strings.searchNoResults": "一致する設定はありません",
-  "settings/strings.shortcutConflict": "「{name}」と競合しています",
   "settings/strings.shortcutsDescription": "このビルドではショートカットは固定されており、まだ変更できません。",
-  "settings/strings.shortcutsEditHint": "ショートカットをクリックしてから新しいキーを押します。Esc でキャンセル、Delete でデフォルトに戻します。",
   "settings/strings.updates": "アップデート",
   "settings/strings.updatesUnavailable": "このビルドでは自動アップデートが設定されていません。新しいバージョンはリリースページからダウンロードしてください。",
   "settings/strings.version": "バージョン",
@@ -243,5 +241,7 @@
   "translation/strings.statusMenu": "翻訳の状態…",
   "translation/strings.translating": "翻訳中 {percent}%",
   "translation/strings.useVersion": "使用",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "もう一方の PDFMathReader が起動しています。両方が同じデータを使うため、先にどちらかを終了してください。",
+  "settings/strings.sharedSettingsFailed": "共有の設定ファイルを読み書きできませんでした。ファイルは変更していません: {error}"
 }

@@ -27,11 +27,9 @@ describe('general preferences', () => {
     const parsed = parseGeneral({
       recentsView: 'shelf',
       cacheLimitMB: 3,
-      shortcutBindings: { newTab: 'mod+shift+n', open: 7 },
     });
     expect(parsed.recentsView).toBe('grid');
     expect(parsed.cacheLimitMB).toBeNull();
-    expect(parsed.shortcutBindings).toEqual({ newTab: 'mod+shift+n' });
   });
 });
 

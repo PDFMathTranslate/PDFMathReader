@@ -1,4 +1,5 @@
 import { expect, open, test } from 'nsh/test';
+import { ownUserData } from './user-data';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const BACKEND = JSON.stringify({ origin: ORIGIN, token: 't'.repeat(48) });
@@ -7,6 +8,7 @@ const RELEASE_PAGE = 'https://github.com/PDFMathTranslate/PDFMathReader/releases
 
 async function openReader(preferences: Record<string, unknown> = {}) {
   const app = await open('./navigation-harness.tsx', {
+    modules: ownUserData(),
     storage: { preferences: JSON.stringify(preferences) },
     width: 1280,
     height: 860,
@@ -56,6 +58,7 @@ function releaseFeed(calls: string[]) {
 
 async function openApp(calls: string[], preferences: Record<string, unknown> = {}) {
   return open('../App.tsx', {
+    modules: ownUserData(),
     storage: { backend: BACKEND, preferences: JSON.stringify(preferences) },
     network: releaseFeed(calls) as never,
     width: 1280,

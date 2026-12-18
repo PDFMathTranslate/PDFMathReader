@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "NSH रनटाइम",
   "settings/strings.searchLanguages": "भाषाएँ खोजें",
   "settings/strings.searchNoResults": "कोई मेल खाती सेटिंग नहीं",
-  "settings/strings.shortcutConflict": "“{name}” से टकराव",
   "settings/strings.shortcutsDescription": "इस बिल्ड में शॉर्टकट तय हैं और अभी बदले नहीं जा सकते।",
-  "settings/strings.shortcutsEditHint": "किसी शॉर्टकट पर क्लिक करें, फिर नई कुंजियाँ दबाएँ। Escape रद्द करता है; Delete डिफ़ॉल्ट वापस लाता है।",
   "settings/strings.updates": "अपडेट",
   "settings/strings.updatesUnavailable": "इस बिल्ड के लिए स्वचालित अपडेट कॉन्फ़िगर नहीं हैं। नए संस्करण रिलीज़ पृष्ठ से डाउनलोड करें।",
   "settings/strings.version": "संस्करण",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "अनुवाद स्थिति…",
   "translation/strings.translating": "अनुवाद हो रहा है {percent}%",
   "translation/strings.useVersion": "उपयोग करें",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "दूसरा PDFMathReader ऐप चल रहा है। दोनों एक ही डेटा का उपयोग करते हैं, इसलिए पहले एक को बंद करें।",
+  "settings/strings.sharedSettingsFailed": "साझा सेटिंग फ़ाइल पढ़ी या सहेजी नहीं जा सकी। फ़ाइल में कोई बदलाव नहीं हुआ: {error}"
 }

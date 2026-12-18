@@ -22,6 +22,7 @@ import {
   translationProfile,
   translationScope,
   type TranslationProfile,
+  preferencesPending,
 } from '../settings/preferences';
 import {
   type ContinuationGroup,
@@ -487,8 +488,12 @@ function schedule(): void {
   });
 }
 
+effect(() => {
+  if (!preferencesPending()) untracked(schedule);
+});
+
 function pump(): void {
-  if (stopped) return;
+  if (stopped || untracked(preferencesPending)) return;
   while (running < pageConcurrency()) {
     let next: PageJob | null = null;
     for (const job of jobs.values())
@@ -713,6 +718,22 @@ onKernelRetry(() => {
   for (const job of jobs.values())
     if (job.engine !== 'pdf_inspector' && untracked(job.state).error)
       retryPage({ docId: job.docId, index: job.index });
+});
+
+/** A new API key does not change what a translation says, so it is not in a job's key; the pages
+ * that failed with the old one, or without one, are tried again here. */
+let serviceKey: string | undefined;
+effect(() => {
+  const key = translationProfile().translationService.values?.key;
+  const before = serviceKey;
+  serviceKey = key;
+  if (!key || key === before) return;
+  untracked(() => {
+    for (const job of jobs.values()) {
+      const { error, failed } = job.state();
+      if (error || failed?.length) retryPage({ docId: job.docId, index: job.index });
+    }
+  });
 });
 
 /** The paragraphs, translations and versions of a page with the current settings. */

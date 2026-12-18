@@ -111,6 +111,15 @@ export const mainWindowOpen = signal(true);
 function shortcut(id: ShortcutId): string | undefined {
   return recordingShortcut() ? undefined : key(id);
 }
+function menuShortcut(id: ShortcutId): string | undefined {
+  const value = shortcut(id);
+  return value &&
+    /^(?:pageup|pagedown|up|down|left|right|home|end|space|shift\+(?:up|down|left|right))$/.test(
+      value,
+    )
+    ? undefined
+    : value;
+}
 
 /** Close Document (⌘W), as the Electron app does it: a tab's document goes back to the start page
  * (remembered for Reopen Closed Tab), or the tab closes when another tab shows a document; a start
@@ -223,7 +232,7 @@ function editMenu(): MenuItems {
           { role: 'selectAll' },
         ];
   return [
-    { label: menuText('preference'), onSelect: toggleSettings },
+    { label: menuText('preference'), shortcut: shortcut('preferences'), onSelect: toggleSettings },
     { type: 'separator' },
     ...editing,
     { type: 'separator' },
@@ -248,6 +257,7 @@ function editMenu(): MenuItems {
     { type: 'separator' },
     {
       label: menuText('generateToc'),
+      shortcut: shortcut('generate-toc'),
       disabled: !doc || !tocGenerationEnabled(),
       onSelect: () => void generateTableOfContents(),
     },
@@ -412,6 +422,7 @@ function viewMenu(): MenuItems {
     { type: 'separator' },
     {
       label: menuText('showHighlights'),
+      shortcut: shortcut('annotations'),
       disabled: !reading || !hasAnnotations(),
       checked: annotationsVisible(),
       onSelect: () => annotationsVisible.update((shown) => !shown),
@@ -427,6 +438,7 @@ function viewMenu(): MenuItems {
     { label: navText('layout'), disabled: true },
     ...READING_DIRECTIONS.map((direction) => ({
       label: navText(direction),
+      shortcut: shortcut(direction === 'vertical' ? 'layout:vertical' : 'layout:horizontal'),
       checked: readingDirection() === direction,
       onSelect: () => setReadingDirection(direction),
     })),
@@ -440,7 +452,11 @@ function viewMenu(): MenuItems {
       onSelect: () => setPagesPerRow(count),
     })),
     { type: 'separator' },
-    { role: 'toggleFullScreen', label: menuText('toggleFullScreen') },
+    {
+      role: 'toggleFullScreen',
+      label: menuText('toggleFullScreen'),
+      shortcut: shortcut('toggle-fullscreen'),
+    },
   ];
 }
 
@@ -450,10 +466,16 @@ function viewMenu(): MenuItems {
 function pageCropMenu(): MenuItems {
   const off = !canNavigate();
   return [
-    { label: navText('adjustCrop'), disabled: off, onSelect: openCropDialog },
+    {
+      label: navText('adjustCrop'),
+      shortcut: shortcut('crop:interactive'),
+      disabled: off,
+      onSelect: openCropDialog,
+    },
     { type: 'separator' },
     {
       label: navText('trimMargins'),
+      shortcut: shortcut('crop:toggle'),
       disabled: off,
       checked: !off && trimMargins(),
       onSelect: toggleTrimMargins,
@@ -461,29 +483,59 @@ function pageCropMenu(): MenuItems {
     { type: 'separator' },
     {
       label: navText('cropMoreHorizontally'),
+      shortcut: shortcut('crop:x:more'),
       onSelect: () => adjustCrop('x', 1),
     },
     {
       label: navText('cropLessHorizontally'),
+      shortcut: shortcut('crop:x:less'),
       onSelect: () => adjustCrop('x', -1),
     },
-    { label: navText('cropMoreVertically'), onSelect: () => adjustCrop('y', 1) },
-    { label: navText('cropLessVertically'), onSelect: () => adjustCrop('y', -1) },
-    { label: navText('resetCrop'), onSelect: resetCrop },
+    {
+      label: navText('cropMoreVertically'),
+      shortcut: shortcut('crop:y:more'),
+      onSelect: () => adjustCrop('y', 1),
+    },
+    {
+      label: navText('cropLessVertically'),
+      shortcut: shortcut('crop:y:less'),
+      onSelect: () => adjustCrop('y', -1),
+    },
+    { label: navText('resetCrop'), shortcut: shortcut('crop:reset'), onSelect: resetCrop },
   ];
 }
 
 function goMenu(): MenuItems {
   const enabled = canNavigate();
   return [
-    { label: menuText('previousPage'), disabled: !enabled, onSelect: previousPage },
-    { label: menuText('nextPage'), disabled: !enabled, onSelect: nextPage },
-    { label: menuText('firstPage'), disabled: !enabled, onSelect: firstPage },
-    { label: menuText('lastPage'), disabled: !enabled, onSelect: lastPage },
+    {
+      label: menuText('previousPage'),
+      shortcut: menuShortcut('page-previous'),
+      disabled: !enabled,
+      onSelect: previousPage,
+    },
+    {
+      label: menuText('nextPage'),
+      shortcut: menuShortcut('page-next'),
+      disabled: !enabled,
+      onSelect: nextPage,
+    },
+    {
+      label: menuText('firstPage'),
+      shortcut: menuShortcut('page-first'),
+      disabled: !enabled,
+      onSelect: firstPage,
+    },
+    {
+      label: menuText('lastPage'),
+      shortcut: menuShortcut('page-last'),
+      disabled: !enabled,
+      onSelect: lastPage,
+    },
     { type: 'separator' },
     ...GO_PERCENTS.map((percent) => ({
       label: menuText('goToPercent', { percent }),
-      shortcut: recordingShortcut() ? undefined : `mod+shift+${(percent / 10) % 10}`,
+      shortcut: shortcut(`percent:${percent}`),
       disabled: !enabled,
       onSelect: () => goToPercent(percent),
     })),
@@ -575,7 +627,17 @@ function translationMenu(): MenuItems {
     if (!entry) return null;
     return {
       label: entry.label(),
-      shortcut: entry.accelerator && !recordingShortcut() ? entry.accelerator : undefined,
+      shortcut: recordingShortcut()
+        ? undefined
+        : (shortcut(
+            id === 'translation-compare'
+              ? 'compare-translations'
+              : id === 'translation-all-pages'
+                ? 'translate-all-pages'
+                : id === 'translation-force-retranslate'
+                  ? 'force-retranslate'
+                  : (id as ShortcutId),
+          ) ?? entry.accelerator),
       disabled: !reading || (entry.enabled ? !entry.enabled() : false),
       checked: entry.checked?.(),
       onSelect: entry.run,

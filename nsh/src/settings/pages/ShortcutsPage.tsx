@@ -1,15 +1,15 @@
 import { keymap, signal, Text, View, type ViewRef } from 'nsh';
 import { colors } from '../../shell/theme';
 import { Button, Muted, palette, Row, Section } from '../controls';
-import { general } from '../general-actions';
 import {
-  KEYS,
+  bindingOverrides,
   keystrokeOf,
   recordingShortcut,
+  restoreShortcut,
   resetShortcuts,
   setShortcut,
   type ShortcutEntry,
-  shortcutConflict,
+  shortcutInUseBy,
   shortcutGroups,
 } from '../shortcuts';
 import { st } from '../strings';
@@ -19,15 +19,44 @@ function keysLabel(keys: string[], range = false): string {
   return keys.map((key) => keymap.label(key)).join(range ? ' – ' : ' / ');
 }
 
+/** Why the last change was refused, above the list. */
+const refusal = signal('');
+
+/** Makes a change; a refused one is explained as Electron's `showError` does. */
+function attempt(change: () => void): void {
+  refusal.set('');
+  recordingShortcut.set(null);
+  try {
+    change();
+  } catch (error) {
+    const message = error instanceof Error ? error.message : '';
+    const other = shortcutInUseBy(message);
+    refusal.set(
+      /already|reserved/i.test(message)
+        ? st('shortcutConflict') + (other ? ` ${other}` : '')
+        : st('shortcutError'),
+    );
+  }
+}
+
+/** One of the buttons beside a binding. */
+function Action(props: { id: string; label: string; disabled: boolean; onPress: () => void }) {
+  return (
+    <Button
+      testID={props.id}
+      label={props.label}
+      disabled={props.disabled}
+      onPress={props.onPress}
+    />
+  );
+}
+
 /** An editable shortcut, as Electron's `ShortcutSettings` records one: a press starts recording
- * (the menus give up their shortcuts meanwhile), the next shortcut keystroke is saved, Escape
- * cancels, Delete or Backspace alone restores the default. A keystroke another command uses is
- * refused with the other command's name. */
+ * (the menus give up their shortcuts meanwhile), the next keystroke is saved and Escape cancels. */
 function ShortcutField(props: { entry: ShortcutEntry }) {
   const id = props.entry.id!;
   const recording = () => recordingShortcut() === id;
-  const changed = () => general().shortcutBindings[id] !== undefined;
-  const conflict = signal('');
+  const changed = () => Object.hasOwn(bindingOverrides(), id);
   let field: ViewRef | undefined;
   return (
     <View class="flex-row items-center" style={{ gap: 6 }}>
@@ -40,7 +69,7 @@ function ShortcutField(props: { entry: ShortcutEntry }) {
         accessibilityLabel={props.entry.label}
         accessibilityState={{ selected: recording() }}
         onPress={() => {
-          conflict.set('');
+          refusal.set('');
           recordingShortcut.set(recording() ? null : id);
           if (recording()) field?.focus();
         }}
@@ -53,21 +82,9 @@ function ShortcutField(props: { entry: ShortcutEntry }) {
             recordingShortcut.set(null);
             return;
           }
-          if ((event.key === 'Backspace' || event.key === 'Delete') && bare) {
-            setShortcut(id, null);
-            recordingShortcut.set(null);
-            return;
-          }
+          if (/^(Meta|Control|Alt|Shift|Dead|Unidentified)$/.test(event.key)) return;
           const keystroke = keystrokeOf(event);
-          if (!keystroke) return;
-          const other = shortcutConflict(id, keystroke);
-          if (other) {
-            conflict.set(st('shortcutConflict', { name: other.label }));
-            return;
-          }
-          conflict.set('');
-          setShortcut(id, keystroke);
-          recordingShortcut.set(null);
+          attempt(() => setShortcut(id, keystroke ?? event.key));
         }}
         class="items-center justify-center rounded-[7px] corner-squircle"
         style={{
@@ -87,32 +104,32 @@ function ShortcutField(props: { entry: ShortcutEntry }) {
           }}
         >
           {recording()
-            ? conflict() || st('shortcutRecording')
+            ? st('shortcutRecording')
             : props.entry.keys.length
               ? keysLabel(props.entry.keys)
-              : '—'}
+              : st('shortcutUnassigned')}
         </Text>
       </View>
-      <If when={changed()}>
-        <View
-          role="button"
-          testID={`shortcut-reset-${id}`}
-          accessibilityLabel={`${st('shortcutReset')} ${KEYS[id] ? keymap.label(KEYS[id]) : '—'}`}
-          onPress={() => setShortcut(id, null)}
-          class="items-center justify-center rounded-full"
-          style={{ width: 18, height: 18, backgroundColor: palette().hover }}
-        >
-          <Text style={{ fontSize: 11, color: colors.secondary }}>↺</Text>
-        </View>
-      </If>
+      <Action
+        id={`shortcut-clear-${id}`}
+        label={st('shortcutClear')}
+        disabled={!props.entry.keys.length}
+        onPress={() => attempt(() => setShortcut(id, null))}
+      />
+      <Action
+        id={`shortcut-reset-${id}`}
+        label={st('shortcutReset')}
+        disabled={!changed()}
+        onPress={() => attempt(() => restoreShortcut(id))}
+      />
     </View>
   );
 }
 
 /** Electron's Keyboard Shortcuts page: every menu command's shortcut, grouped as the menus are,
- * each changeable; the search keys and Go to 10 %–100 % stay fixed. */
+ * each changeable. */
 export function ShortcutsPage() {
-  const anyChanged = () => Object.keys(general().shortcutBindings).length > 0;
+  const anyChanged = () => Object.keys(bindingOverrides()).length > 0;
   return (
     <>
       <View class="flex-row items-center" style={{ gap: 12 }}>
@@ -123,9 +140,14 @@ export function ShortcutsPage() {
           testID="shortcuts-reset-all"
           label={st('shortcutResetAll')}
           disabled={!anyChanged()}
-          onPress={resetShortcuts}
+          onPress={() => attempt(resetShortcuts)}
         />
       </View>
+      <If when={refusal()}>
+        <Text role="alert" testID="shortcut-error" style={{ fontSize: 13, color: '#d70015' }}>
+          {refusal()}
+        </Text>
+      </If>
       {shortcutGroups().map((group) => (
         <Section title={group.title}>
           {group.entries.map((entry) => (

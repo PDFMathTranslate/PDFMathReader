@@ -199,9 +199,7 @@
   "settings/strings.runtimeVersion": "NSH 런타임",
   "settings/strings.searchLanguages": "언어 검색",
   "settings/strings.searchNoResults": "일치하는 설정 없음",
-  "settings/strings.shortcutConflict": "“{name}”과(와) 충돌",
   "settings/strings.shortcutsDescription": "이 빌드에서는 단축키가 고정되어 있어 아직 변경할 수 없습니다.",
-  "settings/strings.shortcutsEditHint": "단축키를 클릭한 다음 새 키를 누르세요. Esc는 취소, Delete는 기본값으로 복원합니다.",
   "settings/strings.updates": "업데이트",
   "settings/strings.updatesUnavailable": "이 빌드에는 자동 업데이트가 설정되어 있지 않습니다. 릴리스 페이지에서 새 버전을 내려받으세요.",
   "settings/strings.version": "버전",
@@ -242,5 +240,7 @@
   "translation/strings.statusMenu": "번역 상태…",
   "translation/strings.translating": "번역 중 {percent}%",
   "translation/strings.useVersion": "사용",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "다른 PDFMathReader 앱이 실행 중입니다. 두 앱이 같은 데이터를 사용하므로 먼저 하나를 종료하세요.",
+  "settings/strings.sharedSettingsFailed": "공유 설정 파일을 읽거나 저장할 수 없습니다. 파일은 변경되지 않았습니다: {error}"
 }

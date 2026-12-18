@@ -1,13 +1,15 @@
-import { signal, Text, View } from 'nsh';
+import { colorScheme, signal, Text, View } from 'nsh';
 import { Input } from 'nsh/base';
 import { localize } from '../../i18n/localize';
 import { colors } from '../../shell/theme';
 import { errorMessage, providerModels } from '../../backend';
 import { Button, Muted, palette, PopUp } from '../controls';
+import { st } from '../strings';
 import {
   type CustomService,
   customServiceComplete,
   customServiceKeys,
+  keychainError,
   MAX_CUSTOM_SERVICE_NAME,
   preferences,
   setCustomServiceKey,
@@ -235,12 +237,22 @@ export function CustomServiceCard(props: { entry: () => CustomService; index: ()
         onSave={(key) => setCustomServiceKey(props.entry().id, key)}
       />
       <ModelLoader entry={props.entry} index={props.index} />
-      <If
-        when={
-          !customServiceComplete(props.entry(), customServiceKeys()[props.entry().id] ?? '') &&
-          !inUse(props.entry().id)
-        }
-      >
+      <If when={keychainError()}>
+        {(error) => (
+          <Text
+            testID={`custom-service-${props.index()}-key-error`}
+            role="alert"
+            style={{
+              fontSize: 12,
+              lineHeight: 18,
+              color: colorScheme() === 'dark' ? '#ff6961' : '#d92d20',
+            }}
+          >
+            {st('keychainFailed', { error: error() })}
+          </Text>
+        )}
+      </If>
+      <If when={!customServiceComplete(props.entry(), customServiceKeys()[props.entry().id] ?? '')}>
         <Muted>{w().incomplete}</Muted>
       </If>
       <View class="flex-row justify-end" style={{ gap: 6 }}>

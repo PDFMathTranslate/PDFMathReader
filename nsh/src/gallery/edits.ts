@@ -1,9 +1,12 @@
 import { batch, signal, untracked } from 'nsh';
 import { Pdf, type PageSize, type PdfInfo } from 'pdf-native';
 import { type Annotation, type AnnotationRect, annotationsSaved } from '../annotations/state';
-import { library, replaceInLibrary } from '../library';
+import { errorMessage, replaceSharedDocument } from '../backend';
+import { library, noteFileHash, recentIdOf, replaceInLibrary } from '../library';
+import { preferences } from '../settings/preferences';
+import { toElectron } from '../storage/annotations-file';
 import { carryAnnotationKey } from '../navigation/quick-links';
-import { activeTab, replaceDocument, type Tab, tabs } from '../session';
+import { activeTab, notice, replaceDocument, type Tab, tabs } from '../session';
 import type { GalleryString } from './strings';
 
 /** Saving page edits.
@@ -202,6 +205,30 @@ export async function sweepHistoryDocuments(): Promise<void> {
   await Pdf.sweepHistoryDocuments([...keep]).catch(() => []);
 }
 
+/** Electron saves a page edit into the document's file. Does so for one of its recent documents,
+ * and resolves with whether the file now is document `to`; when it cannot be written, the edited
+ * document stays a copy of this app's. */
+export async function writeEdit(from: string, to: string): Promise<boolean> {
+  const recentId = recentIdOf(from);
+  if (!recentId) return false;
+  try {
+    const { engine } = untracked(preferences);
+    const result = await replaceSharedDocument({
+      recentId,
+      file: Pdf.documentPath(to),
+      annotations: parseAnnotations(await Pdf.annotations(to)).map((item) =>
+        toElectron(item as unknown as Record<string, unknown>, engine),
+      ),
+    });
+    if (result.hash) await noteFileHash(recentId, from, result.hash);
+    if (result.warning) notice.set(result.warning);
+    return true;
+  } catch (error) {
+    notice.set(errorMessage(error));
+    return false;
+  }
+}
+
 /** Shows `info` in `tab` in place of `current`, and in the library list where `current` was,
  * with its pin and opening time: Electron saves an edit into the same recent entry. */
 async function install(
@@ -211,7 +238,7 @@ async function install(
   from: (number | null)[],
 ): Promise<void> {
   await carryAnnotationKey(current.id, info.id);
-  await replaceInLibrary(current.id, info, false);
+  await replaceInLibrary(current.id, info, await writeEdit(current.id, info.id));
   if (untracked(tab.document)?.id !== current.id) return;
   lastMove.set({ before: current.id, after: info.id, from });
   if (untracked(activeTab) === tab) replaceDocument(info);

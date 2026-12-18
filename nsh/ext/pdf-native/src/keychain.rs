@@ -13,7 +13,7 @@ fn valid_account(account: &str) -> Result<String, String> {
         && account.len() <= 64
         && account
             .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b':'));
     if valid {
         Ok(account.to_owned())
     } else {
@@ -116,6 +116,8 @@ mod tests {
     fn accepts_identifiers_only() {
         assert!(valid_account("openai-api-key").is_ok());
         assert!(valid_account("a.b_c-1").is_ok());
+        assert!(valid_account("openai-api-key:pdf_math_precise").is_ok());
+        assert!(valid_account("custom-service:custom-6497bce3d691").is_ok());
         assert!(valid_account("").is_err());
         assert!(valid_account("with space").is_err());
         assert!(valid_account("../other").is_err());

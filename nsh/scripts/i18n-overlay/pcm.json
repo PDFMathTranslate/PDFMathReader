@@ -203,9 +203,7 @@
   "settings/strings.runtimeVersion": "NSH wey dey run app",
   "settings/strings.searchLanguages": "Find language",
   "settings/strings.searchNoResults": "No seting match",
-  "settings/strings.shortcutConflict": "E dey clash with “{name}”",
   "settings/strings.shortcutsDescription": "Shortcuts dey fixed for dis version; you never fit change dem.",
-  "settings/strings.shortcutsEditHint": "Click shortcut, then press the new keys. Escape go cancel; Delete go bring back the default.",
   "settings/strings.updates": "Update dem",
   "settings/strings.updatesUnavailable": "Automatic update no dey set for dis version. Download new versions from the releases page.",
   "settings/strings.version": "Version",
@@ -273,5 +271,7 @@
   "translation/strings.statusMenu": "Translation status…",
   "translation/strings.translating": "E dey translate {percent}%",
   "translation/strings.useVersion": "Use am",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "The oda PDFMathReader app dey run. Di two dey use di same data, so close one first.",
+  "settings/strings.sharedSettingsFailed": "We no fit read or save di settings file wey di two apps dey share. E still dey as e be: {error}"
 }

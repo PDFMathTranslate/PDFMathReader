@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "Среда выполнения NSH",
   "settings/strings.searchLanguages": "Поиск языков",
   "settings/strings.searchNoResults": "Подходящих настроек нет",
-  "settings/strings.shortcutConflict": "Конфликтует с «{name}»",
   "settings/strings.shortcutsDescription": "В этой сборке сочетания клавиш фиксированы, изменить их пока нельзя.",
-  "settings/strings.shortcutsEditHint": "Нажмите на сочетание, затем нажмите новые клавиши. Escape отменяет, Delete возвращает значение по умолчанию.",
   "settings/strings.updates": "Обновления",
   "settings/strings.updatesUnavailable": "Автоматические обновления в этой сборке не настроены. Загружайте новые версии со страницы выпусков.",
   "settings/strings.version": "Версия",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "Состояние перевода…",
   "translation/strings.translating": "Перевод: {percent} %",
   "translation/strings.useVersion": "Использовать",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "Запущено другое приложение PDFMathReader. Оба используют одни и те же данные, сначала закройте одно из них.",
+  "settings/strings.sharedSettingsFailed": "Не удалось прочитать или сохранить общий файл настроек. Он остался без изменений: {error}"
 }

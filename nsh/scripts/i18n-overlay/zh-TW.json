@@ -201,9 +201,7 @@
   "settings/strings.runtimeVersion": "NSH 執行環境",
   "settings/strings.searchLanguages": "搜尋語言",
   "settings/strings.searchNoResults": "沒有符合的設定",
-  "settings/strings.shortcutConflict": "與「{name}」衝突",
   "settings/strings.shortcutsDescription": "此版本的快速鍵固定，暫時無法更改。",
-  "settings/strings.shortcutsEditHint": "按一下快速鍵後按下新的按鍵組合；按 Esc 取消，按 Delete 恢復預設值。",
   "settings/strings.updates": "更新",
   "settings/strings.updatesUnavailable": "此版本未設定自動更新，請從發行頁面下載新版本。",
   "settings/strings.version": "版本",
@@ -244,5 +242,7 @@
   "translation/strings.statusMenu": "翻譯狀態…",
   "translation/strings.translating": "正在翻譯 {percent}%",
   "translation/strings.useVersion": "使用",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "另一個 PDFMathReader 正在執行。兩個應用程式共用同一份資料，請先結束其中一個。",
+  "settings/strings.sharedSettingsFailed": "無法讀寫共用的設定檔，檔案未被更動：{error}"
 }

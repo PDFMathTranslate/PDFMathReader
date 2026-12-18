@@ -1,10 +1,13 @@
 import { computed, effect, signal, type Signal, Storage, untracked } from 'nsh';
-import { Pdf, type PageText } from 'pdf-native';
+import { Pdf, UserData, type PageText } from 'pdf-native';
+import { mergeQuickLinks, parseQuickLinksFile } from '../storage/quick-links-file';
+import { recentIdOf } from '../library';
 import { carryLineage, firstId, lineageLoaded } from '../document-lineage';
 import { searchFor } from '../search/state';
 import { pageTranslation } from '../translation/scheduler';
 import { showTranslations } from '../translation/state';
 import { activeEngine } from '../translation/engines';
+import { errorMessage } from '../backend';
 import { targetLanguage } from '../settings/preferences';
 import {
   currentDocument,
@@ -116,12 +119,24 @@ export interface QuickLinkButton {
 /** Where earlier builds kept a document's quick links: by library id, pages from 0 and block ids
  * marked `p:` or `m:`. Read once, into `QUICK_LINKS_PREFIX`, and removed. */
 const LEGACY_PREFIX = 'quick-links:';
-/** Where a document's quick links are kept, by its annotation key (`annotationKey`), as
- * Electron's `quick-links` store keeps them: pages from 1, Electron's anchors. */
+/** Where the quick links of a document that is not among Electron's recent ones are kept, by its
+ * annotation key (`annotationKey`), in the form of Electron's files: pages from 1. Once the
+ * document is among them, its links move to Electron's file. */
 export const QUICK_LINKS_PREFIX = 'document-quick-links:';
 const lists = new Map<string, Signal<QuickLink[]>>();
 
-/** Electron's annotation key of document `docId`: what its quick links are kept by. It is the
+/** What each document's saved list was when it was last read or written: what a change is
+ * compared with. */
+const bases = new Map<string, StoredQuickLink[]>();
+
+/** Electron's quick-links file of its recent document `recentId`. */
+async function sharedPath(recentId: string): Promise<string> {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(recentId));
+  const name = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0'));
+  return `quick-links/${name.join('')}.json`;
+}
+
+/** This app's own key of document `docId`. It is the
  * library id of the document as first opened, and a page edit's new document keeps it
  * (`carryAnnotationKey`, `document-lineage.ts`), as Electron keeps a recent document's key when
  * it rewrites the PDF. */
@@ -133,7 +148,10 @@ export async function annotationKey(docId: string): Promise<string> {
 /** Gives document `to`, which a page edit made of `from`, `from`'s annotation key, so its quick
  * links stay with it. */
 export async function carryAnnotationKey(from: string, to: string): Promise<void> {
-  if (await carryLineage(from, to)) lists.delete(to);
+  const links = await storedQuickLinks(from).catch(() => []);
+  if (!(await carryLineage(from, to))) return;
+  lists.delete(to);
+  if (links.length) await saveOwn(to, links);
 }
 
 function isBox(value: unknown): value is PageBox {
@@ -200,31 +218,84 @@ export function electronQuickLinks(links: readonly QuickLink[]): StoredQuickLink
   }));
 }
 
-/** Document `docId`'s saved quick links. A document without any under its annotation key takes
- * the list an earlier build kept under its library id, which is saved anew and removed, else the
- * links a device sent along in its PDF (Electron's transfer quick links), which are saved. */
-export async function storedQuickLinks(docId: string): Promise<QuickLink[]> {
-  const key = await annotationKey(docId);
-  const saved = await Storage.getItem(QUICK_LINKS_PREFIX + key);
+/** Keeps `links` in this app's own storage, under `docId`'s annotation key. */
+async function saveOwn(docId: string, links: readonly QuickLink[]): Promise<void> {
+  const key = QUICK_LINKS_PREFIX + (await annotationKey(docId));
+  await Storage.setItem(key, JSON.stringify(electronQuickLinks(links)));
+}
+
+/** The quick links this app keeps itself for `docId`: under its annotation key, else the list an
+ * earlier build kept under its library id, else the links a device sent along in its PDF
+ * (Electron's transfer quick links). `null` without any of them. */
+async function ownQuickLinks(docId: string): Promise<QuickLink[] | null> {
+  const saved = await Storage.getItem(QUICK_LINKS_PREFIX + (await annotationKey(docId)));
   if (saved !== null) return readLinks(saved, 1);
   const legacy = await Storage.getItem(LEGACY_PREFIX + docId);
-  if (legacy === null) {
-    const transfer = await Pdf.transferQuickLinks(docId).catch(() => '');
-    if (!transfer) return [];
-    const links = readLinks(transfer, 1);
-    await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
-    return links;
-  }
-  const links = readLinks(legacy, 0);
-  await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
+  if (legacy !== null) return readLinks(legacy, 0);
+  const transfer = await Pdf.transferQuickLinks(docId).catch(() => '');
+  return transfer ? readLinks(transfer, 1) : null;
+}
+
+async function removeOwn(docId: string): Promise<void> {
+  await Storage.removeItem(QUICK_LINKS_PREFIX + (await annotationKey(docId)));
   await Storage.removeItem(LEGACY_PREFIX + docId);
+}
+
+/** Document `docId`'s saved quick links: for one of Electron's recent documents those of its
+ * file there, which first takes over the ones this app kept itself. Rejects when the file cannot
+ * be read, and leaves it as it is. */
+export async function storedQuickLinks(docId: string): Promise<QuickLink[]> {
+  const recentId = untracked(() => recentIdOf(docId));
+  let links: QuickLink[];
+  if (recentId) {
+    const path = await sharedPath(recentId);
+    const text = await UserData.read(path);
+    let file = parseQuickLinksFile(text);
+    const stored = await Storage.getItem(QUICK_LINKS_PREFIX + (await annotationKey(docId)));
+    const kept = stored !== null || text === null ? await ownQuickLinks(docId) : null;
+    if (kept) {
+      file = mergeQuickLinks(file, [], electronQuickLinks(kept));
+      await UserData.write(path, JSON.stringify(file));
+      await removeOwn(docId);
+    }
+    links = readLinks(JSON.stringify(file), 1);
+  } else {
+    links = (await ownQuickLinks(docId)) ?? [];
+    if (links.length) {
+      await saveOwn(docId, links);
+      await Storage.removeItem(LEGACY_PREFIX + docId);
+    }
+  }
+  bases.set(docId, electronQuickLinks(links));
   return links;
 }
 
-/** Saves document `docId`'s quick links under its annotation key. */
+/** Saves document `docId`'s quick links: in Electron's file only what changed since they were
+ * read. Rejects when that file cannot be read or written. */
 export async function storeQuickLinks(docId: string, links: readonly QuickLink[]): Promise<void> {
-  const key = await annotationKey(docId);
-  await Storage.setItem(QUICK_LINKS_PREFIX + key, JSON.stringify(electronQuickLinks(links)));
+  const recentId = untracked(() => recentIdOf(docId));
+  if (!recentId) {
+    await saveOwn(docId, links);
+    return;
+  }
+  if (!bases.has(docId)) await storedQuickLinks(docId);
+  const next = electronQuickLinks(links);
+  const path = await sharedPath(recentId);
+  const file = parseQuickLinksFile(await UserData.read(path));
+  await UserData.write(path, JSON.stringify(mergeQuickLinks(file, bases.get(docId)!, next)));
+  bases.set(docId, next);
+}
+
+/** Takes over the quick links Electron changed in the documents shown here, when this app
+ * becomes active again. */
+export async function reloadQuickLinks(): Promise<void> {
+  for (const [docId, list] of [...lists]) {
+    if (!untracked(() => recentIdOf(docId))) continue;
+    const before = untracked(list);
+    const links = await storedQuickLinks(docId).catch(() => null);
+    if (links && untracked(list) === before && JSON.stringify(links) !== JSON.stringify(before))
+      list.set(links);
+  }
 }
 
 /** Electron's quick links of a list a device sent (pages from 1), as this app keeps them. */
@@ -245,7 +316,7 @@ export function quickLinksOf(docId: string): Signal<QuickLink[]> {
           ...links,
           ...current.filter((link) => !links.some((other) => other.id === link.id)),
         ]),
-      () => undefined,
+      (error: unknown) => notice.set(errorMessage(error)),
     );
   }
   return list;

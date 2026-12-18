@@ -1,6 +1,10 @@
-import { effect, untracked } from 'nsh';
+import { effect, lifecycle, untracked } from 'nsh';
+import { UserData } from 'pdf-native';
 import { backendState, translationVersions } from '../backend';
-import { currentDocument, parkedWindows, savedShowTranslations, tabs } from '../session';
+import { recentsError, reloadRecents } from '../library';
+import { reloadAnnotations } from '../annotations/state';
+import { reloadQuickLinks } from '../navigation/quick-links';
+import { currentDocument, notice, parkedWindows, savedShowTranslations, tabs } from '../session';
 import {
   backendDocument,
   reschedule,
@@ -20,11 +24,14 @@ import {
   type DocumentOpenMode,
   LANGUAGES,
   loadSavedPreferences,
+  preferenceFileError,
   preferences,
+  reloadSharedPreferences,
   setPreference,
   translationScope,
   useCustomService,
 } from './preferences';
+import { st } from './strings';
 
 let applied = false;
 
@@ -135,6 +142,23 @@ async function openCachedVersion(id: string, restored: boolean): Promise<void> {
   if (version.language !== prefs.targetLanguage) setPreference('targetLanguage', version.language);
   if (!untracked(showTranslations)) showTranslations.set(true);
   setCurrentDocument(id);
+}
+
+/** Takes over what the Electron app wrote each time this app becomes active, says once when that
+ * app is running too, and shows why the shared settings file could not be used. */
+export function followSharedData(): void {
+  effect(() => {
+    if (lifecycle() === 'active')
+      untracked(() => {
+        void reloadSharedPreferences();
+        void reloadRecents().then(reloadAnnotations).then(reloadQuickLinks);
+      });
+  });
+  effect(() => {
+    const error = preferenceFileError() ?? recentsError();
+    if (error) untracked(() => notice.set(st('sharedSettingsFailed', { error })));
+  });
+  if (UserData.electronRunning()) notice.set(st('otherAppRunning'));
 }
 
 /** Reads the saved preferences (which apply the appearance), then keeps the

@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "بيئة تشغيل NSH",
   "settings/strings.searchLanguages": "دوّر على لغة",
   "settings/strings.searchNoResults": "مفيش إعدادات مطابقة",
-  "settings/strings.shortcutConflict": "بيتعارض مع «{name}»",
   "settings/strings.shortcutsDescription": "الاختصارات ثابتة في النسخة دي ولسه مينفعش تتغيّر.",
-  "settings/strings.shortcutsEditHint": "دوس على اختصار وبعدين دوس على المفاتيح الجديدة. Escape بيلغي، وDelete بيرجّع الافتراضي.",
   "settings/strings.updates": "التحديثات",
   "settings/strings.updatesUnavailable": "التحديثات التلقائية مش متظبّطة في النسخة دي. نزّل النسخ الجديدة من صفحة الإصدارات.",
   "settings/strings.version": "الإصدار",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "حالة الترجمة…",
   "translation/strings.translating": "بيترجم {percent}%",
   "translation/strings.useVersion": "استخدم",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "تطبيق PDFMathReader التاني شغال. الاتنين بيستخدموا نفس البيانات، فاقفل واحد منهم الأول.",
+  "settings/strings.sharedSettingsFailed": "معرفناش نقرا ملف الإعدادات المشترك أو نحفظه، والملف فضل زي ما هو: {error}"
 }

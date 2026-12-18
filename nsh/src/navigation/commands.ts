@@ -1,6 +1,16 @@
 import { cleanup, effect, keymap, untracked } from 'nsh';
-import { currentDocument, goToPage, jumpToPage, stepPage } from '../session';
+import {
+  currentDocument,
+  fitHeight,
+  fitWidth,
+  goToPage,
+  jumpToPage,
+  stepPage,
+  zoomBy,
+  ZOOM_STEP,
+} from '../session';
 import { referenceReturn, returnFromReference } from './history';
+import { keys } from '../settings/shortcuts';
 
 export {
   canGoBack,
@@ -69,10 +79,14 @@ export function ReaderKeys() {
   cleanup(
     keymap.bind(
       {
-        ...bind(NAVIGATION_KEYS.previousPage, previousPage),
-        ...bind(NAVIGATION_KEYS.nextPage, nextPage),
-        ...bind(NAVIGATION_KEYS.firstPage, firstPage),
-        ...bind(NAVIGATION_KEYS.lastPage, lastPage),
+        ...bind(keys('page-previous'), previousPage),
+        ...bind(keys('page-next'), nextPage),
+        ...bind(keys('page-first'), firstPage),
+        ...bind(keys('page-last'), lastPage),
+        ...bind(keys('zoom-in'), () => zoomBy(ZOOM_STEP)),
+        ...bind(keys('zoom-out'), () => zoomBy(-ZOOM_STEP)),
+        ...bind(keys('fit-width'), fitWidth),
+        ...bind(keys('fit-height'), fitHeight),
       },
       { when: 'notEditing' },
     ),

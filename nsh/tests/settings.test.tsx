@@ -1,6 +1,7 @@
 import { describe, expect, open, test } from 'nsh/test';
 import { DEFAULT_PREFERENCES, parsePreferences } from '../src/settings/preferences';
-import { keystrokeOf, shortcutConflict } from '../src/settings/shortcuts';
+import { keystrokeOf } from '../src/settings/shortcuts';
+import { userDataMock } from './user-data';
 
 const ORIGIN = 'http://127.0.0.1:5199';
 const TOKEN = 't'.repeat(48);
@@ -48,24 +49,43 @@ function backend(requests: TranslateRequest[]) {
 /** A stand-in for the macOS Keychain: the secrets by account. */
 type Keychain = Map<string, string>;
 
+/** The account names `keychain.rs` takes (`valid_account`). */
+function checkAccount(account: string): void {
+  if (!/^[A-Za-z0-9._:-]{1,64}$/.test(account))
+    throw new Error(`Invalid keychain account "${account}".`);
+}
+
 async function openHarness(
   requests: TranslateRequest[],
   storage: Record<string, string> = {},
   keychain: Keychain = new Map(),
   routes: Record<string, unknown> = {},
+  files: Record<string, string> = {},
 ) {
-  return open('./settings-harness.tsx', {
+  const userData = userDataMock(files);
+  const app = await open('./settings-harness.tsx', {
     storage: { backend: JSON.stringify({ origin: ORIGIN, token: TOKEN }), ...storage },
     network: { ...backend(requests), ...routes } as never,
     modules: {
       'pdf-native': {
         'Pdf.documentBytes': () => new Uint8Array([37, 80, 68, 70]),
-        'Keychain.get': (account: string) => keychain.get(account) ?? null,
+        'Keychain.get': async (account: string) => {
+          checkAccount(account);
+          await new Promise((done) => setTimeout(done, 50));
+          return keychain.get(account) ?? null;
+        },
         'Keychain.set': (account: string, secret: string) => {
+          checkAccount(account);
           if (secret) keychain.set(account, secret);
           else keychain.delete(account);
         },
         'Keychain.delete': (account: string) => void keychain.delete(account),
+        'UserData.read': userData.read,
+        'UserData.write': userData.write,
+        'UserData.modified': userData.modified,
+        'UserData.electronRunning': userData.electronRunning,
+        'Credentials.load': async () => null,
+        'Credentials.accountKey': async () => null,
       },
     },
     locale: 'en-US',
@@ -73,10 +93,18 @@ async function openHarness(
     width: 1280,
     height: 860,
   });
+  (app as typeof app & { userData: ReturnType<typeof userDataMock> }).userData = userData;
+  return app;
 }
 
 function saved(app: { storage(): Record<string, string> }) {
   return JSON.parse(app.storage().preferences ?? '{}') as Record<string, unknown>;
+}
+
+/** Electron's settings file as the app left it. */
+function sharedFile(app: unknown): Record<string, unknown> {
+  const { files } = (app as { userData: ReturnType<typeof userDataMock> }).userData;
+  return JSON.parse((files.get('reader-preferences.json') as string | undefined) ?? '{}');
 }
 
 describe('preferences', () => {
@@ -254,6 +282,9 @@ describe('translation settings', () => {
     expect(keychain.get('openai-api-key')).toBe('sk-test');
     expect((saved(app).openai as { key: string }).key).toBe('');
     expect((saved(app).openai as { model: string }).model).toBe('gpt-test');
+    const file = sharedFile(app);
+    expect(file.language).toBe('Japanese');
+    expect(JSON.stringify(file)).not.toContain('sk-test');
     await app.press('id:gear');
     await app.press('id:settings-category-translation');
     expect(app.texts()).toContain('Japanese');
@@ -320,6 +351,61 @@ describe('translation settings', () => {
 });
 
 describe('keychain', () => {
+  const OMLX = {
+    service: 'openai',
+    customService: 'custom-6497bce3d691',
+    kernelServices: { pdf_inspector: 'custom-6497bce3d691' },
+    customServices: [
+      {
+        id: 'custom-6497bce3d691',
+        name: 'oMLX',
+        baseUrl: 'http://127.0.0.1:7314/v1',
+        model: 'local-model',
+      },
+    ],
+  };
+
+  test('after a relaunch every request carries the custom service’s key', async () => {
+    const requests: TranslateRequest[] = [];
+    const app = await openHarness(
+      requests,
+      { preferences: JSON.stringify(OMLX) },
+      new Map([['custom-service:custom-6497bce3d691', 'sk-local']]),
+    );
+    await app.waitUntil(() => requests.some((request) => !request.cacheOnly));
+    for (const request of requests)
+      expect(request.translationService).toEqual({
+        id: 'custom-6497bce3d691',
+        values: { key: 'sk-local', model: 'local-model', base_url: 'http://127.0.0.1:7314/v1' },
+      });
+  });
+
+  test('a page that failed without a key is translated once the key is entered', async () => {
+    const requests: TranslateRequest[] = [];
+    const app = await openHarness(
+      requests,
+      { preferences: JSON.stringify({ service: 'openai', openAIKeysPerKernel: true }) },
+      new Map(),
+      {
+        [`POST ${ORIGIN}/api/translate`]: (request: { body?: string | null }) => {
+          const body = JSON.parse(request.body ?? '{}') as TranslateRequest;
+          requests.push(body);
+          if (body.cacheOnly) return { status: 204, body: '' };
+          return body.translationService?.values?.key
+            ? { body: { translation: `Translated ${body.text}` } }
+            : { status: 502, body: { error: 'API key and model are required' } };
+        },
+      },
+    );
+    await app.waitUntil(() => requests.some((request) => !request.cacheOnly));
+    expect(app.texts()).not.toContain('Translated Body text');
+    await app.press('id:gear');
+    await app.press('id:settings-category-providers');
+    await app.type('id:setting-openai-key', 'sk-late');
+    await app.submit('id:setting-openai-key');
+    await app.waitUntil(() => app.texts().includes('Translated Body text'));
+  });
+
   test('a key already in the Keychain is used, and a stored one does not replace it', async () => {
     const requests: TranslateRequest[] = [];
     const keychain: Keychain = new Map([['openai-api-key', 'sk-kept']]);
@@ -333,6 +419,7 @@ describe('keychain', () => {
     expect(sent.translationService).toEqual({ id: 'openai', values: { key: 'sk-kept' } });
     expect(keychain.get('openai-api-key')).toBe('sk-kept');
     expect((saved(app).openai as { key: string }).key).toBe('');
+    expect(JSON.stringify(sharedFile(app))).not.toContain('sk-old');
   });
 });
 
@@ -490,30 +577,46 @@ describe('Electron’s categories', () => {
   });
 
   test('a shortcut field records on a press; a changed one shows and restores its default', async () => {
-    const preferences = { general: { shortcutBindings: { newTab: 'shift+mod+y' } } };
+    const preferences = { shortcutBindings: { 'new-tab': 'Command+Shift+Y' } };
     const app = await openHarness([], { preferences: JSON.stringify(preferences) });
     await app.press('id:gear');
     await app.press('id:settings-category-shortcuts');
-    await app.waitFor('id:shortcut-newTab');
+    await app.waitFor('id:shortcut-new-tab');
     expect(app.texts()).toContain('⇧⌘Y');
-    await app.press('id:shortcut-newTab');
-    expect(app.accessibility('id:shortcut-newTab')?.selected).toBe(true);
-    expect(app.texts()).toContain('Press keys…');
-    await app.press('id:shortcut-newTab');
-    expect(app.accessibility('id:shortcut-newTab')?.selected).toBe(false);
-    await app.press('id:shortcut-reset-newTab');
-    await app.waitUntil(() => !(general(app).shortcutBindings as Record<string, string>)?.newTab);
+    await app.press('id:shortcut-new-tab');
+    expect(app.accessibility('id:shortcut-new-tab')?.selected).toBe(true);
+    expect(app.texts()).toContain('Press shortcut…');
+    await app.press('id:shortcut-new-tab');
+    expect(app.accessibility('id:shortcut-new-tab')?.selected).toBe(false);
+    await app.press('id:shortcut-reset-new-tab');
     expect(app.texts()).toContain('⌘T');
   });
 
-  test('keystrokes are read by physical key, and a taken one names its command', () => {
+  test('keystrokes are read by physical key', () => {
     const mods = { control: false, alt: false, shift: true, platform: true };
-    expect(keystrokeOf({ key: 'Y', code: 'KeyY', modifiers: mods })).toBe('shift+mod+y');
-    expect(keystrokeOf({ key: '!', code: 'Digit1', modifiers: mods })).toBe('shift+mod+1');
+    expect(keystrokeOf({ key: 'Y', code: 'KeyY', modifiers: mods })).toBe('mod+shift+y');
+    expect(keystrokeOf({ key: '!', code: 'Digit1', modifiers: mods })).toBe('mod+shift+1');
     expect(keystrokeOf({ key: 'Shift', code: 'ShiftLeft', modifiers: mods })).toBeNull();
-    expect(shortcutConflict('newTab', 'mod+o')?.label).toBe('Open…');
-    expect(shortcutConflict('newTab', 'shift+mod+l')?.label).toBe('Library');
-    expect(shortcutConflict('newTab', 'shift+mod+y')).toBeNull();
+  });
+
+  test('Clear leaves a command without a key, saved as Electron keeps it', async () => {
+    const app = await openHarness([], {});
+    await app.press('id:gear');
+    await app.press('id:settings-category-shortcuts');
+    await app.press('id:shortcut-clear-new-tab');
+    await app.waitUntil(() => app.texts().includes('Not assigned'));
+    await app.waitUntil(() => !!sharedFile(app).shortcutBindings);
+    expect(sharedFile(app).shortcutBindings).toEqual({ 'new-tab': null });
+  });
+
+  test('a default another command took is not restored until it is free', async () => {
+    const preferences = { shortcutBindings: { 'new-tab': 'Command+Shift+Y', open: 'Command+T' } };
+    const app = await openHarness([], { preferences: JSON.stringify(preferences) });
+    await app.press('id:gear');
+    await app.press('id:settings-category-shortcuts');
+    await app.press('id:shortcut-reset-new-tab');
+    expect(app.texts()).toContain('This shortcut is already in use. Open PDF…');
+    expect(app.texts()).toContain('⇧⌘Y');
   });
 });
 

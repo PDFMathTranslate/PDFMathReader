@@ -187,9 +187,7 @@
   "settings/strings.runtimeVersion": "NSH رن ٹائم",
   "settings/strings.searchLanguages": "زبانیں تلاش کریں",
   "settings/strings.searchNoResults": "کوئی مماثل ترتیب نہیں",
-  "settings/strings.shortcutConflict": "”{name}“ سے متصادم",
   "settings/strings.shortcutsDescription": "اس ورژن میں شارٹ کٹس مقرر ہیں اور ابھی بدلے نہیں جا سکتے۔",
-  "settings/strings.shortcutsEditHint": "کسی شارٹ کٹ پر کلک کریں، پھر نئی کلیدیں دبائیں۔ Escape منسوخ کرتا ہے؛ Delete طے شدہ شارٹ کٹ بحال کرتا ہے۔",
   "settings/strings.updates": "اپ ڈیٹس",
   "settings/strings.updatesUnavailable": "اس ورژن کے لیے خودکار اپ ڈیٹس ترتیب نہیں دی گئیں۔ نئے ورژن ریلیزز کے صفحے سے ڈاؤن لوڈ کریں۔",
   "settings/strings.version": "ورژن",
@@ -231,5 +229,7 @@
   "translation/strings.statusMenu": "ترجمے کی کیفیت…",
   "translation/strings.translating": "ترجمہ ہو رہا ہے {percent}%",
   "translation/strings.useVersion": "استعمال کریں",
-  "translation/strings.versionLine": "{service} · {model}"
+  "translation/strings.versionLine": "{service} · {model}",
+  "settings/strings.otherAppRunning": "دوسری PDFMathReader ایپ چل رہی ہے۔ دونوں ایک ہی ڈیٹا استعمال کرتی ہیں، اس لیے پہلے ایک کو بند کریں۔",
+  "settings/strings.sharedSettingsFailed": "مشترکہ ترتیبات کی فائل پڑھی یا محفوظ نہیں کی جا سکی۔ فائل جوں کی توں ہے: {error}"
 }

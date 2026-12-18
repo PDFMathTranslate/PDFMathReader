@@ -1,4 +1,6 @@
-import { Storage } from 'nsh';
+import { Storage, untracked } from 'nsh';
+import { recentIdOf, sharedRecent } from '../library';
+import { electronRecents } from '../storage/recents-native';
 import {
   type CustomService,
   type Engine,
@@ -47,18 +49,23 @@ export async function loadDocumentTranslations(): Promise<void> {
 }
 
 export function rememberedTranslation(id: string): DocumentTranslation | null {
-  return remembered.get(id) ?? null;
+  return (sharedRecent(id)?.translation as DocumentTranslation) ?? remembered.get(id) ?? null;
 }
 
 /** Electron's `rememberDocumentTranslation`: the kernel and service of `prefs` follow document
  * `id`, which reopens with them. */
 export function rememberDocumentTranslation(id: string, prefs: Preferences): void {
   const service = selectedServiceId(prefs);
-  const before = remembered.get(id);
+  const before = untracked(() => rememberedTranslation(id));
   if (before?.engine === prefs.engine && before.service === service) return;
   remembered.delete(id);
   remembered.set(id, { engine: prefs.engine, service });
   while (remembered.size > KEPT) remembered.delete(remembered.keys().next().value as string);
+  const recentId = recentIdOf(id);
+  if (recentId)
+    void electronRecents
+      .setTranslation(recentId, { engine: prefs.engine, service })
+      .catch(() => undefined);
   void Storage.setItem(
     DOCUMENT_TRANSLATIONS_KEY,
     JSON.stringify(Object.fromEntries(remembered)),
