@@ -49,13 +49,13 @@ See [PDFMathReader-iOS](https://github.com/PDFMathTranslate/PDFMathReader-iOS) f
 
 | Date       | Feature                                                                                                                                                                                                                   | Contributor                        |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| 2026-12-18 | [companion document sync, PDF annotation import, EPUB styling, developer mode, universal packaging](https://github.com/PDFMathTranslate/PDFMathReader/commit/fcb3db95581b10b5b8dc8132eaabb18c6e2013a3)                    | [@reycn](https://github.com/reycn) |
 | 2026-12-18 | [Electron parity — menus, default views, fit/zoom, window and panel layout, 16 UI languages, self-contained packaging](https://github.com/PDFMathTranslate/PDFMathReader/commit/807759a5e30650073b7a47ba327dc3b31ecee4ec) | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [fill feature gaps — multi-window, quick links, paragraph gaps, compare, EPUB, companion, display prefs](https://github.com/PDFMathTranslate/PDFMathReader/commit/602e8eefc604332438dba7f8882c09856ea284eb)               | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [exp nsh client](https://github.com/PDFMathTranslate/PDFMathReader/commit/f8890dec40bd3c4524447892356b2572ad6b1659)                                                                                                       | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [Liquid Glass, Electron motion, view modes and Fast/Precise engines](https://github.com/PDFMathTranslate/PDFMathReader/commit/0ad67da080afebe85be84ae7fc0c3ea38e482865)                                                   | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [reader, shell, translation and gallery polish](https://github.com/PDFMathTranslate/PDFMathReader/commit/08f60aa41e9bff1ae4cb79dc806d53cd5e9c99c3)                                                                        | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [search, settings, tabs and page gallery](https://github.com/PDFMathTranslate/PDFMathReader/commit/259c7fb576edffea41c965c6e5dfc88bb1c04b1b)                                                                              | [@reycn](https://github.com/reycn) |
-| 2026-12-17 | [native Shell reader with translation overlay and annotations](https://github.com/PDFMathTranslate/PDFMathReader/commit/100a546a04d0cdded4fc8a938048a6725b11db58)                                                         | [@reycn](https://github.com/reycn) |
 
 ## Quick start
 
