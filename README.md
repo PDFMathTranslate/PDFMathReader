@@ -49,13 +49,13 @@ See [PDFMathReader-iOS](https://github.com/PDFMathTranslate/PDFMathReader-iOS) f
 
 | Date       | Feature                                                                                                                                                                                                                   | Contributor                        |
 | ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------- |
+| 2026-12-19 | [open Choose Kernel on General with the mode focused](https://github.com/PDFMathTranslate/PDFMathReader/commit/dc83343d79c5d013640ba9679a7ccf9e849418d1)                                                                  | [@reycn](https://github.com/reycn) |
 | 2026-12-19 | [match Electron's annotation, navigation and notice interactions](https://github.com/PDFMathTranslate/PDFMathReader/commit/b2be0916c8b7cc18bead3bbf202ebd2b0ce0038b)                                                      | [@reycn](https://github.com/reycn) |
 | 2026-12-18 | [share Electron's data directory, shortcuts and settings; fix oMLX connections](https://github.com/PDFMathTranslate/PDFMathReader/commit/4a78142696748da9241061a8e99a9f8d345d383d)                                        | [@reycn](https://github.com/reycn) |
 | 2026-12-18 | [companion document sync, PDF annotation import, EPUB styling, developer mode, universal packaging](https://github.com/PDFMathTranslate/PDFMathReader/commit/fcb3db95581b10b5b8dc8132eaabb18c6e2013a3)                    | [@reycn](https://github.com/reycn) |
 | 2026-12-18 | [Electron parity — menus, default views, fit/zoom, window and panel layout, 16 UI languages, self-contained packaging](https://github.com/PDFMathTranslate/PDFMathReader/commit/807759a5e30650073b7a47ba327dc3b31ecee4ec) | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [fill feature gaps — multi-window, quick links, paragraph gaps, compare, EPUB, companion, display prefs](https://github.com/PDFMathTranslate/PDFMathReader/commit/602e8eefc604332438dba7f8882c09856ea284eb)               | [@reycn](https://github.com/reycn) |
 | 2026-12-17 | [exp nsh client](https://github.com/PDFMathTranslate/PDFMathReader/commit/f8890dec40bd3c4524447892356b2572ad6b1659)                                                                                                       | [@reycn](https://github.com/reycn) |
-| 2026-12-17 | [Liquid Glass, Electron motion, view modes and Fast/Precise engines](https://github.com/PDFMathTranslate/PDFMathReader/commit/0ad67da080afebe85be84ae7fc0c3ea38e482865)                                                   | [@reycn](https://github.com/reycn) |
 
 ## Quick start
 
