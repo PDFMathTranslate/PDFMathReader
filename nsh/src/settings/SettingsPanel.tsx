@@ -82,7 +82,7 @@ import { navText } from '../navigation/strings';
 import { type SettingsKey, st } from './strings';
 import { uiDirection, uiLanguageLabel } from '../i18n/languages';
 import { slow } from '../shell/motion';
-import { createFocusGroup, VERTICAL_WRAP } from '../shell/focus-group';
+import { ALL_WRAP, createFocusGroup, VERTICAL_WRAP } from '../shell/focus-group';
 import { engineAvailability } from '../translation/engines';
 import { PANEL_OUT_MS, panelMotion } from '../ui-glass';
 
@@ -250,12 +250,15 @@ function Field(props: {
   );
 }
 
+const modeArrows = createFocusGroup(ALL_WRAP);
+
 function GeneralPage() {
   return (
     <>
       <Section title={st('kernelMode')}>
         <Tiles
           testID="setting-engine"
+          arrows={modeArrows}
           label={st('mode')}
           value={preferences().engine}
           onChange={(value) => setPreference('engine', value as never)}
@@ -711,6 +714,18 @@ export function toggleSettings(): void {
   }
   if (settingsOpen() && !closing()) closeSettings();
   else settingsOpen.set(true);
+}
+
+/** Opens the settings on `section`, as Electron's Choose Language… does. */
+export function openSettingsAt(section: SectionId): void {
+  settingsSection.set(section);
+  if (isAvailable || !settingsOpen() || closing()) toggleSettings();
+}
+
+/** Opens General with the current mode focused, as Electron's Choose Kernel… does. */
+export function openKernelModes(): void {
+  openSettingsAt('general');
+  modeArrows.focus(ENGINES.indexOf(preferences().engine));
 }
 
 const close = closeSettings;

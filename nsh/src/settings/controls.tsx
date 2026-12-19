@@ -1,7 +1,8 @@
-import { colorScheme, Image, type JSX, signal, Text, View } from 'nsh';
+import { cleanup, colorScheme, Image, type JSX, signal, Text, View, type ViewRef } from 'nsh';
 import { Input, Select, Slider, Switch } from 'nsh/base';
 import popUpChevrons from '../../assets/symbols/pop-up-chevrons.svg';
 import { uiDirection } from '../i18n/languages';
+import type { createFocusGroup } from '../shell/focus-group';
 import { colors } from '../shell/theme';
 import { liquidGlass, transparencyReduced } from './preferences';
 import { st } from './strings';
@@ -307,6 +308,8 @@ export function Tiles(props: {
   options: { value: string; title: string; caption?: string; icon?: unknown; disabled?: boolean }[];
   value: string;
   onChange: (value: string) => void;
+  /** Makes the tiles focusable, with these keys moving the choice. */
+  arrows?: ReturnType<typeof createFocusGroup>;
 }) {
   return (
     <View class="flex-row items-start justify-between" style={{ gap: 16, marginTop: -6 }}>
@@ -320,11 +323,31 @@ export function Tiles(props: {
         class="flex-row justify-end"
         style={{ flexWrap: 'wrap', flexShrink: 1 }}
       >
-        {props.options.map((option) => {
+        {props.options.map((option, index) => {
           const checked = () => props.value === option.value;
+          const arrows = props.arrows;
+          let node: ViewRef | undefined;
+          if (arrows) cleanup(() => arrows.release(index, node));
           return (
             <View
               role="radio"
+              {...(arrows
+                ? {
+                    focusable: true,
+                    ref: (view: ViewRef) => {
+                      node = view;
+                      arrows.register(index, view);
+                    },
+                    ...arrows.focusHandlers(
+                      () => index,
+                      () => props.options.length,
+                      (target) => {
+                        if (!props.options[target].disabled)
+                          props.onChange(props.options[target].value);
+                      },
+                    ),
+                  }
+                : {})}
               testID={`${props.testID}-${option.value}`}
               accessibilityLabel={option.title}
               accessibilityState={{ checked: checked(), disabled: option.disabled }}

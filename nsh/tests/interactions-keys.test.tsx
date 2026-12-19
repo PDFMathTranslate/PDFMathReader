@@ -105,3 +105,24 @@ test('a page opened from the sidebar offers the way back, which ⌘⌫ takes', a
   await app.wait(400);
   expect(app.accessibility('id:thumbnail-1')!.selected).toBe(true);
 });
+
+test('⌘K opens General with the current mode focused, and the arrows choose, as Electron’s Choose Kernel…', async () => {
+  const app = await openPaper();
+  const checked = (mode: string) => app.accessibility(`id:setting-engine-${mode}`)!.checked;
+  const chosen = async () => {
+    await app.keyboard.press('mod+k');
+    await app.waitFor('id:setting-engine');
+    await app.wait(300);
+  };
+  await chosen();
+  expect(checked('pdf_inspector')).toBe('true');
+  await app.keyboard.press('right');
+  expect(checked('pdf_math_fast')).toBe('true');
+  await app.keyboard.press('end');
+  expect(checked('pdf_math_precise')).toBe('true');
+  await app.press('id:settings-category-about');
+  expect(app.shows('id:setting-engine')).toBe(false);
+  await chosen();
+  await app.keyboard.press('down');
+  expect(checked('pdf_inspector')).toBe('true');
+});

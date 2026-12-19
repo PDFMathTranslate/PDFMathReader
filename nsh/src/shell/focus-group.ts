@@ -45,6 +45,9 @@ export const HORIZONTAL_WRAP_ENDS: Record<string, Move> = {
   end: (_index, count) => count - 1,
 };
 
+/** Electron's `keyboard` of the kernel modes: every arrow, wrapping round, Home and End. */
+export const ALL_WRAP: Record<string, Move> = { ...VERTICAL_WRAP, ...HORIZONTAL_WRAP };
+
 /** A row of controls the keyboard moves through, as Electron's per-view key handlers do: while one
  * has the focus, the `moves` keys press the target row (when `press` is given) and move the focus
  * there. A row not mounted yet takes the focus when it mounts. */
@@ -63,6 +66,12 @@ export function createFocusGroup(moves: Record<string, Move> = VERTICAL_STOP) {
     /** Forgets row `index`'s view as its row unmounts. */
     release(index: number, node: ViewRef | undefined) {
       if (node && rows.get(index) === node) rows.delete(index);
+    },
+    /** Focuses row `index`, once it mounts if it has not yet. */
+    focus(index: number) {
+      const node = rows.get(index);
+      if (node) node.focus();
+      else pending = index;
     },
     /** The row's focus handlers: `count` rows in all, `press` what a press on row `target` does. */
     focusHandlers(index: () => number, count: () => number, press?: (target: number) => void) {

@@ -53,7 +53,12 @@ import {
 } from '../settings/preferences';
 import { languageName } from '../settings/language-names';
 import { serviceSelectable } from '../settings/chatgpt';
-import { closeSettings, settingsSection, toggleSettings } from '../settings/SettingsPanel';
+import {
+  closeSettings,
+  openKernelModes,
+  openSettingsAt,
+  toggleSettings,
+} from '../settings/SettingsPanel';
 import { key, recordingShortcut, type ShortcutId } from '../settings/shortcuts';
 import { type SettingsKey, st } from '../settings/strings';
 import {
@@ -149,12 +154,6 @@ export function findCommand(): void {
 function closeWindowCommand(): void {
   if (untracked(settingsOpen) && settingsWindowFocused()) closeSettings();
   else closeLiveWindow();
-}
-
-/** Opens the settings on `section`, as Electron's Choose Language… and Choose Kernel… do. */
-function openSettingsAt(section: 'translation' | 'kernel'): void {
-  settingsSection.set(section);
-  if (!untracked(settingsOpen)) toggleSettings();
 }
 
 /** Edit › Copy: in comparison mode the paragraph under the pointer, as Electron's reader commands
@@ -662,7 +661,7 @@ function translationMenu(): MenuItems {
     {
       label: menuText('chooseKernel'),
       shortcut: shortcut('chooseKernel'),
-      onSelect: () => openSettingsAt('kernel'),
+      onSelect: openKernelModes,
     },
     { label: at('companionMenu'), onSelect: () => void showCompanionDialog() },
     { type: 'separator' },
