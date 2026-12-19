@@ -359,6 +359,8 @@ export function createTranslationQueue({
       try {
         await readerTasks.submitScope({
           pages: candidates.map((page) => page.number),
+          // Pages reset after an error run again; pages still showing one wait for the reader.
+          retry: candidates.filter((page) => page.status === 'idle').map((page) => page.number),
           translateAllPages: translationState.translateAllPages === true,
         });
       } catch (e) {
@@ -429,6 +431,7 @@ export function createTranslationQueue({
         // manual page command still needs to attach its page before waiting.
         await readerTasks.submitScope({
           pages: [p.number],
+          retry: p.status === 'error' ? [p.number] : [],
           manual,
           translateAllPages: translationState.translateAllPages === true,
         });
@@ -436,7 +439,13 @@ export function createTranslationQueue({
         p.status = 'detecting';
         p.translationActivity = 'cache';
         p.message = t('pageStatus.loadingTranslationPage');
-        const result = await readerTasks.waitForPage(p.number, { token });
+        const result = await readerTasks.waitForPage(p.number, {
+          token,
+          onProgress: (progress, translating) => {
+            if (translating && token === session.epoch && p.status === 'detecting')
+              p.translationActivity = 'translating';
+          },
+        });
         if (token !== session.epoch) return;
         if (!result) {
           p.status = 'idle';

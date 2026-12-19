@@ -189,7 +189,15 @@ export function createReaderTasks({
     };
   }
 
-  function requestedState({ pages, layoutPages } = {}) {
+  // The backend keeps a failed page failed until it is asked to run it again.
+  function retryPages(numbers) {
+    return normalizeNumbers(numbers).filter((number) => {
+      const state = current?.pagesState?.find((entry) => entry.number === number)?.state;
+      return !state || state === 'failed' || state === 'cancelled';
+    });
+  }
+
+  function requestedState({ pages, layoutPages, retry } = {}) {
     const requestedPages = normalizeNumbers(pages || defaultScope());
     const requestedLayout = normalizeNumbers(layoutPages || layoutScope(requestedPages));
     const sameDocument = current?.documentId === session.documentId;
@@ -206,6 +214,7 @@ export function createReaderTasks({
       layoutPages: [...allLayout].sort((a, b) => a - b),
       priority,
       priorityKey: priority.join(','),
+      retry: sameDocument && sameSettings ? retryPages(retry) : [],
       settings: requestedSettings,
       settingsKey: requestedSettingsKey,
     };
@@ -229,6 +238,7 @@ export function createReaderTasks({
     ) {
       next.pages.forEach((number) => activeSubmission.pages.add(number));
       next.layoutPages.forEach((number) => activeSubmission.layoutPages.add(number));
+      next.retry.forEach((number) => activeSubmission.retry.add(number));
       activeSubmission.priority = next.priority;
       activeSubmission.priorityKey = next.priorityKey;
       return activeSubmission.promise;
@@ -237,6 +247,8 @@ export function createReaderTasks({
       current?.id &&
       current.documentId === documentId &&
       current.settingsKey === next.settingsKey &&
+      current.state !== 'cancelled' &&
+      !next.retry.length &&
       next.pages.every((number) => current.pages.has(number)) &&
       next.layoutPages.every((number) => current.layoutPages.has(number)) &&
       (current.priorityKey == null || current.priorityKey === next.priorityKey)
@@ -256,6 +268,7 @@ export function createReaderTasks({
       layoutPages: new Set(next.layoutPages),
       priority: next.priority,
       priorityKey: next.priorityKey,
+      retry: new Set(next.retry),
       generation,
       cancelled: false,
       promise: null,
@@ -286,6 +299,8 @@ export function createReaderTasks({
           const pages = [...item.pages].sort((a, b) => a - b);
           const layoutPages = [...item.layoutPages].sort((a, b) => a - b);
           const { priority, priorityKey } = item;
+          const retry = [...item.retry].sort((a, b) => a - b);
+          item.retry.clear();
           const result = await api()('/api/reader-tasks', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -295,6 +310,7 @@ export function createReaderTasks({
               pages: withHeights(pages),
               layoutPages: withHeights(layoutPages),
               priority,
+              ...(retry.length ? { retry } : {}),
               pageCount: session.pages.value.length,
             }),
           });
@@ -326,7 +342,12 @@ export function createReaderTasks({
           const layoutChanged =
             layoutPages.length !== item.layoutPages.size ||
             layoutPages.some((number) => !item.layoutPages.has(number));
-          if (!pagesChanged && !layoutChanged && priorityKey === item.priorityKey)
+          if (
+            !pagesChanged &&
+            !layoutChanged &&
+            !item.retry.size &&
+            priorityKey === item.priorityKey
+          )
             return snapshot();
           // A same-settings caller grew the target while the POST was in
           // flight. The server upsert keeps this task id and adds the new
@@ -404,7 +425,7 @@ export function createReaderTasks({
       const status = await taskStatus(taskId);
       if (token !== session.epoch || current?.id !== taskId) return null;
       const entry = status?.pages?.find((item) => item.number === page);
-      onProgress?.(entry?.progress ?? null);
+      onProgress?.(entry?.progress ?? null, entry?.translating === true);
       if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       const pageDone = entry?.state === 'done' || entry?.state === 'completed';
       if (entry?.state === 'cancelled' || (status?.state === 'cancelled' && !pageDone)) return null;

@@ -1,6 +1,25 @@
-import { nextTick } from 'vue';
+import { nextTick, watch } from 'vue';
 
 export function createSettingsNavigation({ preferences, shell, runtime, kernel }) {
+  let openings = 0;
+
+  // The settings panel is loaded on first use, so its mode buttons can appear after it opens.
+  async function kernelInputReady() {
+    if (!shell.kernelInput.value?.el)
+      await new Promise((resolve) => {
+        const stop = watch(
+          () => shell.kernelInput.value?.el,
+          () => {
+            stop();
+            resolve();
+          },
+        );
+      });
+    await nextTick();
+  }
+
+  // The mode buttons are on General. `mode` asks a separate settings window for that page with the
+  // buttons focused; it is not a page of its own.
   async function openSettings(target) {
     if (
       !shell.settingsWindowMode &&
@@ -12,17 +31,20 @@ export function createSettingsNavigation({ preferences, shell, runtime, kernel }
         target === 'language'
           ? 'translation'
           : target === 'kernel'
-            ? 'kernel'
+            ? 'mode'
             : shell.settingsSection.value,
       );
       return;
     }
+    const opening = ++openings;
     shell.selectedParagraph.value = null;
+    // Escape closes the panel along with an open language menu, which would otherwise reopen here.
+    shell.languageMenuOpen.value = false;
     shell.settingsSection.value =
       target === 'language'
         ? 'translation'
         : target === 'kernel'
-          ? 'kernel'
+          ? 'general'
           : shell.settingsSection.value;
     shell.settings.value = true;
     await nextTick();
@@ -30,6 +52,8 @@ export function createSettingsNavigation({ preferences, shell, runtime, kernel }
       shell.languageInput.value?.focus();
       shell.languageMenuOpen.value = true;
     } else if (target === 'kernel') {
+      await kernelInputReady();
+      if (opening !== openings || !shell.settings.value) return;
       runtime.kernelFocusPending = kernel.engineBusy.value;
       shell.kernelInput.value?.el
         ?.querySelector(

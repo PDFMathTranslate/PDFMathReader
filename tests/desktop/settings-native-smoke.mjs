@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { app, systemPreferences } from 'electron';
+import { app, Menu, systemPreferences } from 'electron';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { writeFile, mkdir } from 'node:fs/promises';
@@ -507,6 +507,21 @@ export async function verifyNativeSettings(reader, windows) {
   );
   assert(reopened);
   await wait(reopened, 'window.previewReady===true');
+  // Choose Kernel… shows the mode buttons with the current one focused, in an open settings window
+  // and in a new one.
+  const chooseKernel = () =>
+    Menu.getApplicationMenu().getMenuItemById('translation-kernel').click(undefined, reader);
+  const modeFocused = `document.querySelector('.settings-workspace')?.dataset.section==='general'&&document.activeElement?.matches('.kernel-mode-switcher [role=radio][aria-checked=true]')`;
+  await evaluate(reopened, `document.querySelector('[data-settings-category="about"]').click()`);
+  await wait(reopened, `document.querySelector('.settings-workspace').dataset.section==='about'`);
+  chooseKernel();
+  await wait(reopened, modeFocused);
+  await evaluate(reopened, `window.previewWindow.close()`);
+  await waitNative(() => reopened.isDestroyed() && windows.size === 1);
+  chooseKernel();
+  await waitNative(() => windows.size === 2);
+  const chosen = [...windows.keys()].find((window) => windows.get(window).settingsOwner === reader);
+  await wait(chosen, modeFocused);
   console.log(
     'Native settings passed: independent reusable window, shared backend, full-window layout, sidebar drag regions, live preferences, minimize/maximize/close, reader survives and settings reopens.',
   );

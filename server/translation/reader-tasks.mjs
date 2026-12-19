@@ -199,6 +199,17 @@ function normalizePriority(value) {
   return ranks;
 }
 
+function normalizeRetry(value) {
+  if (value === undefined) return [];
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_READER_TASK_PAGES ||
+    value.some((number) => !Number.isInteger(number) || number < 1 || number > PAGE_NUMBER_LIMIT)
+  )
+    throw statusError('Invalid retry.');
+  return value;
+}
+
 function safeError(error) {
   if (error?.name === 'AbortError') return 'Task cancelled.';
   const message = String(error?.message || error || 'Translation failed.')
@@ -306,6 +317,7 @@ export function createReaderTasks({
         number: page.number,
         state: page.state,
         progress: page.progress ? clone(page.progress) : null,
+        ...(page.translating ? { translating: true } : {}),
         ...(page.error ? { error: page.error } : {}),
       }));
     return {
@@ -408,6 +420,7 @@ export function createReaderTasks({
     });
     let response = cacheResponse;
     if (cacheResponse.status === 204) {
+      page.translating = true;
       const progressId = randomUUID();
       const stop = progressPoll(task, page, progressId);
       try {
@@ -556,25 +569,35 @@ export function createReaderTasks({
 
   // One request carries every untranslated group of a page; the backend packs
   // them into a few model calls and answers each item separately.
-  async function translateGroups(task, pending) {
-    try {
+  // Cached groups are read first, so the page only reports translating when a
+  // provider is about to be asked.
+  async function translateGroups(task, page, pending) {
+    const translateBatch = async (entries, cacheOnly) => {
       const response = await request(task, '/api/translate-batch', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(
           bodyForSettings(task, {
-            items: pending.map(({ group }) => ({ text: group.text })),
+            items: entries.map(({ group }) => ({ text: group.text })),
             language: task.settings.language,
             concurrency: task.settings.concurrency,
+            cacheOnly,
           }),
         ),
       });
       if (!response.ok) throw Error(await responseError(response));
       const results = (await responseJSON(response))?.results;
-      if (!Array.isArray(results) || results.length !== pending.length)
+      if (!Array.isArray(results) || results.length !== entries.length)
         throw Error('Invalid batch translation response.');
+      return results;
+    };
+    try {
+      const cached = await translateBatch(pending, true);
+      const misses = pending.filter((entry, index) => !cached[index]);
+      if (misses.length) page.translating = true;
+      const translated = misses.length ? await translateBatch(misses, false) : [];
       pending.forEach((entry, index) => {
-        const result = results[index];
+        const result = cached[index] || translated[misses.indexOf(entry)];
         if (typeof result?.translation === 'string' && result.translation.trim()) {
           applyGroupTranslation(entry.group, result);
           entry.resolve(result);
@@ -602,7 +625,7 @@ export function createReaderTasks({
       // Groups spanning pages are translated once and shared by both pages.
       const key = `${group.id}\0${group.text}`;
       const previous = task.groupTranslations.get(key);
-      if (previous) return { group, promise: previous };
+      if (previous) return { group, key, promise: previous };
       const entry = { group };
       const promise = new Promise((resolveGroup, rejectGroup) => {
         entry.resolve = resolveGroup;
@@ -612,17 +635,19 @@ export function createReaderTasks({
       task.groupTranslations.set(key, promise);
       assignGroupSourceMetadata(group);
       pending.push(entry);
-      return { group, promise };
+      return { group, key, promise };
     });
-    if (pending.length) await translateGroups(task, pending);
+    if (pending.length) await translateGroups(task, page, pending);
     const failures = [];
-    for (const { group, promise } of translations) {
+    for (const { group, key, promise } of translations) {
       try {
         await promise;
       } catch (error) {
         if (error?.name === 'AbortError' || task.controller.signal.aborted) throw abortError();
         const message = safeError(error);
         failures.push(message);
+        // A retried page asks again instead of sharing this failure.
+        if (task.groupTranslations.get(key) === promise) task.groupTranslations.delete(key);
         for (const member of group.members) {
           member.block.status = 'error';
           member.block.error = message;
@@ -734,6 +759,7 @@ export function createReaderTasks({
       const page = nextQueuedPage(task);
       if (!page) break;
       page.state = 'running';
+      page.translating = false;
       page.progress = { stage: 'Queued', percent: 0 };
       task.running++;
       const work = processPage(task, page)
@@ -830,6 +856,18 @@ export function createReaderTasks({
     return existingNumbers.size !== task.pages.size;
   }
 
+  function retryPages(task, numbers) {
+    let queued = false;
+    for (const number of numbers) {
+      const page = task.pages.get(number);
+      if (page?.state !== 'failed') continue;
+      page.state = 'queued';
+      page.error = '';
+      queued = true;
+    }
+    return queued;
+  }
+
   function create(input) {
     if (closed) throw statusError('Reader task service is closed.', 503);
     if (!isObject(input)) throw statusError('Invalid reader task request.');
@@ -846,13 +884,17 @@ export function createReaderTasks({
     if (!pages.length) throw statusError('At least one page is required.');
     const priority = normalizePriority(input.priority);
     const pageCount = normalizePageCount(input.pageCount);
+    const retry = normalizeRetry(input.retry);
     const key = canonicalKey(documentId, settings);
     const previous = byKey.get(key);
-    if (previous && previous.state !== 'cancelled' && previous.state !== 'failed') {
+    // A task that could not start has no directory for its results.
+    const startFailed = previous?.state === 'failed' && !previous.ready;
+    if (previous && previous.state !== 'cancelled' && !startFailed) {
       if (priority) previous.priority = priority;
       if (pageCount) previous.pageCount = pageCount;
       const added = addPages(previous, pages, layoutPages);
-      if (added && previous.state === 'complete') {
+      const retried = retryPages(previous, retry);
+      if ((added || retried) && previous.state !== 'running') {
         resetDone(previous);
         previous.state = 'running';
         previous.finishedAt = 0;

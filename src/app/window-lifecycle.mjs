@@ -182,12 +182,13 @@ export function installWindowLifecycle({ bindings, lifecycle }) {
     bindings.scheduleRecentPreviews();
     if (bindings.settingsWindowMode) {
       stopSettingsSection = window.previewWindow?.onSettingsSection?.((section) => {
-        bindings.settingsSection.value = section;
+        if (section === 'mode') void bindings.openSettings('kernel');
+        else bindings.settingsSection.value = section;
       });
       await bindings.openSettings(
         bindings.settingsSection.value === 'translation'
           ? 'language'
-          : bindings.settingsSection.value === 'kernel'
+          : bindings.settingsSection.value === 'mode'
             ? 'kernel'
             : undefined,
       );

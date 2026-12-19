@@ -816,6 +816,7 @@ export function createWindowController({
     if (
       ![
         'general',
+        'mode',
         'performance',
         'appearance',
         'translation',

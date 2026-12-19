@@ -411,3 +411,83 @@ test('math progress polling never overlaps requests for one page', async () => {
     await close();
   }
 });
+
+async function serveBatches(answer) {
+  const root = await mkdtemp(join(tmpdir(), 'pdfmathreader-reader-task-batch-'));
+  const batches = [];
+  const service = createReaderTasks({
+    documents: { getEntry: (id) => (id === 'doc-a' ? { id } : null) },
+    fetchImpl: async (url, options = {}) => {
+      const body = JSON.parse(options.body);
+      if (new URL(url).pathname === '/api/layout')
+        return Response.json({ paragraphs: [{ id: 'p', text: `page ${body.page}` }] });
+      batches.push({ texts: body.items.map((item) => item.text), cacheOnly: body.cacheOnly });
+      return Response.json({ results: await answer(body) });
+    },
+    origin: () => 'http://backend',
+    tempRoot: root,
+  });
+  const close = async () => {
+    await service.close();
+    await rm(root, { recursive: true, force: true });
+  };
+  return { service, batches, close };
+}
+
+test('only the failed pages a reader retries run again, in the same task', async () => {
+  let broken = true;
+  const { service, batches, close } = await serveBatches(({ items, cacheOnly }) =>
+    items.map(({ text }) => {
+      if (cacheOnly) return null;
+      return broken && text !== 'page 2' ? { error: 'offline' } : { translation: text };
+    }),
+  );
+  const inspector = settings({ engine: 'pdf_inspector' });
+  const asked = () => batches.filter((batch) => !batch.cacheOnly).flatMap((batch) => batch.texts);
+  const states = (task) => service.status(task).pages.map((entry) => entry.state);
+  try {
+    const task = create(service, 'doc-a', [1, 2, 3], inspector);
+    assert.equal((await waitForStatus(service, task)).state, 'failed');
+    assert.deepEqual(states(task), ['failed', 'done', 'failed']);
+    broken = false;
+    create(service, 'doc-a', [1, 2, 3], inspector);
+    assert.equal(service.status(task).state, 'failed', 'a repeated scope leaves failures alone');
+    const retried = service.create({
+      documentId: 'doc-a',
+      settings: inspector,
+      pages: [1, 2, 3].map(page),
+      retry: [1, 2],
+    });
+    assert.equal(retried.id, task.id);
+    await waitForStatus(service, task);
+    assert.deepEqual(states(task), ['done', 'done', 'failed']);
+    assert.deepEqual(asked(), ['page 1', 'page 2', 'page 3', 'page 1']);
+  } finally {
+    await close();
+  }
+});
+
+test('a page reports translating only after its cache lookup misses', async () => {
+  let task, service;
+  const seen = [];
+  const served = await serveBatches(({ items, cacheOnly }) => {
+    seen.push([cacheOnly, service.status(task).pages.some((entry) => entry.translating)]);
+    return items.map(({ text }) =>
+      cacheOnly && text !== 'page 1' ? null : { translation: text, cached: cacheOnly },
+    );
+  });
+  service = served.service;
+  try {
+    task = create(service, 'doc-a', [1], settings({ engine: 'pdf_inspector' }));
+    assert.equal((await waitForStatus(service, task)).state, 'complete');
+    assert.deepEqual(seen, [[true, false]]);
+    create(service, 'doc-a', [1, 2], settings({ engine: 'pdf_inspector' }));
+    assert.equal((await waitForStatus(service, task)).state, 'complete');
+    assert.deepEqual(seen.slice(1), [
+      [true, false],
+      [false, true],
+    ]);
+  } finally {
+    await served.close();
+  }
+});

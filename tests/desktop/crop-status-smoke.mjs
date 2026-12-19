@@ -50,6 +50,10 @@ export async function verifyCropStatus(window) {
     .addPage([800, 1000])
     .drawText('Crop status regression smoke fixture', { x: 72, y: 860, size: 20 });
   const fixture = Buffer.from(await pdf.save()).toString('base64');
+  // The dismissal is remembered by document, so the last step opens a different one.
+  const other = await PDFDocument.create();
+  other.addPage([800, 1000]).drawText('Another document', { x: 72, y: 860, size: 20 });
+  const otherFixture = Buffer.from(await other.save()).toString('base64');
   const errorText = [
     'Mocked layout extraction failed for the cropped page.',
     'This deliberately long diagnostic verifies that the retry toast wraps inside the visible page frame.',
@@ -237,6 +241,19 @@ export async function verifyCropStatus(window) {
     assert.notEqual(failedState.retryStyle?.visibility, 'hidden', 'retry is visible');
     assert.notEqual(failedState.retryStyle?.pointerEvents, 'none', 'retry is clickable');
 
+    assert.equal(
+      await evaluate(`!!document.querySelector('.kernel-error-popover')`),
+      true,
+      'the first failure is also reported in the header',
+    );
+    // Advance only the five-minute dismissal timer, without slowing this smoke.
+    await evaluate(`(() => {
+      const original = window.setTimeout;
+      window.setTimeout = (callback, delay, ...args) => {
+        if (delay === 5 * 60 * 1000) { window.expireKernelIgnore = () => callback(...args); return 0; }
+        return original(callback, delay, ...args);
+      };
+    })()`);
     await scrollToastIntoView('failure toast scrolled into view');
     const retryPoint = await evaluate(`(() => {
       const button = document.querySelector('.page-translation-toast button');
@@ -297,29 +314,20 @@ export async function verifyCropStatus(window) {
       finalState.retry?.width > 0 && finalState.retry?.height > 0,
       'retry remains visible after the second failure',
     );
-    // Advance only the five-minute dismissal timer, without slowing this smoke.
-    await evaluate(`(() => {
-      const original = window.setTimeout;
-      window.setTimeout = (callback, delay, ...args) => {
-        if (delay === 5 * 60 * 1000) { window.expireKernelIgnore = () => callback(...args); return 0; }
-        return original(callback, delay, ...args);
-      };
-    })()`);
     const ignoreLabel = () =>
       evaluate(`document.querySelector('.kernel-error-actions button')?.textContent.trim()`);
-    assert.equal(await ignoreLabel(), 'Ignore for 5 minutes');
-    await evaluate(`document.querySelector('.kernel-error-actions button').click()`);
-    await wait(`!document.querySelector('.kernel-error-popover')`, 'first dismissal');
+    // Pressing retry is a click in the document, which hides the header popover for five minutes.
     assert.equal(
-      await evaluate(`!!document.querySelector('.page-translation-toast button')`),
-      true,
+      await evaluate(`!!document.querySelector('.kernel-error-popover')`),
+      false,
+      'document interaction suppresses the header popover',
     );
     await evaluate(`window.expireKernelIgnore()`);
     await wait(
       `!!document.querySelector('.kernel-error-popover')`,
       'five-minute dismissal expired',
     );
-    assert.equal(await ignoreLabel(), 'Ignore errors in this document');
+    assert.equal(await ignoreLabel(), 'Don’t prompt again for this document');
     await evaluate(`document.querySelector('.kernel-error-actions button').click()`);
     await wait(`!document.querySelector('.kernel-error-popover')`, 'document dismissal');
     await evaluate(`document.querySelector('.page-translation-toast button').click()`);
@@ -335,7 +343,7 @@ export async function verifyCropStatus(window) {
     menu.getMenuItemById('file-close-document').click();
     await wait(`window.previewRenderDiagnostics()?.totalPages === 0`, 'document closed');
     await evaluate(`(() => {
-      const bytes = Uint8Array.from(atob(${JSON.stringify(fixture)}), character => character.charCodeAt(0));
+      const bytes = Uint8Array.from(atob(${JSON.stringify(otherFixture)}), character => character.charCodeAt(0));
       const transfer = new DataTransfer();
       transfer.items.add(new File([bytes], 'A quieter way to read.pdf', {type:'application/pdf'}));
       const input = document.querySelector('input[type=file]');input.files = transfer.files;
@@ -347,7 +355,7 @@ export async function verifyCropStatus(window) {
     );
     assert.equal(
       await ignoreLabel(),
-      'Ignore for 5 minutes',
+      'Don’t prompt again for this document',
       'new document resets the ignore choice',
     );
     await writeFile(

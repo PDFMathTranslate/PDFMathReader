@@ -47,7 +47,7 @@ export function createMathTranslation({
     actions.readerPreview.queuePreview(p);
   }
 
-  async function mathPageFromReaderTask(p, token, manual) {
+  async function mathPageFromReaderTask(p, token, manual, retry) {
     const readerTasks = actions.readerTasks;
     const historyRequest = provider.historyTracker?.begin({
       kernel: preferences.engine.value,
@@ -56,6 +56,7 @@ export function createMathTranslation({
     });
     await readerTasks.submitScope({
       pages: [p.number],
+      retry: retry ? [p.number] : [],
       manual,
       translateAllPages: translationState.translateAllPages === true,
     });
@@ -66,8 +67,10 @@ export function createMathTranslation({
     p.message = t('pageStatus.loadingTranslationPage');
     const result = await readerTasks.waitForPage(p.number, {
       token,
-      onProgress: (progress) => {
-        if (token === session.epoch && p.status === 'detecting') p.kernelProgress = progress;
+      onProgress: (progress, translating) => {
+        if (token !== session.epoch || p.status !== 'detecting') return;
+        p.kernelProgress = progress;
+        if (translating) p.translationActivity = 'translating';
       },
     });
     if (token !== session.epoch) return;
@@ -108,6 +111,7 @@ export function createMathTranslation({
       preferences.remoteKernelEnabled.value && remoteUrl
         ? { url: remoteUrl, service: preferences.remoteKernelService.value.trim() }
         : undefined;
+    const retry = p.status === 'error';
     feedback.error.value = '';
     p.kernelProgress = null;
     p.translationActivity = 'cache';
@@ -115,7 +119,7 @@ export function createMathTranslation({
     p.message = t('pageStatus.loadingTranslationPage');
     try {
       if (actions.readerTasks?.enabled?.()) {
-        await mathPageFromReaderTask(p, token, manual);
+        await mathPageFromReaderTask(p, token, manual, retry);
         return;
       }
       const controller = new AbortController();

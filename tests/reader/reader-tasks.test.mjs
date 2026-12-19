@@ -349,3 +349,34 @@ test('waitForPage stops on failed, cancelled, switched, or background tasks', as
     globalThis.fetch = originalFetch;
   }
 });
+
+test('a failed page is submitted again only when its retry is requested', async () => {
+  const f = fixture({
+    statusResponses: [
+      {
+        id: 'task-1',
+        state: 'failed',
+        pages: [
+          { number: 1, state: 'failed', error: 'offline' },
+          { number: 2, state: 'done' },
+        ],
+        completed: 2,
+        total: 2,
+      },
+    ],
+  });
+  const scope = { pages: [1, 2], layoutPages: [1, 2] };
+  const first = f.tasks.submitScope(scope);
+  await waitFor(() => f.gates.length === 1);
+  f.gates[0].resolve({ id: 'task-1' });
+  await first;
+  await assert.rejects(f.tasks.waitForPage(1), /offline/);
+  await f.tasks.submitScope(scope);
+  await f.tasks.submitScope({ ...scope, retry: [2] });
+  assert.equal(f.posts.length, 1);
+  const retry = f.tasks.submitScope({ ...scope, retry: [1, 2] });
+  await waitFor(() => f.gates.length === 2);
+  f.gates[1].resolve({ id: 'task-1' });
+  await retry;
+  assert.deepEqual(f.posts[1].retry, [1]);
+});
