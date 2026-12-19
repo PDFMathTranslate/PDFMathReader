@@ -37,7 +37,6 @@ export function createReaderTasks({
   actions,
 }) {
   let current = null;
-  let unsupported = false;
   let submitChain = Promise.resolve();
   let latestGeneration = 0;
   let activeSubmission = null;
@@ -52,7 +51,7 @@ export function createReaderTasks({
   }
 
   function enabled() {
-    return !unsupported && !!session.documentId && typeof api() === 'function';
+    return !!session.documentId && typeof api() === 'function';
   }
 
   function normalizeNumbers(pages) {

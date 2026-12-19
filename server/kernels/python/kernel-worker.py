@@ -2,12 +2,16 @@
 
 import inspect
 import ast
+import asyncio
+import contextlib
+import hashlib
 import textwrap
 import json
 import math
 import os
 import re
 import sys
+import tempfile
 import threading
 from time import perf_counter
 
@@ -1006,6 +1010,94 @@ def install_glossary(kind, entries):
         BaseTranslator.llm_translate = wrap(BaseTranslator.llm_translate, structured=True)
 
 
+@contextlib.asynccontextmanager
+async def asset_lock(path):
+    """Hold a lock on `path` across processes; the system frees it if its holder dies.
+
+    It is polled, not waited for: one process downloads many assets at once, and two processes
+    blocking on each other's would never finish.
+    """
+    owner = os.getuid() if hasattr(os, "getuid") else "user"
+    directory = Path(tempfile.gettempdir()) / f"pdfmathreader-assets-{owner}"
+    directory.mkdir(exist_ok=True)
+    name = hashlib.sha256(os.path.realpath(path).encode("utf-8")).hexdigest()
+    with open(directory / f"{name}.lock", "a+b") as lock:
+        while True:
+            try:
+                if sys.platform == "win32":
+                    import msvcrt
+
+                    lock.seek(0)
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except (BlockingIOError, PermissionError):
+                await asyncio.sleep(0.1)
+        try:
+            yield
+        finally:
+            if sys.platform == "win32":
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+
+
+def install_shared_downloads():
+    """Download each shared asset once, and show it to other pages only when it is complete.
+
+    Pages are translated in processes of their own with one asset cache. Upstream writes a download
+    straight to its final path and deletes it when the check fails, so on a first run two pages
+    truncated and deleted each other's files.
+    """
+    from babeldoc.assets import assets
+
+    download = assets.download_file
+
+    async def download_file(client=None, url=None, path=None, sha3_256=None):
+        path = Path(path)
+        async with asset_lock(path):
+            if assets.verify_file(path, sha3_256):
+                return
+            part = path.with_name(path.name + ".part")
+            await download(client, url, part, sha3_256)
+            os.replace(part, path)
+
+    assets.download_file = download_file
+
+
+def install_shared_optimized_model():
+    """Publish Fast's optimized layout model whole: another page loads it as soon as it exists."""
+    import onnxruntime as ort
+
+    original = ort.InferenceSession.__init__
+    suffix = ".optimized"
+
+    def initialize(self, model, sess_options=None, *args, **kwargs):
+        target = getattr(sess_options, "optimized_model_filepath", "")
+        if target:
+            part = f"{target}.{os.getpid()}.part"
+            sess_options.optimized_model_filepath = part
+            try:
+                original(self, model, sess_options, *args, **kwargs)
+                if os.path.exists(part):
+                    os.replace(part, target)
+            finally:
+                Path(part).unlink(missing_ok=True)
+            return
+        try:
+            original(self, model, sess_options, *args, **kwargs)
+        except Exception:
+            if not (isinstance(model, str) and model.endswith(suffix)):
+                raise
+            # A run stopped while writing this file left part of it; the next run writes it again.
+            Path(model).unlink(missing_ok=True)
+            original(self, model.removesuffix(suffix), sess_options, *args, **kwargs)
+
+    ort.InferenceSession.__init__ = initialize
+
+
 def configure_gpu_inference():
     import onnxruntime as ort
 
@@ -1046,6 +1138,9 @@ def main(capture_only=False):
     if "--prefer-gpu" in args:
         os.environ["PDFMATHREADER_PREFER_GPU"] = "1"
         args = [arg for arg in args if arg != "--prefer-gpu"]
+    install_shared_downloads()
+    if kind == "pdf_math_fast":
+        install_shared_optimized_model()
     if os.environ.get("PDFMATHREADER_PREFER_GPU") == "1":
         configure_gpu_inference()
     selected = int(selected)
