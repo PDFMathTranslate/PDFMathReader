@@ -14,7 +14,7 @@ function deferred() {
   return { promise, resolve };
 }
 
-function fixture({ statusResponses = [] } = {}) {
+function fixture({ statusResponses = [], noted = [] } = {}) {
   const posts = [];
   const gates = [];
   const deletes = [];
@@ -73,12 +73,20 @@ function fixture({ statusResponses = [] } = {}) {
     provider: {
       activeGlossary: ref([]),
       currentTranslationService: ref({ id: 'auto', values: {} }),
+      historyTracker: { begin: ({ kernel, service }) => `${kernel}/${service}` },
     },
     activity: { foreground },
     actions: {
       backendRequests: { api },
       preferencePersistence: { currentKernelAdvancedOptions: () => ({}) },
       translationScope: { readingTranslationPages: () => [] },
+      rootActions: {
+        noteTranslationService: ({ headers }) => noted.push(headers.get('X-Free-Service-Notice')),
+      },
+      translationHistory: {
+        recordServiceOutcome: ({ headers }, request) =>
+          noted.push([request, headers.get('X-Translation-Outcome')]),
+      },
     },
   });
   return { tasks, posts, gates, deletes, statuses, foreground, session, preferences };
@@ -379,4 +387,35 @@ test('a failed page is submitted again only when its retry is requested', async 
   f.gates[1].resolve({ id: 'task-1' });
   await retry;
   assert.deepEqual(f.posts[1].retry, [1]);
+});
+
+test('a page shows its service notice while running and records its outcome at the end', async () => {
+  const status = (state, entry) => ({
+    id: 'task-1',
+    state,
+    pages: [{ number: 1, state, ...entry }],
+    completed: 0,
+    total: 1,
+  });
+  const wait = async (statusResponses) => {
+    const noted = [];
+    const f = fixture({ statusResponses, noted });
+    const submitted = f.tasks.submitScope({ pages: [1], layoutPages: [1] });
+    await waitFor(() => f.gates.length === 1);
+    f.gates[0].resolve({ id: 'task-1' });
+    await submitted;
+    await f.tasks.waitForPage(1).catch(() => {});
+    return noted;
+  };
+  const running = status('running', { headers: { 'x-free-service-notice': '1' } });
+  const failed = status('failed', { headers: { 'x-translation-outcome': 'error' } });
+  assert.deepEqual(await wait([running, failed]), ['1', null, ['pdf_inspector/auto', 'error']]);
+  const originalFetch = globalThis.fetch;
+  globalThis.fetch = async () =>
+    Response.json({ paragraphs: [] }, { headers: { 'X-Translation-Outcome': 'success' } });
+  try {
+    assert.deepEqual(await wait([status('done')]), [null, ['pdf_inspector/auto', 'success']]);
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
 });

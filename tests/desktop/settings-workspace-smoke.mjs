@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { startMockTranslation } from './mock-translation.mjs';
 import { app, shell } from 'electron';
 import { join } from 'node:path';
 import { writeFile } from 'node:fs/promises';
@@ -347,8 +348,38 @@ export async function verifyProviderHistory(window, createWindow) {
     settings,
     `document.querySelector('[data-provider-id="auto"]').closest('[data-provider-group]').dataset.providerGroup==='configured'`,
   );
+  // Speed mode translates in the backend, which passes on the free service's notice and each outcome.
+  await evaluate(
+    window,
+    `window.toasts=[];new MutationObserver(()=>{const toast=document.querySelector('.copy-toast')?.textContent;if(toast)window.toasts.push(toast);}).observe(document.body,{childList:true,subtree:true,characterData:true});window.previewPreferences.save({engine:'pdf_inspector',documentOpenMode:'translation',automatic:true})`,
+  );
+  // Only the window in front translates.
+  window.show();
+  window.focus();
+  await wait(window, `!!document.querySelector('.sample-button')`);
+  await evaluate(window, `document.querySelector('.sample-button').click()`);
+  const outcome = (service) =>
+    `window.previewPreferences.load().then(saved=>saved.translationServiceHistory?.pdf_inspector?.${service}?.status)`;
+  // Announced while the page is translated, whatever the free service answers.
+  await wait(window, `window.toasts.some(toast=>/SiliconFlow/.test(toast))`);
+  const mock = await startMockTranslation();
+  const service = { ...mock.values, key: 'desktop-' + 'smoke-key' };
+  // A window is told of the changes other windows save; the key arrives before the service.
+  await evaluate(
+    settings,
+    `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:${JSON.stringify(service)}}).then(()=>new Promise(resolve=>setTimeout(resolve,250))).then(()=>window.previewPreferences.save({translationServices:{pdf_inspector:{id:'openai',values:${JSON.stringify(mock.values)}}}}))`,
+  );
+  window.webContents.send('reader:action', 'force-retranslate');
+  await wait(window, `${outcome('openai')}.then(status=>status==='success')`);
+  await mock.close();
+  window.webContents.send('reader:action', 'force-retranslate');
+  await wait(window, `${outcome('openai')}.then(status=>status==='error')`);
+  await wait(
+    settings,
+    `document.querySelector('[data-provider-id="openai"]').closest('[data-provider-group]').dataset.providerGroup==='error'`,
+  );
   console.log(
-    'Provider history IPC passed: cross-window groups, newer results, reload persistence and reset.',
+    'Provider history IPC passed: cross-window groups, newer results, reload persistence, reset, backend outcomes and the free service notice.',
   );
   app.quit();
 }

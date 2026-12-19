@@ -44,6 +44,8 @@ export function registerReaderTaskRoutes(app, { readerTasks }) {
       return res.status(202).json({ state: 'pending', progress: page.progress || null });
     if (page.state === 'cancelled')
       return res.status(409).json({ error: 'Reader task cancelled.' });
+    for (const [name, value] of Object.entries(page.resultHeaders || {}))
+      if (name !== 'content-type') res.setHeader(name, value);
     if (page.state === 'failed')
       return res.status(422).json({ error: page.error || 'Page failed.' });
     if (page.resultKind === 'empty') return res.sendStatus(204);
@@ -62,10 +64,6 @@ export function registerReaderTaskRoutes(app, { readerTasks }) {
             else res.destroy();
           })
           .pipe(res);
-      }
-      for (const [name, value] of Object.entries(page.resultHeaders || {})) {
-        if (name === 'content-type') continue;
-        res.setHeader(name, value);
       }
       res.type('application/pdf');
       return createReadStream(page.resultPath)

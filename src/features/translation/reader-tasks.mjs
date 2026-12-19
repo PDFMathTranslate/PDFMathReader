@@ -420,6 +420,17 @@ export function createReaderTasks({
   async function waitForPage(page, { token = session.epoch, onProgress } = {}) {
     if (!current?.id || token !== session.epoch) return null;
     const taskId = current.id;
+    const historyRequest = provider.historyTracker.begin({
+      kernel: current.settings?.engine || valueOf(preferences.engine, 'pdf_inspector'),
+      service:
+        (current.settings?.translationService || provider.currentTranslationService?.value)?.id ||
+        'auto',
+      epoch: token,
+    });
+    // The backend asked the service for this page. Its notice shows while the page
+    // is translated; its outcome is recorded once the page is done or failed.
+    const record = (response) =>
+      actions.translationHistory.recordServiceOutcome(response, historyRequest);
     for (;;) {
       if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       const status = await taskStatus(taskId);
@@ -429,12 +440,19 @@ export function createReaderTasks({
       if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       const pageDone = entry?.state === 'done' || entry?.state === 'completed';
       if (entry?.state === 'cancelled' || (status?.state === 'cancelled' && !pageDone)) return null;
-      if (entry?.state === 'failed' || (status?.state === 'failed' && !pageDone))
+      const service = { headers: new Headers(entry?.headers) };
+      actions.rootActions.noteTranslationService(service);
+      if (entry?.state === 'failed' || (status?.state === 'failed' && !pageDone)) {
+        record(service);
         throw Error(entry?.error || 'Reader translation task failed');
+      }
       if (entry?.state !== 'running' && entry?.state !== 'queued') {
         const result = await pageResult(page, taskId);
         if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
-        if (result) return result;
+        if (result) {
+          record(result.response);
+          return result;
+        }
       }
       if (token !== session.epoch || current?.id !== taskId || !isForeground()) return null;
       await new Promise((resolve) => setTimeout(resolve, POLL_DELAY_MS));

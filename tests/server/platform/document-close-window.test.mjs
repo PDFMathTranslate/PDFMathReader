@@ -61,6 +61,17 @@ test('blank, settings, closing and destroyed windows do not remove the last docu
   assert.deepEqual(f.closed, [1]);
 });
 
+test('a document without a path closes its window too, and a start page does not', async () => {
+  for (const source of [{ preserveWithoutPath: true }, null]) {
+    const f = fixture([{ documentIdentity: 'other.pdf' }]);
+    f.state.documentIdentity = null;
+    // The renderer ends the performance record before it reports the close.
+    f.state.performance.hasDocument = false;
+    f.state.unkeyedAnnotationSource = source;
+    assert.deepEqual(await f.close(), { closeWindow: !!source });
+  }
+});
+
 test('desktop ownership releases after the persisted document session closes', async () => {
   const order = [];
   const f = fixture([], { order });

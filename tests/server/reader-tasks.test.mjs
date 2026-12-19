@@ -412,7 +412,7 @@ test('math progress polling never overlaps requests for one page', async () => {
   }
 });
 
-async function serveBatches(answer) {
+async function serveBatches(answer, headers = () => ({})) {
   const root = await mkdtemp(join(tmpdir(), 'pdfmathreader-reader-task-batch-'));
   const batches = [];
   const service = createReaderTasks({
@@ -422,7 +422,7 @@ async function serveBatches(answer) {
       if (new URL(url).pathname === '/api/layout')
         return Response.json({ paragraphs: [{ id: 'p', text: `page ${body.page}` }] });
       batches.push({ texts: body.items.map((item) => item.text), cacheOnly: body.cacheOnly });
-      return Response.json({ results: await answer(body) });
+      return Response.json({ results: await answer(body) }, { headers: headers(body) });
     },
     origin: () => 'http://backend',
     tempRoot: root,
@@ -489,5 +489,42 @@ test('a page reports translating only after its cache lookup misses', async () =
     ]);
   } finally {
     await served.close();
+  }
+});
+
+test('a page passes on its service outcome and the notice its cache lookup received', async () => {
+  let broken = true;
+  const { service, close } = await serveBatches(
+    ({ items, cacheOnly }) =>
+      items.map(({ text }) =>
+        cacheOnly ? null : broken ? { error: 'offline' } : { translation: text },
+      ),
+    ({ cacheOnly }) => ({
+      'X-Translation-Service': 'siliconflow-free',
+      'X-Translation-Session': 'session',
+      ...(cacheOnly
+        ? broken && { 'X-Free-Service-Notice': '1' }
+        : { 'X-Translation-Outcome': broken ? 'error' : 'success' }),
+    }),
+  );
+  const inspector = settings({ engine: 'pdf_inspector' });
+  const free = { 'x-translation-service': 'siliconflow-free', 'x-translation-session': 'session' };
+  try {
+    const task = create(service, 'doc-a', [1], inspector);
+    await waitForStatus(service, task);
+    assert.deepEqual(service.status(task).pages[0].headers, {
+      ...free,
+      'x-free-service-notice': '1',
+      'x-translation-outcome': 'error',
+    });
+    broken = false;
+    service.create({ documentId: 'doc-a', settings: inspector, pages: [page(1)], retry: [1] });
+    await waitForStatus(service, task);
+    assert.deepEqual(service.status(task).pages[0].headers, {
+      ...free,
+      'x-translation-outcome': 'success',
+    });
+  } finally {
+    await close();
   }
 });

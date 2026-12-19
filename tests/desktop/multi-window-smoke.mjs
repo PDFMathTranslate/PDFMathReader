@@ -30,9 +30,9 @@ export async function verifyMultiWindow(first, windows, createWindow) {
   for (let i = 0; i < 100 && windows.size < 2; i++)
     await new Promise((resolve) => setTimeout(resolve, 50));
   assert.equal(windows.size, 2);
-  const second = [...windows.keys()].find((window) => window !== first);
+  let second = [...windows.keys()].find((window) => window !== first);
   await wait(second, 'window.previewRenderDiagnostics?.().totalPages>0');
-  const secondState = windows.get(second);
+  let secondState = windows.get(second);
   assert.notEqual(first.webContents.getOSProcessId(), second.webContents.getOSProcessId());
   assert.notEqual(firstState.backend.processId, secondState.backend.processId);
   assert.notEqual(firstState.backend.origin, secondState.backend.origin);
@@ -80,31 +80,31 @@ export async function verifyMultiWindow(first, windows, createWindow) {
   );
   assert.equal(await first.webContents.executeJavaScript('window.previewActivity.current()'), true);
   second.show();
-  // Closing a document only clears that window.
+  // With another document open, closing this one closes its window, although it has no path.
   // Use the same menu action exposed to this renderer by the desktop shell.
-  second.webContents.send('reader:action', 'close-document');
-  await wait(second, 'window.previewRenderDiagnostics?.().totalPages===0');
-  assert.equal(
-    await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
-    firstPages,
-  );
+  const closeSecond = async () => {
+    second.webContents.send('reader:action', 'close-document');
+    for (let i = 0; i < 100 && windows.has(second); i++)
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(windows.size, 1);
+    assert.equal(
+      await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
+      firstPages,
+    );
+  };
+  await closeSecond();
   // A file opened from a reader must fill an existing start page.
-  for (let i = 0; i < 100 && secondState.performance.hasDocument; i++)
-    await new Promise((resolve) => setTimeout(resolve, 50));
+  second = await createWindow();
+  secondState = windows.get(second);
+  await wait(second, "!!document.querySelector('.empty')");
   await first.webContents.executeJavaScript(
     `(async()=>{const bytes=new Uint8Array(await (await fetch('/sample.pdf')).arrayBuffer());await window.previewDocuments.open(new File([bytes],'A quieter way to read.pdf',{type:'application/pdf'}));})()`,
   );
   await wait(second, 'window.previewRenderDiagnostics?.().totalPages>0');
   assert.equal(windows.size, 2);
   assert.equal(windows.get(second).backend, secondState.backend);
-  second.webContents.send('reader:action', 'close-document');
-  await wait(second, 'window.previewRenderDiagnostics?.().totalPages===0');
   // Closing a native window stops its backend but leaves its sibling running.
-  await new Promise((resolve) => setTimeout(resolve, 400));
-  second.webContents.send('reader:action', 'close-document');
-  for (let i = 0; i < 100 && windows.has(second); i++)
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  assert.equal(windows.size, 1);
+  await closeSecond();
   assert.equal(first.isDestroyed(), false);
   assert.equal(
     await first.webContents.executeJavaScript("fetch('/api/config').then(r=>r.status)"),

@@ -274,6 +274,8 @@ export function createReaderFeatures({
       backendRequests: () => backendRequests,
       preferencePersistence: () => preferencePersistence,
       translationScope: () => translationScope,
+      translationHistory: () => translationHistory,
+      rootActions: () => rootActions,
     }),
   });
   const translationQueue = createTranslationQueue({

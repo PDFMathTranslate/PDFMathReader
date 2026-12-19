@@ -67,8 +67,10 @@ export function registerDocumentIPC({
     const target = trustedWindow(event);
     const state = registry.stateFor(target);
     const ownership = companionOwnership?.(target);
+    // A document without a path has no identity, and its performance record has already ended.
     const hadDocument = !!(
       state.documentIdentity ||
+      state.unkeyedAnnotationSource ||
       state.performance.hasDocument ||
       state.documents.length
     );

@@ -49,11 +49,6 @@ export function createMathTranslation({
 
   async function mathPageFromReaderTask(p, token, manual, retry) {
     const readerTasks = actions.readerTasks;
-    const historyRequest = provider.historyTracker?.begin({
-      kernel: preferences.engine.value,
-      service: provider.currentTranslationService.value.id || 'auto',
-      epoch: token,
-    });
     await readerTasks.submitScope({
       pages: [p.number],
       retry: retry ? [p.number] : [],
@@ -87,9 +82,6 @@ export function createMathTranslation({
       return;
     }
     if (result.kind !== 'math') throw Error('Reader translation task returned an unexpected page');
-    actions.rootActions.noteTranslationService?.(result.response);
-    if (historyRequest)
-      actions.translationHistory?.recordServiceOutcome(result.response, historyRequest);
     const layout = await actions.backendRequests.api(
       '/api/math-layout/' + encodeURIComponent(result.layoutKey),
     );

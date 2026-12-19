@@ -19,11 +19,13 @@ export const READER_TASK_TTL_MS = 10 * 60 * 1000;
 const PAGE_NUMBER_LIMIT = 100000;
 const PAGE_HEIGHT_LIMIT = 100000;
 const MAX_ERROR_LENGTH = 512;
-const MATH_HEADERS = [
-  'content-type',
-  'x-layout-key',
-  'x-translation-cache',
-  'x-translation-model',
+const MATH_HEADERS = ['content-type', 'x-layout-key', 'x-translation-cache', 'x-translation-model'];
+// What the reader learns about the service behind a page: its outcome, and the
+// free service notice, which the backend issues only once.
+const SERVICE_HEADERS = [
+  'x-translation-service',
+  'x-translation-session',
+  'x-free-service-notice',
   'x-translation-outcome',
 ];
 
@@ -256,6 +258,14 @@ async function writeResponseBody(response, path) {
   await writeFile(path, Buffer.from(await response.arrayBuffer()));
 }
 
+function copyHeaders(target, response, names) {
+  for (const name of names) {
+    const value = response.headers.get(name);
+    if (value) target[name] = value;
+  }
+  return target;
+}
+
 function setProgress(page, value) {
   if (!isObject(value)) return;
   const progress = { ...value };
@@ -319,6 +329,7 @@ export function createReaderTasks({
         progress: page.progress ? clone(page.progress) : null,
         ...(page.translating ? { translating: true } : {}),
         ...(page.error ? { error: page.error } : {}),
+        ...(Object.keys(page.resultHeaders).length ? { headers: { ...page.resultHeaders } } : {}),
       }));
     return {
       id: task.id,
@@ -418,6 +429,7 @@ export function createReaderTasks({
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(bodyForSettings(task, { cacheOnly: true })),
     });
+    copyHeaders(page.resultHeaders, cacheResponse, SERVICE_HEADERS);
     let response = cacheResponse;
     if (cacheResponse.status === 204) {
       page.translating = true;
@@ -432,17 +444,14 @@ export function createReaderTasks({
       } finally {
         stop();
       }
+      copyHeaders(page.resultHeaders, response, SERVICE_HEADERS);
     }
     if (!response.ok) throw Error(await responseError(response));
     if (response.status === 204) return { kind: 'empty' };
     const path = join(task.tempDir, `page-${page.number}.pdf`);
     await writeResponseBody(response, path);
-    const headers = {};
-    for (const name of MATH_HEADERS) {
-      const value = response.headers.get(name);
-      if (value) headers[name] = value;
-    }
-    return { kind: 'math', path, headers };
+    copyHeaders(page.resultHeaders, response, MATH_HEADERS);
+    return { kind: 'math', path };
   }
 
   async function layoutFor(task, number) {
@@ -585,6 +594,7 @@ export function createReaderTasks({
           }),
         ),
       });
+      copyHeaders(page.resultHeaders, response, SERVICE_HEADERS);
       if (!response.ok) throw Error(await responseError(response));
       const results = (await responseJSON(response))?.results;
       if (!Array.isArray(results) || results.length !== entries.length)
@@ -760,13 +770,13 @@ export function createReaderTasks({
       if (!page) break;
       page.state = 'running';
       page.translating = false;
+      page.resultHeaders = {};
       page.progress = { stage: 'Queued', percent: 0 };
       task.running++;
       const work = processPage(task, page)
         .then((result) => {
           page.resultKind = result.kind;
           page.resultPath = result.path;
-          page.resultHeaders = result.headers || {};
           page.progress = null;
           page.state = 'done';
         })
