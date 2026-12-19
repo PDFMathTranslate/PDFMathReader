@@ -79,7 +79,7 @@ export async function verifyAppUpdates(reader, createWindow) {
   );
   await wait(
     settings,
-    `document.querySelector('.app-update-status [data-setting=app-update-action]')?.title.includes('9.0.0')`,
+    `(async()=>{const status=await window.previewUpdates.status();return status.status==='available'&&status.latestVersion==='9.0.0'})()`,
   );
   assert.equal(
     await run(

@@ -38,6 +38,8 @@ export async function verifySidebar(window, recents) {
     const pdf = await PDFDocument.load(
       await readFile(new URL('../../public/sample.pdf', import.meta.url)),
     );
+    // The bundled sample has one page; the outline and annotations below target page 2.
+    pdf.addPage([612, 792]);
     if (process.argv.includes('--smoke-test=sidebar-glass'))
       for (let i = 0; i < 7; i++) {
         const [page] = await pdf.copyPages(pdf, [0]);

@@ -12,28 +12,23 @@ export async function verifyAdvancedCache(window) {
   await wait('window.previewReady===true');
   await evaluate('document.querySelector(\'[aria-label="Translation settings"]\').click()');
   await wait('!!document.querySelector(".mac-mode-control button")');
-  await evaluate(
-    '[...document.querySelectorAll(".mac-mode-control button")].find(button=>button.textContent.trim()==="Fast").click()',
-  );
+  await evaluate('document.querySelector("[data-kernel-mode=pdf_math_fast]").click()');
   await wait('!document.querySelector(".mac-mode-control button").disabled');
-  await wait('!!document.querySelector(".advanced-settings summary")');
   // A delayed schema must leave the rest of Settings interactive.
   await evaluate(
-    `(()=>{const upstream=window.fetch;window.__advancedPending=0;window.fetch=(url,options)=>{if(String(url).endsWith('/advanced')&&window.__advancedPending++<2)return Promise.resolve(new Response(JSON.stringify({id:'pdf_math_fast',options:[],pending:true}),{headers:{'Content-Type':'application/json'}}));return upstream(url,options);};document.querySelector('.advanced-settings summary').click();})()`,
+    `(()=>{const upstream=window.fetch;window.__advancedPending=0;window.fetch=(url,options)=>{if(String(url).endsWith('/advanced')&&window.__advancedPending++<2)return Promise.resolve(new Response(JSON.stringify({id:'pdf_math_fast',options:[],pending:true}),{headers:{'Content-Type':'application/json'}}));return upstream(url,options);};document.querySelector('[data-settings-category="kernel"]').click();})()`,
   );
+  await wait('!!document.querySelector(".advanced-settings")');
   await wait('window.__advancedPending>=1');
-  assert.equal(await evaluate('document.querySelector(".advanced-settings").open'), true);
+  await evaluate(`document.querySelector('[data-settings-category="general"]')?.click()`);
+  await wait(`document.querySelector('.settings-workspace')?.dataset.section==='general'`);
+  await evaluate(`document.querySelector('[data-settings-category="kernel"]')?.click()`);
+  await wait(`document.querySelector('.settings-workspace')?.dataset.section==='kernel'`);
+  assert.equal(await evaluate('document.querySelector(".advanced-settings").tagName'), 'SECTION');
   assert.equal(
     await evaluate('document.querySelector(".mac-mode-control button").disabled'),
     false,
   );
-  await evaluate('document.querySelector(".advanced-settings summary").click()');
-  assert.equal(
-    await evaluate('document.querySelector(".advanced-settings").open'),
-    false,
-    'Settings can collapse during detection',
-  );
-  await evaluate('document.querySelector(".advanced-settings summary").click()');
   await wait('document.querySelectorAll(".advanced-option").length>0');
   const result = await evaluate(
     `fetch('/api/engines/pdf_math_fast/advanced').then(response=>response.json())`,

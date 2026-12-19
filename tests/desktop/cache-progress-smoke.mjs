@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict';
+import { startMockTranslation } from './mock-translation.mjs';
 export async function verifyCacheProgress(window) {
   const run = (code) => window.webContents.executeJavaScript(code),
     pause = (ms) => new Promise((r) => setTimeout(r, ms));
+  const mock = await startMockTranslation(async () => {
+    await pause(1200);
+    return 'Mock translated paragraph';
+  });
   async function wait(code) {
     for (let i = 0; i < 400; i++) {
       if (await run(code)) return;
@@ -14,20 +19,39 @@ export async function verifyCacheProgress(window) {
       `!![...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document')`,
     );
     await run(
-      `(()=>{window.progressObservations=[];const original=window.fetch;window.fetch=async(url,options)=>{const translated=String(url)==='/api/translate';if(translated){await new Promise(r=>setTimeout(r,120));const page=document.querySelector('.page-translation-progress'),ring=document.querySelector('.translation-progress');window.progressObservations.push({probe:JSON.parse(options.body).cacheOnly,pageNeutral:page?.classList.contains('cache-reading'),ringNeutral:ring?.classList.contains('cache-reading'),pageColor:page&&getComputedStyle(page.querySelector('span')).backgroundColor,ringColor:ring&&getComputedStyle(ring.querySelector('.translation-progress-fill')).stroke});}return original(url,options);};[...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document').click();})()`,
+      `(()=>{window.progressObservations=[];window.progressTimer=setInterval(()=>{const page=document.querySelector('.page-translation-progress'),ring=document.querySelector('.translation-progress');if(page&&ring)window.progressObservations.push({pageNeutral:page.classList.contains('cache-reading'),ringNeutral:ring.classList.contains('cache-reading')});},20);[...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document').click();})()`,
     );
     await wait(
       `!!document.querySelector('.paragraph[aria-label*="Mock translated"]')&&!document.querySelector('.translation-progress')`,
     );
-    return run('window.progressObservations');
+    return run('clearInterval(window.progressTimer);window.progressObservations');
   }
+  await run(`window.previewCredentials.save('desktop-smoke-key')`);
+  await run(
+    `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:{...${JSON.stringify(mock.values)},api_key:'desktop-'+'smoke-key'}})`,
+  );
+  await pause(150);
+  const preferences = {
+    automatic: true,
+    interactionMode: 'comparison',
+    translationServices: { pdf_inspector: { id: 'openai', values: mock.values } },
+  };
+  window.webContents.send('preferences:changed', preferences);
+  await run(`window.previewPreferences.save(${JSON.stringify(preferences)})`);
+  await new Promise((resolve) => {
+    window.webContents.once('did-finish-load', resolve);
+    window.webContents.reload();
+  });
+  await wait('window.previewReady===true');
   const fresh = await openSample();
+  const requests = mock.requests.length;
+  assert.ok(requests > 0, 'the first opening is translated by the provider');
   assert.ok(
-    fresh.some((o) => o.probe && o.pageNeutral && o.ringNeutral),
+    fresh.some((o) => o.pageNeutral && o.ringNeutral),
     'cache lookup is neutral in page and toolbar',
   );
   assert.ok(
-    fresh.some((o) => !o.probe && !o.pageNeutral && !o.ringNeutral),
+    fresh.some((o) => !o.pageNeutral && !o.ringNeutral),
     'uncached translation uses the accent',
   );
   await new Promise((resolve) => {
@@ -36,11 +60,13 @@ export async function verifyCacheProgress(window) {
   });
   const cached = await openSample();
   assert.ok(
-    cached.length > 0 && cached.every((o) => o.probe && o.pageNeutral && o.ringNeutral),
+    cached.length > 0 && cached.every((o) => o.pageNeutral && o.ringNeutral),
     'reopened cache never starts an accent translation request',
   );
+  assert.equal(mock.requests.length, requests, 'the reopened page comes from the cache');
   console.log(
     'Cache progress passed: gray lookup and cached reload, accent for fresh translation, page and toolbar consistency.',
   );
+  await mock.close();
   window.close();
 }

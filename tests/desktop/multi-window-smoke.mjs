@@ -182,19 +182,25 @@ export async function verifyMultiWindow(first, windows, createWindow) {
   recentWindow.close();
   for (let i = 0; i < 100 && windows.has(recentWindow); i++)
     await new Promise((resolve) => setTimeout(resolve, 50));
-  const third = await createWindow();
-  await wait(third, "!!document.querySelector('.empty')");
-  assert.equal(windows.size, 2);
-  const thirdBackend = windows.get(third).backend;
-  const returnToStart = async () => {
+  let third, thirdBackend;
+  const openStartPage = async () => {
+    third = await createWindow();
+    await wait(third, "!!document.querySelector('.empty')");
+    assert.equal(windows.size, 2);
+    thirdBackend = windows.get(third).backend;
+  };
+  await openStartPage();
+  // With another document open, closing a document also closes its window.
+  const closeDocumentWindow = async () => {
     third.show();
     third.focus();
     third.webContents.send('reader:action', 'close-document');
-    await wait(third, 'window.previewRenderDiagnostics?.().totalPages===0');
-    await wait(third, "!document.querySelector('.workspace.document-closing')");
-    for (let i = 0; i < 100 && windows.get(third).performance.hasDocument; i++)
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.equal(windows.get(third).performance.hasDocument, false);
+    await waitRemoved([third]);
+    assert.equal(windows.size, 1);
+    assert.equal(
+      await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
+      firstPages,
+    );
   };
   const createBlankExtras = async () => {
     const extras = [];
@@ -224,7 +230,8 @@ export async function verifyMultiWindow(first, windows, createWindow) {
     await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
     firstPages,
   );
-  await returnToStart();
+  await closeDocumentWindow();
+  await openStartPage();
   const openFileExtras = await createBlankExtras();
   app.emit('open-file', { preventDefault() {} }, path);
   await wait(third, 'window.previewRenderDiagnostics?.().totalPages>0');
@@ -235,18 +242,16 @@ export async function verifyMultiWindow(first, windows, createWindow) {
     await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
     firstPages,
   );
-  await returnToStart();
+  await closeDocumentWindow();
+  await openStartPage();
   await first.webContents.executeJavaScript(
     `window.previewRecents.openWindow(${JSON.stringify(recentId)})`,
   );
   await wait(third, 'window.previewRenderDiagnostics?.().totalPages>0');
   assert.equal(windows.size, 2);
-  await returnToStart();
   assert.equal(windows.get(third).backend, thirdBackend);
-  assert.equal(
-    await first.webContents.executeJavaScript('window.previewRenderDiagnostics().totalPages'),
-    firstPages,
-  );
+  await closeDocumentWindow();
+  await openStartPage();
   await rm(folder, { recursive: true, force: true });
   const result = {
     passed: true,
@@ -256,6 +261,7 @@ export async function verifyMultiWindow(first, windows, createWindow) {
     ipcScopedToWindow: true,
     closeDocumentIsolated: true,
     closeWindowIsolated: true,
+    closeDocumentClosesItsWindow: true,
     newWindow: true,
     secondInstanceDeliveryIsolated: true,
     recentDocumentDeliveryIsolated: true,

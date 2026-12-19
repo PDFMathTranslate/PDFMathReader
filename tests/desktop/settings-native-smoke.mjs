@@ -21,6 +21,7 @@ export async function verifyNativeSettings(reader, windows) {
     throw Error('Native settings timed out: ' + code);
   };
   await wait(reader, 'window.previewReady===true');
+  await evaluate(reader, `window.previewPreferences.save({uiLanguage:'en'})`);
   await evaluate(reader, `document.querySelector('[aria-label="Translation settings"]').click()`);
   for (let n = 0; n < 240 && windows.size < 2; n++)
     await new Promise((resolve) => setTimeout(resolve, 50));
@@ -61,11 +62,13 @@ export async function verifyNativeSettings(reader, windows) {
   assert.equal(geometry.click, 'no-drag');
   const generalSpacing = await evaluate(
     settings,
-    `[...document.querySelectorAll('.workspace-page .settings-section-body')].filter(card=>card.getBoundingClientRect().height>0&&[...card.children].every(e=>e.classList.contains('setting-row'))).map(card=>({gap:getComputedStyle(card).rowGap,rows:[...card.children].map(row=>{const r=row.getBoundingClientRect(),label=row.querySelector('span').getBoundingClientRect();return {top:getComputedStyle(row).paddingTop,bottom:getComputedStyle(row).paddingBottom,center:Math.abs((r.top+r.bottom-label.top-label.bottom)/2)}})}))`,
+    `[...document.querySelectorAll('.workspace-page .settings-section-body')].filter(card=>card.getBoundingClientRect().height>0&&card.querySelector(':scope>.setting-row')).map(card=>({gap:getComputedStyle(card).rowGap,plain:[...card.children].every(e=>e.classList.contains('setting-row')),rows:[...card.querySelectorAll(':scope>.setting-row')].map(row=>{const r=row.getBoundingClientRect(),label=row.querySelector('span').getBoundingClientRect();return {top:getComputedStyle(row).paddingTop,bottom:getComputedStyle(row).paddingBottom,center:Math.abs((r.top+r.bottom-label.top-label.bottom)/2)}})}))`,
   );
   assert(generalSpacing.length >= 2);
+  assert(generalSpacing.some((card) => card.plain));
   for (const card of generalSpacing) {
-    assert.equal(card.gap, '0px');
+    // Cards that also hold hints or nested groups space their rows with a gap.
+    if (card.plain) assert.equal(card.gap, '0px');
     for (const row of card.rows) {
       assert.equal(row.top, row.bottom);
       assert(row.center < 1, 'general settings labels center between separators');
@@ -114,10 +117,12 @@ export async function verifyNativeSettings(reader, windows) {
   assert.equal(dropdownAlignment, true, 'appearance dropdown aligns to the right like switches');
   const interfaceSpacing = await evaluate(
     settings,
-    `(()=>{const row=document.querySelector('.interface-section .appearance-row'),card=row.closest('.settings-section-body'),r=row.getBoundingClientRect(),c=card.getBoundingClientRect();return {top:r.top-c.top,bottom:c.bottom-r.bottom,height:r.height}})()`,
+    `(()=>{const row=document.querySelector('.interface-section .appearance-row'),card=row.closest('.settings-section-body'),r=row.getBoundingClientRect(),c=card.getBoundingClientRect();return {top:r.top-c.top,bottom:c.bottom-r.bottom,height:r.height,paddingTop:getComputedStyle(row).paddingTop,paddingBottom:getComputedStyle(row).paddingBottom}})()`,
   );
-  assert(
-    Math.abs(interfaceSpacing.top - interfaceSpacing.bottom) < 2,
+  // The app icon row below shares the card, so the row itself has to be balanced.
+  assert.equal(
+    interfaceSpacing.paddingTop,
+    interfaceSpacing.paddingBottom,
     'language row has balanced top and bottom spacing',
   );
   assert(interfaceSpacing.height <= 42, 'language row remains compact');
@@ -134,6 +139,8 @@ export async function verifyNativeSettings(reader, windows) {
       ['Blueprint', 'false', 96],
       ['Moonlight', 'false', 96],
       ['Modern', 'false', 96],
+      ['Art', 'false', 96],
+      ['Zotero', 'false', 96],
     ],
     'app icon picker lists every icon with the default selected',
   );
@@ -285,7 +292,7 @@ export async function verifyNativeSettings(reader, windows) {
         ' ' +
         (await evaluate(
           settings,
-          `(async()=>JSON.stringify({notice:document.querySelector('.performance-resources [role=status]')?.textContent,button:document.querySelector('[data-setting="cache-size-limit"]')?.textContent,cache:await (await fetch('/api/cache')).json()}))()`,
+          `(async()=>JSON.stringify({notice:document.querySelector('.performance-cache [role=status]')?.textContent,button:document.querySelector('[data-setting="cache-size-limit"]')?.textContent,cache:await (await fetch('/api/cache')).json()}))()`,
         )),
     );
   }
@@ -294,10 +301,12 @@ export async function verifyNativeSettings(reader, windows) {
     512,
     'owner backend follows cache limit preference',
   );
+  // The button stays disabled until the new limit has been applied.
+  await wait(settings, `document.querySelector('.cache-actions button')?.disabled===false`);
   await evaluate(settings, `document.querySelector('.cache-actions button').click()`);
   await wait(
     settings,
-    `document.querySelector('.performance-resources [role=status]')?.textContent==='Cache cleared'`,
+    `document.querySelector('.performance-cache [role=status]')?.textContent==='Cache cleared'`,
   );
   await writeFile(
     '/tmp/pdfmathreader-performance-cache.png',
@@ -305,9 +314,12 @@ export async function verifyNativeSettings(reader, windows) {
   );
   const effectsMetrics = await evaluate(
     settings,
-    `[...document.querySelectorAll('.effects-section .setting-row')].map(row=>{const r=row.getBoundingClientRect(),track=row.querySelector('.macvue-switch-control').getBoundingClientRect(),style=getComputedStyle(row);return {width:track.width,height:track.height,top:style.paddingTop,bottom:style.paddingBottom,center:Math.abs((r.top+r.bottom-track.top-track.bottom)/2)}})`,
+    `[...document.querySelectorAll('.effects-section .setting-row')].map(row=>{const r=row.getBoundingClientRect(),track=row.querySelector('.macvue-switch-control').getBoundingClientRect(),style=getComputedStyle(row);return {id:row.querySelector('[id$="-label"]')?.id,width:track.width,height:track.height,top:style.paddingTop,bottom:style.paddingBottom,center:Math.abs((r.top+r.bottom-track.top-track.bottom)/2)}})`,
   );
-  assert.equal(effectsMetrics.length, 3);
+  assert.deepEqual(
+    effectsMetrics.map((metric) => metric.id),
+    ['reduce-motion-label', 'reduce-transparency-label'],
+  );
   for (const metric of effectsMetrics) {
     assert.equal(metric.width, 54);
     assert.equal(metric.height, 24);

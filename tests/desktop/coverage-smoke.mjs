@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { writeFile } from 'node:fs/promises';
 export async function verifyCoverage(window, backend, token) {
-  const evaluate = (code) => window.webContents.executeJavaScript(code),
+  const evaluate = (code) =>
+      window.webContents.executeJavaScript(code).catch((error) => {
+        throw Error(`Script failed: ${code.slice(0, 220)} (${error.message})`, { cause: error });
+      }),
     pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function wait(code) {
     for (let i = 0; i < 150; i++) {
@@ -32,13 +35,31 @@ export async function verifyCoverage(window, backend, token) {
   assert.ok(block, 'real Inspector extraction must group the indented paragraph');
   assert.ok(Math.abs(block.x - 50) < 0.1, 'source left edge must include wrapped lines');
   await wait(`!!document.querySelector('[aria-label="Translation settings"]')`);
+  await evaluate(`window.previewCredentials.save('local-smoke-placeholder')`);
+  const coveragePrefs = {
+    engine: 'pdf_inspector',
+    automatic: true,
+    translationMode: 'full',
+    interactionMode: 'comparison',
+    appearance: 'light',
+    reuseTranslations: false,
+    translationServices: { pdf_inspector: { id: 'openai', values: {} } },
+  };
+  window.webContents.send('preferences:changed', coveragePrefs);
+  await evaluate(`window.previewPreferences.save(${JSON.stringify(coveragePrefs)})`);
+  await new Promise((resolve) => {
+    window.webContents.once('did-finish-load', resolve);
+    window.webContents.reload();
+  });
+  await wait('window.previewReady===true');
+  await wait(`document.documentElement.dataset.appearance==='light'`);
   await evaluate(`document.querySelector('[aria-label="Translation settings"]').click();true`);
-  await wait(`!!document.querySelector('.kernel-switcher')`);
+  await wait(`!!document.querySelector('.kernel-mode-switcher')`);
   await evaluate(
-    `Array.from(document.querySelectorAll('.kernel-switcher button')).find(b=>b.textContent==='Ultra fast').click();true`,
+    `Array.from(document.querySelectorAll('.kernel-mode-switcher button')).find(b=>b.textContent==='Speed').click();true`,
   );
   await wait(
-    `document.querySelector('.kernel-switcher [aria-checked=true]').textContent==='Ultra fast'&&!document.querySelector('.kernel-switcher button').disabled`,
+    `document.querySelector('.kernel-mode-switcher [aria-checked=true]').textContent==='Speed'&&!document.querySelector('.kernel-mode-switcher button').disabled`,
   );
   await evaluate(`document.querySelector('[aria-label="Close settings"]').click();true`);
   const encoded = Buffer.from(bytes).toString('base64');
@@ -67,8 +88,15 @@ export async function verifyCoverage(window, backend, token) {
   const results = [];
   for (const zoom of [1, 1.5]) {
     // Use the actual native zoom menu action; manual scale remains independent of Chromium zoom.
+    await evaluate(`document.querySelector('.reader').scrollTop += 3;true`);
+    const pointer = await evaluate(
+      `(()=>{const r=document.querySelector('.reader').getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()`,
+    );
+    window.webContents.sendInputEvent({ type: 'mouseMove', ...pointer });
+    await pause(50);
+    await wait(`!!document.querySelector('[data-scrub="zoom"]')`);
     await evaluate(
-      `(()=>{const select=document.querySelector('[aria-label="Zoom"]');select.value=${JSON.stringify(String(zoom))};select.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`,
+      `(()=>{const input=document.querySelector('[data-scrub="zoom"]');input.value=${JSON.stringify(String(zoom * 100))};input.dispatchEvent(new Event('input',{bubbles:true}));input.dispatchEvent(new Event('change',{bubbles:true}));return true;})()`,
     );
     await pause(700);
     const region = await evaluate(

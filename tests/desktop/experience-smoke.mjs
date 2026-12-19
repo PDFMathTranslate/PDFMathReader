@@ -2,7 +2,10 @@ import assert from 'node:assert/strict';
 import { Menu } from 'electron';
 import { writeFile } from 'node:fs/promises';
 export async function verifyExperience(window) {
-  const evaluate = (code) => window.webContents.executeJavaScript(code),
+  const evaluate = (code) =>
+      window.webContents.executeJavaScript(code).catch((error) => {
+        throw Error(`Experience script failed: ${code.slice(0, 220)} (${error.message})`);
+      }),
     pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const wait = async (code) => {
     for (let n = 0; n < 200; n++) {
@@ -43,7 +46,16 @@ export async function verifyExperience(window) {
     `document.querySelector('[aria-labelledby="auto-hide-header-label"]').click();document.querySelector('[aria-label="Close settings"]').click()`,
   );
   await pause(300);
+  // Scrolling shows the floating tools; the pointer on them keeps them from hiding.
+  await evaluate(`document.querySelector('.reader').scrollTop+=20`);
   await wait(`!!document.querySelector('[data-scrub="zoom"]')`);
+  window.webContents.sendInputEvent({
+    type: 'mouseMove',
+    ...(await evaluate(
+      `(()=>{const r=document.querySelector('[data-scrub="zoom"]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
+    )),
+  });
+  await wait(`document.querySelector('.reader-floating-tools')?.matches(':hover')`);
   const oldZoom = await evaluate(`window.previewRenderDiagnostics().zoom`);
   await evaluate(
     `(()=>{const input=document.querySelector('[data-scrub="zoom"]');input.dispatchEvent(new PointerEvent('pointerenter',{bubbles:false}));document.dispatchEvent(new KeyboardEvent('keydown',{key:'Alt',altKey:true,bubbles:true}));})()`,
@@ -77,7 +89,11 @@ export async function verifyExperience(window) {
     ),
     false,
   );
-  await evaluate(`document.querySelector('[aria-label="Interface language"]').focus()`);
+  await evaluate(`document.querySelector('[data-settings-category="appearance"]').click()`);
+  await wait(
+    `document.querySelector('.interface-section [aria-label="Language"]')?.getBoundingClientRect().width>0`,
+  );
+  await evaluate(`document.querySelector('.interface-section [aria-label="Language"]').focus()`);
   window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Space' });
   window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' });
   await wait(`!!document.querySelector('.macvue-pop-up-button-item')`);
@@ -102,7 +118,7 @@ export async function verifyExperience(window) {
     clickCount: 1,
     ...languagePoint,
   });
-  await wait(`document.querySelector('.settings-heading h2')?.textContent==='设置'`);
+  await wait(`document.querySelector('.settings')?.getAttribute('aria-label')==='设置'`);
   await wait(`(async()=> (await window.previewPreferences.load()).uiLanguage==='zh-CN')()`);
   for (const [locale, heading, menu] of [
     ['zh-CN', '设置', '文件'],
@@ -119,7 +135,7 @@ export async function verifyExperience(window) {
     );
     await evaluate(`document.querySelector('.toolbar-actions button:last-child').click()`);
     await wait(
-      `document.querySelector('.settings-heading h2')?.textContent===${JSON.stringify(heading)}`,
+      `document.querySelector('.settings')?.getAttribute('aria-label')===${JSON.stringify(heading)}`,
     );
     assert.ok(Menu.getApplicationMenu().items.some((item) => item.label === menu));
     assert.equal((await evaluate(`window.previewPreferences.load()`)).uiLanguage, locale);

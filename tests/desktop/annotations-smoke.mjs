@@ -89,6 +89,35 @@ export async function verifyAnnotations(window, recents) {
       Menu.prototype.popup = popup;
     }
   }
+  // Mirror the settings control: the renderer holds the new mode, then saves it.
+  async function setInteractionMode(mode) {
+    window.webContents.send('preferences:changed', { interactionMode: mode });
+    await pause(100);
+    await run(`window.previewPreferences.save({interactionMode:'${mode}'})`);
+  }
+  // macOS asks in a native sheet, the other platforms in the page.
+  async function confirmDeletion() {
+    if (process.platform !== 'darwin') {
+      await contextAction('.annotation-note', '删除');
+      await wait(`!!document.querySelector('.annotation-confirm')`);
+      await run(`document.querySelector('.annotation-confirm button:last-child').click()`);
+      return;
+    }
+    const showMessageBox = dialog.showMessageBox;
+    let asked = false;
+    dialog.showMessageBox = async (target, options) => {
+      assert.equal(target, window);
+      assert.deepEqual(options.buttons, ['Cancel', 'Delete']);
+      asked = true;
+      return { response: 1 };
+    };
+    try {
+      await contextAction('.annotation-note', '删除');
+      assert.equal(asked, true, 'native delete confirmation was requested');
+    } finally {
+      dialog.showMessageBox = showMessageBox;
+    }
+  }
   await wait('window.previewReady');
   await run(
     `window.previewPreferences.save({interactionMode:'reading',automatic:false,interfaceStyle:${JSON.stringify(glass ? 'liquid-glass' : 'default')}})`,
@@ -114,11 +143,17 @@ export async function verifyAnnotations(window, recents) {
   await run(
     `(()=>{const fixture=document.createElement('div');fixture.id='highlight-ink-fixture';fixture.style.cssText='position:fixed;left:0;top:0;width:80px;height:40px;z-index:99999;background:white';fixture.innerHTML='<div style="position:absolute;inset:0;background:linear-gradient(to right,black 50%,white 50%)"></div><div class="annotation-visibility"><div class="annotation-layer"><button class="annotation-mark annotation-highlight" style="left:0;top:0;width:80px;height:40px;background:#66ff66"></button></div></div>';document.body.append(fixture);return true;})()`,
   );
-  await pause(100);
-  const inkImage = (await window.webContents.capturePage({ x: 0, y: 0, width: 80, height: 40 }))
-    .resize({ width: 80, height: 40 })
-    .toBitmap();
+  let inkImage;
   const pixel = (x, y) => [...inkImage.subarray((y * 80 + x) * 4, (y * 80 + x) * 4 + 3)];
+  // A capture can still hold the frame before the fixture; its white half shows when it is painted.
+  for (let i = 0; i < 50; i++) {
+    await pause(100);
+    inkImage = (await window.webContents.capturePage({ x: 0, y: 0, width: 80, height: 40 }))
+      .resize({ width: 80, height: 40 })
+      .toBitmap();
+    if (pixel(60, 20)[1] >= 250) break;
+  }
+  assert.ok(pixel(60, 20)[1] >= 250, `highlight fixture painted: ${pixel(60, 20)}`);
   assert.ok(
     pixel(20, 20).every((c) => c <= 2),
     `highlight preserves black ink: ${pixel(20, 20)}`,
@@ -357,9 +392,7 @@ export async function verifyAnnotations(window, recents) {
       ),
     );
   }
-  await contextAction('.annotation-note', '删除');
-  await wait(`!!document.querySelector('.annotation-confirm')`);
-  await run(`document.querySelector('.annotation-confirm button:last-child').click()`);
+  await confirmDeletion();
   await wait(`!!document.querySelector('.annotation-erasing')`);
   await wait(
     `(async()=>{const key=window.previewRenderDiagnostics().annotationKey;return !(await window.previewAnnotations.load(key)).some(a=>a.comment==='A saved reading comment');})()`,
@@ -426,11 +459,7 @@ export async function verifyAnnotations(window, recents) {
   await select();
   await pause(3100);
   await wait(`!document.querySelector('.annotation-toolbar')`);
-  await run(`document.querySelector('[aria-label="Translation settings"]').click()`);
-  await wait(`!!document.querySelector('.settings')`);
-  await run(
-    `Array.from(document.querySelectorAll('.settings .macvue-segment')).find(b=>b.textContent.includes('Comparison')).click()`,
-  );
+  await setInteractionMode('comparison');
   await wait(`!document.querySelector('.reading-text-layer')`);
   await wait(`!document.querySelector('.annotation-layer')`);
   await run('window.previewSaveReadingView()');
@@ -474,11 +503,7 @@ export async function verifyAnnotations(window, recents) {
     await wait(
       `window.previewRenderDiagnostics().totalPages>0&&!window.previewRenderDiagnostics().opening`,
     );
-    await run(`document.querySelector('[aria-label="Translation settings"]').click()`);
-    await wait(`!!document.querySelector('.settings')`);
-    await run(
-      `Array.from(document.querySelectorAll('.settings [aria-label="Interaction mode"] .macvue-segment')).find(b=>b.textContent.includes('Reading')).click();document.querySelector('[aria-label="Close settings"]').click()`,
-    );
+    await setInteractionMode('reading');
     await wait(
       `!!document.querySelector('.annotation-note')&&!!document.querySelector('.annotation-highlight')`,
     );
@@ -492,9 +517,7 @@ export async function verifyAnnotations(window, recents) {
     );
     await run(`document.querySelector('.annotation-reader [aria-label="Close"]').click()`);
     await wait(`!!document.querySelector('.annotation-note')`);
-    await contextAction('.annotation-note', '删除');
-    await wait(`!!document.querySelector('.annotation-confirm')`);
-    await run(`document.querySelector('.annotation-confirm button:last-child').click()`);
+    await confirmDeletion();
     await wait(`!document.querySelector('.annotation-note')`);
     await run('window.previewSaveReadingView()');
     const written = await PDFDocument.load(await readFile(path));

@@ -3,6 +3,7 @@ import { app } from 'electron';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { PDFDocument } from 'pdf-lib';
 import { createDocumentSession } from '../../electron/main/services/document-session.mjs';
 export async function verifySession(first, windows, createWindow) {
   const wait = async (target, expression) => {
@@ -16,13 +17,13 @@ export async function verifySession(first, windows, createWindow) {
     store = join(app.getPath('userData'), 'document-session.json');
   try {
     await wait(first, 'window.previewReady');
-    const bytes = await first.webContents.executeJavaScript(
-      "fetch('/sample.pdf').then(r=>r.arrayBuffer()).then(b=>Array.from(new Uint8Array(b)))",
-    );
+    const pdf = await PDFDocument.create();
+    for (let i = 0; i < 3; i++) pdf.addPage();
+    const bytes = await pdf.save();
     const a = join(dir, 'A quieter way to read.pdf'),
       b = join(dir, 'Portrait and landscape.pdf');
-    await writeFile(a, new Uint8Array(bytes));
-    await writeFile(b, new Uint8Array(bytes));
+    await writeFile(a, bytes);
+    await writeFile(b, bytes);
     const view = {
       page: 2,
       offsetX: 0,

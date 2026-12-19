@@ -7,7 +7,13 @@ export async function verifySettingsMenu(reader, windows) {
       if (await predicate()) return;
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
-    throw Error('Settings menu timed out');
+    throw Error(
+      'Settings menu timed out: ' +
+        JSON.stringify({
+          state: state(),
+          preferences: await evaluate(reader, 'window.previewPreferences.load()'),
+        }),
+    );
   };
   await wait(() => evaluate(reader, 'window.previewReady===true'));
   reader.show();
@@ -43,7 +49,7 @@ export async function verifySettingsMenu(reader, windows) {
   assert.equal(state().preferences.engine, 'pdf_math_fast');
   assert.equal(
     state().menuOptions.language.options.length,
-    10,
+    11,
     'language list follows Fast kernel',
   );
   await choose(reader, 'engine', 'pdf_inspector');

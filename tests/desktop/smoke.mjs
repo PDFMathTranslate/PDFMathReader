@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { writeFile, readFile, stat } from 'node:fs/promises';
+import { copyFile, mkdtemp, rm, writeFile, readFile, stat } from 'node:fs/promises';
 import { app, BrowserWindow, safeStorage, systemPreferences } from 'electron';
 import { join } from 'node:path';
 import { createCredentials } from '../../electron/main/services/credentials.mjs';
@@ -332,9 +332,17 @@ export async function verifySystemOpen(window) {
     await window.webContents.executeJavaScript('document.title'),
     'TEST — Portrait and landscape.pdf',
   );
+  // An open document is reused, so a window of its own takes another file of that name.
+  const folder = await mkdtemp(join(app.getPath('temp'), 'system-open-'));
+  const otherPath = join(folder, 'Portrait and landscape.pdf');
+  await copyFile('/tmp/Portrait and landscape.pdf', otherPath);
   const beforeSecond = new Set(BrowserWindow.getAllWindows());
   app.emit('second-instance', {}, [app.getPath('exe'), '/tmp/Portrait and landscape.pdf'], '/tmp');
+  await new Promise((resolve) => setTimeout(resolve, 1000));
+  assert.equal(BrowserWindow.getAllWindows().length, beforeSecond.size);
+  app.emit('second-instance', {}, [app.getPath('exe'), otherPath], '/tmp');
   const secondWindow = await wait('TEST — Portrait and landscape.pdf', beforeSecond);
+  await rm(folder, { recursive: true, force: true });
   assert.notEqual(secondWindow, window);
   assert.notEqual(nativeWindow, window);
   assert.equal(window.isFocused(), false);

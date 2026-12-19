@@ -135,12 +135,12 @@ export async function verifyRecents(window, recents) {
         features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }],
       });
       await evaluate(
-        `(()=>{window.motionFrames=[];window.motionAnimationEntries=[];window.motionNativeAnimate=Element.prototype.animate;window.motionRecentId=${JSON.stringify(animatedRecentId)};window.motionRect=element=>{if(!element)return null;const rect=element.getBoundingClientRect(),corners={topLeft:[rect.left,rect.top],topRight:[rect.right,rect.top],bottomRight:[rect.right,rect.bottom],bottomLeft:[rect.left,rect.bottom]};return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height,corners};};window.motionTarget=()=>{const cards=[...document.querySelectorAll('.recent-document')],card=cards.find(candidate=>candidate.dataset.recentId===window.motionRecentId)||cards[0];return card?.querySelector('img');};window.motionGeometry=()=>({snapshot:window.motionRect(document.querySelector('.document-motion-snapshot')),page:window.motionRect(document.querySelector('.page')),thumbnail:window.motionRect(window.motionTarget())});window.motionSample=(index,progresses)=>{const entry=window.motionAnimationEntries[index],animation=entry.animation,wasRunning=['running','pending'].includes(animation.playState),previousTime=animation.currentTime;animation.pause();const samples=progresses.map(progress=>{animation.currentTime=entry.duration*progress;return {progress,geometry:window.motionGeometry()};});animation.currentTime=previousTime;if(wasRunning)animation.play();return samples;};const animate=window.motionNativeAnimate;Element.prototype.animate=function(frames,options){const animation=animate.call(this,frames,options);if(this.classList.contains('document-motion-snapshot')){const duration=Number(typeof options==='number'?options:options?.duration)||0,index=window.motionAnimationEntries.push({animation,duration})-1;window.motionFrames.push({frames,options,index});}return animation;};const target=window.motionTarget()?.closest('button');if(!target)throw Error('Animated recent document target is missing.');target.click();return true;})()`,
+        `(()=>{window.motionFrames=[];window.motionAnimationEntries=[];window.motionNativeAnimate=Element.prototype.animate;window.motionRecentId=${JSON.stringify(animatedRecentId)};window.motionRect=element=>{if(!element)return null;const rect=element.getBoundingClientRect(),corners={topLeft:[rect.left,rect.top],topRight:[rect.right,rect.top],bottomRight:[rect.right,rect.bottom],bottomLeft:[rect.left,rect.bottom]};return {left:rect.left,top:rect.top,right:rect.right,bottom:rect.bottom,width:rect.width,height:rect.height,corners};};window.motionTarget=()=>{const cards=[...document.querySelectorAll('.recent-document')],card=cards.find(candidate=>candidate.dataset.recentId===window.motionRecentId)||cards[0];return card?.querySelector('img');};window.motionGeometry=()=>({snapshot:window.motionRect(document.querySelector('.document-motion-snapshot:not(.sidebar)')),page:window.motionRect(document.querySelector('.page')),thumbnail:window.motionRect(window.motionTarget())});window.motionSample=(index,progresses)=>{const entry=window.motionAnimationEntries[index],animation=entry.animation,wasRunning=['running','pending'].includes(animation.playState),previousTime=animation.currentTime;animation.pause();const samples=progresses.map(progress=>{animation.currentTime=entry.duration*progress;return {progress,geometry:window.motionGeometry()};});animation.currentTime=previousTime;if(wasRunning)animation.play();return samples;};const animate=window.motionNativeAnimate;Element.prototype.animate=function(frames,options){const animation=animate.call(this,frames,options);if(this.matches('.document-motion-snapshot:not(.sidebar)')){const duration=Number(typeof options==='number'?options:options?.duration)||0,index=window.motionAnimationEntries.push({animation,duration})-1;window.motionFrames.push({frames,options,index});}return animation;};const target=window.motionTarget()?.closest('button');if(!target)throw Error('Animated recent document target is missing.');target.click();return true;})()`,
       );
       const openingOrigin = await evaluate(`window.motionRect(window.motionTarget())`);
       assert.ok(openingOrigin, 'Opening thumbnail geometry is missing before the click.');
       await wait(
-        `window.motionFrames.length===1&&!!document.querySelector('.document-motion-snapshot')`,
+        `window.motionFrames.length===1&&!!document.querySelector('.document-motion-snapshot:not(.sidebar)')`,
       );
       assert.equal(
         await evaluate(
@@ -186,7 +186,7 @@ export async function verifyRecents(window, recents) {
       const closingStartPage = await evaluate(`window.motionRect(document.querySelector('.page'))`);
       window.webContents.send('reader:action', 'close-document');
       await wait(
-        `window.motionFrames.length===2&&!!document.querySelector('.document-motion-snapshot')`,
+        `window.motionFrames.length===2&&!!document.querySelector('.document-motion-snapshot:not(.sidebar)')`,
       );
       const closing = await evaluate(`window.motionFrames[1]`);
       assert.equal(
@@ -225,7 +225,7 @@ export async function verifyRecents(window, recents) {
       await evaluate(`window.motionTarget()?.closest('button').click();true`);
       const hiddenOpeningOrigin = await evaluate(`window.motionRect(window.motionTarget())`);
       await wait(
-        `window.motionFrames.length===3&&!!document.querySelector('.document-motion-snapshot')`,
+        `window.motionFrames.length===3&&!!document.querySelector('.document-motion-snapshot:not(.sidebar)')`,
       );
       assert.equal(
         await evaluate(
@@ -277,7 +277,7 @@ export async function verifyRecents(window, recents) {
       );
       window.webContents.send('reader:action', 'close-document');
       await wait(
-        `window.motionFrames.length===4&&!!document.querySelector('.document-motion-snapshot')`,
+        `window.motionFrames.length===4&&!!document.querySelector('.document-motion-snapshot:not(.sidebar)')`,
       );
       const hiddenClosing = await evaluate(`window.motionFrames[3]`);
       assert.equal(

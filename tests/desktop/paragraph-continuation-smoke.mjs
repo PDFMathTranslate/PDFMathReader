@@ -4,6 +4,7 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { startReaderTaskBridge } from './reader-task-bridge.mjs';
 
 const fixtureName = 'Portrait and landscape.pdf';
 const before = 'The mechanism depends on';
@@ -75,6 +76,23 @@ async function writeFixture(path) {
 }
 
 export async function verifyParagraphContinuation(window, recents) {
+  let state;
+  const bridge = await startReaderTaskBridge(window, async (path, body) => {
+    if (path === '/api/layout') {
+      state.layoutCalls.push({ page: body.page, body });
+      return structuredClone(layouts[body.page] || { paragraphs: [] });
+    }
+    if (path === '/api/paragraph-continuation') {
+      state.continuationCalls.push(body);
+      const combine = state.mode === 'combine' && body.before === before && body.after === after;
+      return { combine, status: 'classified' };
+    }
+    if (path === '/api/translate-batch') {
+      state.translationCalls.push(...body.items);
+      return { results: body.items.map(({ text }) => ({ translation: text, cached: false })) };
+    }
+    throw Error('Unexpected backend request: ' + path);
+  });
   const evaluate = (code) =>
       window.webContents.executeJavaScript(code).catch((error) => {
         throw Error(`Paragraph continuation renderer evaluation failed: ${error.message}`, {
@@ -152,41 +170,18 @@ export async function verifyParagraphContinuation(window, recents) {
     focus();
   };
 
-  const installMocks = async (mode) =>
-    evaluate(`(()=>{
-      const mode=${JSON.stringify(mode)};
-      const layouts=${JSON.stringify(layouts)};
-      const originalFetch=window.fetch.bind(window);
-      const state={mode,layoutCalls:[],continuationCalls:[],translationCalls:[],externalCalls:[]};
-      window.paragraphContinuationSmoke=state;
-      window.fetch=async(input,options={})=>{
-        const href=input?.url||String(input);
-        const url=new URL(href,location.href);
-        if(url.origin!==location.origin){
-          state.externalCalls.push(url.href);
-          throw new Error('paragraph continuation smoke blocked external fetch');
-        }
-        let body={};
-        try{body=JSON.parse(options.body||'{}');}catch{}
-        if(url.pathname==='/api/layout'){
-          const page=Number(body.page);
-          state.layoutCalls.push({page,body});
-          return new Response(JSON.stringify(layouts[page]||{paragraphs:[]}),{status:200,headers:{'Content-Type':'application/json'}});
-        }
-        if(url.pathname==='/api/paragraph-continuation'){
-          state.continuationCalls.push(body);
-          const combine=mode==='combine'&&body.before===${JSON.stringify(before)}&&body.after===${JSON.stringify(after)};
-          return new Response(JSON.stringify({combine,status:'classified'}),{status:200,headers:{'Content-Type':'application/json'}});
-        }
-        if(url.pathname==='/api/translate'){
-          if(body.cacheOnly)return new Response(null,{status:204});
-          state.translationCalls.push(body);
-          return new Response(JSON.stringify({translation:body.text,cached:false}),{status:200,headers:{'Content-Type':'application/json'}});
-        }
-        return originalFetch(input,options);
-      };
-      return true;
-    })()`);
+  const installMocks = async (mode) => {
+    state = { mode, layoutCalls: [], continuationCalls: [], translationCalls: [] };
+    await bridge.install();
+  };
+  const translationRequested = async (done, label) => {
+    for (let attempt = 0; attempt < 400; attempt++) {
+      if (done(state.translationCalls)) return;
+      await pause(50);
+    }
+    throw Error(`Timed out waiting for ${label}: ${JSON.stringify(state)}`);
+  };
+  const isFragment = (call) => call.text === before || call.text === after;
 
   const openRecent = async (id) => {
     const selector = `[data-recent-id=${JSON.stringify(id)}]`;
@@ -240,7 +235,7 @@ export async function verifyParagraphContinuation(window, recents) {
       false,
       'paragraph continuation detection defaults off',
     );
-    await evaluate('window.previewCredentials.save("paragraph-smoke-placeholder")');
+    await evaluate('window.previewCredentials.save("desktop-smoke-key")');
     await recents.remember(path);
     const recent = recents
       .list()
@@ -291,12 +286,16 @@ export async function verifyParagraphContinuation(window, recents) {
     );
     await installMocks('combine');
     await openRecent(recent.id);
-    await wait(
-      `window.paragraphContinuationSmoke.translationCalls.some(call=>call.text===${JSON.stringify(combinedSource)})`,
+    await translationRequested(
+      (calls) => calls.some((call) => call.text === combinedSource),
       'combined translation request',
     );
-    const combinedState = await evaluate('window.paragraphContinuationSmoke');
-    assert.equal(combinedState.externalCalls.length, 0, 'combined smoke made no external fetches');
+    const combinedState = state;
+    assert.equal(
+      await evaluate('window.externalRequests.length'),
+      0,
+      'combined smoke made no external fetches',
+    );
     assert.ok(
       combinedState.layoutCalls.some((call) => call.page === 1) &&
         combinedState.layoutCalls.some((call) => call.page === 2),
@@ -366,12 +365,16 @@ export async function verifyParagraphContinuation(window, recents) {
     await reload();
     await installMocks('separate');
     await openRecent(recent.id);
-    await wait(
-      `window.paragraphContinuationSmoke.translationCalls.filter(call=>call.text===${JSON.stringify(before)}||call.text===${JSON.stringify(after)}).length===2`,
+    await translationRequested(
+      (calls) => calls.filter(isFragment).length === 2,
       'separate fragment translations',
     );
-    const separateState = await evaluate('window.paragraphContinuationSmoke');
-    assert.equal(separateState.externalCalls.length, 0, 'fallback smoke made no external fetches');
+    const separateState = state;
+    assert.equal(
+      await evaluate('window.externalRequests.length'),
+      0,
+      'fallback smoke made no external fetches',
+    );
     assert.ok(
       separateState.continuationCalls.some(
         (call) => call.before === before && call.after === after,
@@ -419,11 +422,11 @@ export async function verifyParagraphContinuation(window, recents) {
     );
     await installMocks('off');
     await openRecent(recent.id);
-    await wait(
-      `window.paragraphContinuationSmoke.translationCalls.filter(call=>call.text===${JSON.stringify(before)}||call.text===${JSON.stringify(after)}).length===2`,
+    await translationRequested(
+      (calls) => calls.filter(isFragment).length === 2,
       'flag-off fragment translations',
     );
-    const offState = await evaluate('window.paragraphContinuationSmoke');
+    const offState = state;
     assert.equal(offState.continuationCalls.length, 0, 'flag off makes no Jev continuation calls');
     console.log(
       'Paragraph continuation smoke passed',
@@ -441,6 +444,7 @@ export async function verifyParagraphContinuation(window, recents) {
     );
   } finally {
     await rm(folder, { recursive: true, force: true });
+    await bridge.close();
   }
   app.exit(0);
 }

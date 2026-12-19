@@ -23,7 +23,7 @@ export async function verifyAbout(reader, createWindow) {
   );
   const result = await evaluate(
     settings,
-    `(()=>{const section=document.querySelector('.about-versions');return {first:section.closest('.workspace-page').firstElementChild===section,versions:[...section.querySelectorAll('[data-version]')].map(el=>({id:el.dataset.version,text:el.textContent})),features:[...section.querySelectorAll('.feature-updates li span')].map(el=>el.textContent)}})()`,
+    `(()=>{const section=document.querySelector('.about-versions'),updates=document.querySelector('.about-updates');return {first:section.closest('.workspace-page').firstElementChild===section,versions:[...section.querySelectorAll('[data-version]')].map(el=>({id:el.dataset.version,text:el.textContent})),features:[...updates.querySelectorAll('.feature-updates li span')].map(el=>el.textContent)}})()`,
   );
   assert.equal(result.first, true);
   assert.equal(result.versions.length, 5);
@@ -79,10 +79,7 @@ export async function verifyAbout(reader, createWindow) {
   );
   assert.ok(result.features.length <= 10);
   await evaluate(reader, `window.previewPreferences.save({uiLanguage:'zh-CN'})`);
-  await wait(
-    settings,
-    `document.querySelector('#settings-about-versions')?.textContent==='版本与更新'`,
-  );
+  await wait(settings, `document.querySelector('#settings-about-versions')?.textContent==='版本'`);
   await writeFile(
     '/tmp/pdfmathreader-about-versions.png',
     (await settings.webContents.capturePage()).toPNG(),

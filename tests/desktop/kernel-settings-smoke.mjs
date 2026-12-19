@@ -16,6 +16,10 @@ export async function verifyKernelSettings(reader, createWindow) {
     throw Error('Kernel settings timed out: ' + code);
   };
   await wait(reader, 'window.previewReady===true');
+  await evaluate(
+    reader,
+    `window.previewPreferences.save({translationServices:{pdf_inspector:{id:'openai',values:{},profiles:{}}},language:'English'})`,
+  );
   const settings = await createWindow(null, null, reader, 'kernel');
   settings.show();
   settings.focus();
@@ -96,7 +100,7 @@ export async function verifyKernelSettings(reader, createWindow) {
           `document.querySelector('.effective-translation-summary')?.textContent`,
         )
       ).startsWith(
-        { pdf_inspector: 'Inspector', pdf_math_fast: 'Legacy', pdf_math_precise: 'Next' }[id] +
+        { pdf_inspector: 'Ultra fast', pdf_math_fast: 'Fast', pdf_math_precise: 'Precise' }[id] +
           ' · ',
       ),
     );
@@ -125,13 +129,9 @@ export async function verifyKernelSettings(reader, createWindow) {
       );
     }
   }
-  await evaluate(
-    reader,
-    `window.previewPreferences.save({translationServices:{pdf_inspector:{id:'openai',values:{},profiles:{}}},language:'English'})`,
-  );
   await wait(
     settings,
-    `document.querySelector('.effective-translation-summary')?.textContent==='Inspector · OpenAI compatible · English'`,
+    `document.querySelector('.effective-translation-summary')?.textContent==='Ultra fast · OpenAI compatible · English'`,
   );
   await evaluate(reader, `window.previewPreferences.save({uiLanguage:'zh-CN'})`);
   await wait(
@@ -140,7 +140,7 @@ export async function verifyKernelSettings(reader, createWindow) {
   );
   await wait(
     settings,
-    `document.querySelector('.effective-translation-summary')?.textContent==='Inspector · 兼容 OpenAI · 英语'`,
+    `document.querySelector('.effective-translation-summary')?.textContent==='超快 · 兼容 OpenAI · 英语'`,
   );
   await evaluate(
     reader,
@@ -148,18 +148,18 @@ export async function verifyKernelSettings(reader, createWindow) {
   );
   await wait(
     settings,
-    `document.querySelector('.effective-translation-summary')?.textContent.startsWith('Inspector · ')&&document.querySelector('.effective-translation-summary')?.textContent.endsWith(' · 法语')&&!document.querySelector('.effective-translation-summary')?.textContent.includes('OpenAI')`,
+    `document.querySelector('.effective-translation-summary')?.textContent==='超快 · Apple 翻译（设备端） · 法语'`,
   );
   assert.equal(
     await evaluate(settings, `document.querySelector('.workspace-heading h2')?.textContent`),
-    '内核',
+    '高级设置',
   );
   assert.equal(
     await evaluate(
       settings,
       `document.querySelector('.category-button[aria-current=page] .category-label')?.textContent`,
     ),
-    '内核',
+    '高级设置',
   );
   await new Promise((r) => setTimeout(r, 200));
   await writeFile(

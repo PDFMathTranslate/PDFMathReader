@@ -159,10 +159,9 @@ export async function verifyFluent(window) {
     `document.querySelector('fluent-button[aria-label="Translation settings"]').click();true`,
   );
   await wait('settings opened', `!!document.querySelector(':is(.settings,.settings-panel)')`);
+  await evaluate(`document.querySelector('[data-settings-category="providers"]').click();true`);
   await wait('OpenAI provider', `!!document.querySelector('[data-provider-id="openai"]')`);
-  await evaluate(
-    `document.querySelector('[data-settings-category="providers"]').click();document.querySelector('[data-provider-id="openai"]').click();true`,
-  );
+  await evaluate(`document.querySelector('[data-provider-id="openai"]').click();true`);
   await wait(
     'Windows settings controls',
     `(()=>!!document.querySelector(':is(.settings,.settings-panel) fluent-text-input[aria-label="OpenAI API key"]')&&!!document.querySelector(':is(.settings,.settings-panel) fluent-dropdown[aria-label="Translation language"]')&&!!document.querySelector(':is(.settings,.settings-panel) fluent-tablist.fluent-kernel-modes')&&document.querySelectorAll(':is(.settings,.settings-panel) fluent-slider').length>=2&&!!document.querySelector(':is(.settings,.settings-panel) fluent-switch[aria-label="Auto-hide header"]'))()`,

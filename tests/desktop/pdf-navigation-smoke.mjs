@@ -68,17 +68,20 @@ export async function verifyPDFNavigation(window, recents) {
     await run('document.querySelector(".reader").scrollTop+=90');
     await new Promise((r) => setTimeout(r, 300));
     const origin = await run('window.previewRenderDiagnostics().readingView');
+    // The return controls fade in as one group.
+    await run(
+      `(()=>{const record=event=>{if(!event.target.matches('.reference-return-actions'))return;const style=getComputedStyle(event.target);window.returnTransition={property:style.transitionProperty,duration:style.transitionDuration};document.removeEventListener('transitionrun',record);};document.addEventListener('transitionrun',record);})()`,
+    );
     await run('document.querySelector(".page-wrap:nth-child(1) .reading-links a").click()');
     await wait(
       '!!document.querySelector(".reference-return-button")&&window.previewRenderDiagnostics().active===3',
     );
     assert.ok(await run('document.querySelector(".reference-return-button").title.includes("⌘⌫")'));
-    assert.equal(
-      await run(
-        'getComputedStyle(document.querySelector(".reference-return-button")).transitionDuration',
-      ),
-      '0.2s',
-    );
+    await wait('!!window.returnTransition');
+    assert.deepEqual(await run('window.returnTransition'), {
+      property: 'opacity',
+      duration: '0.2s',
+    });
     async function verifyPlacement() {
       const geometry = await run(
         `(()=>{const b=document.querySelector('.reference-return-button').getBoundingClientRect(),r=document.querySelector('.reader').getBoundingClientRect();return {left:b.left-r.left,bottom:r.bottom-b.bottom,inside:b.left>=r.left&&b.right<=r.right&&b.top>=r.top&&b.bottom<=r.bottom};})()`,

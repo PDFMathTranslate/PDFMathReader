@@ -19,15 +19,25 @@ export async function verifyAdvanced(window) {
   );
   await evaluate(`document.querySelector('[aria-label="Translation settings"]').click()`);
   await wait(`!!document.querySelector('.mac-mode-control')`);
+  assert.deepEqual(
+    await evaluate(
+      `Array.from(document.querySelectorAll('.mac-mode-control button')).map(b=>b.textContent.trim())`,
+    ),
+    ['Speed', 'Balance', 'Quality'],
+    'kernel mode labels are localized quality levels',
+  );
   assert.equal(
     await evaluate(`!!document.querySelector('.advanced-settings')`),
     false,
     'Ultra fast has no unrelated kernel options',
   );
-  const select = async (label) => {
+  const select = async (id) => {
+    await evaluate(`document.querySelector('[data-settings-category="general"]')?.click()`);
+    await wait(`!!document.querySelector('[data-kernel-mode="${id}"]')`);
     await evaluate(
-      `(()=>{const button=[...document.querySelectorAll('.mac-mode-control button')].find(button=>button.textContent.trim()===${JSON.stringify(label)});button.focus();button.click();})()`,
+      `(()=>{const button=document.querySelector('[data-kernel-mode="${id}"]');button.focus();button.click();})()`,
     );
+    await evaluate(`document.querySelector('[data-settings-category="kernel"]')?.click()`);
     await wait(`!!document.querySelector('.advanced-settings')`);
   };
   assert.equal(
@@ -37,26 +47,25 @@ export async function verifyAdvanced(window) {
     true,
     'Inspector source language is editable',
   );
-  await select('Fast');
+  await select('pdf_math_fast');
+  await wait(`document.querySelectorAll('.advanced-option').length>0`);
   assert.equal(
-    await evaluate(
-      `document.querySelector('.advanced-settings').nextElementSibling.getAttribute('aria-labelledby')`,
-    ),
-    'settings-about',
-    'Advanced sits immediately before About',
+    await evaluate(`document.querySelector('.advanced-settings').getAttribute('aria-labelledby')`),
+    'settings-mode-options',
+    'Advanced is the mode settings page',
   );
   assert.equal(
-    await evaluate(`document.querySelector('.advanced-settings').open`),
-    false,
-    'advanced defaults collapsed',
+    await evaluate(
+      `(()=>{const section=document.querySelector('.advanced-settings');return section.tagName==='SECTION'&&!section.querySelector('summary')&&!section.querySelector('details')&&section.querySelectorAll('.advanced-option').length>0})()`,
+    ),
+    true,
+    'advanced mode settings are inline and visible',
   );
   assert.equal(
     await evaluate(`document.querySelectorAll('.advanced-option').length`),
-    0,
-    'collapsed advanced does not load parser metadata',
+    9,
+    'mode settings load parser metadata',
   );
-  await evaluate(`document.querySelector('.advanced-settings summary').click()`);
-  await wait(`document.querySelectorAll('.advanced-option').length===10`);
   assert.equal(
     await evaluate(`!!document.querySelector('[data-advanced-option="lang_in"]')`),
     false,
@@ -69,15 +78,20 @@ export async function verifyAdvanced(window) {
   await wait(
     `(async()=> (await window.previewPreferences.load()).kernelAdvancedOptions?.pdf_math_fast?.vfont==='a^')()`,
   );
-  await select('Precise');
+  await select('pdf_math_precise');
+  await wait(`document.querySelectorAll('.advanced-option').length>0`);
   assert.equal(
-    await evaluate(`document.querySelector('.advanced-settings').open`),
-    false,
-    'kernel change resets collapsed state',
+    await evaluate(
+      `(()=>{const section=document.querySelector('.advanced-settings');return section.tagName==='SECTION'&&!section.querySelector('summary')&&section.querySelectorAll('.advanced-option').length>0})()`,
+    ),
+    true,
+    'kernel change keeps inline settings visible',
   );
-  await evaluate(`document.querySelector('.advanced-settings summary').click()`);
   await wait(`document.querySelectorAll('.advanced-option').length>=19`);
   await wait(`!!document.querySelector('[aria-labelledby="advanced-split_short_lines"]')`);
+  await wait(
+    `!!Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore defaults')`,
+  );
   await evaluate(
     `document.querySelector('[aria-labelledby="advanced-split_short_lines"]').click()`,
   );
@@ -98,16 +112,21 @@ export async function verifyAdvanced(window) {
   });
   await wait(`!!document.querySelector('[aria-label="Translation settings"]')`);
   await evaluate(`document.querySelector('[aria-label="Translation settings"]').click()`);
+  await wait(`!!document.querySelector('[data-settings-category="kernel"]')`);
+  await evaluate(`document.querySelector('[data-settings-category="kernel"]').click()`);
   await wait(`!!document.querySelector('.advanced-settings')`);
+  await wait(`document.querySelectorAll('.advanced-option').length>0`);
   assert.equal(
-    await evaluate(`document.querySelector('.advanced-settings').open`),
-    false,
-    'reload keeps Advanced collapsed',
+    await evaluate(
+      `(()=>{const section=document.querySelector('.advanced-settings');return section.tagName==='SECTION'&&!section.querySelector('summary')&&section.querySelectorAll('.advanced-option').length>0})()`,
+    ),
+    true,
+    'reload keeps Advanced inline and visible',
   );
-  await evaluate(`document.querySelector('.advanced-settings summary').click()`);
   await wait(`document.querySelectorAll('.advanced-option').length>=19`);
+  await wait(`!!document.querySelector('[aria-labelledby="advanced-split_short_lines"]')`);
   await evaluate(
-    `[...document.querySelectorAll('.advanced-settings button')].find(button=>button.textContent.trim()==='Restore defaults').click()`,
+    `Array.from(document.querySelectorAll('button')).find(b=>b.textContent.trim()==='Restore defaults').click()`,
   );
   await wait(
     `(async()=> Object.keys((await window.previewPreferences.load()).kernelAdvancedOptions?.pdf_math_precise||{}).length===0)()`,
@@ -117,7 +136,7 @@ export async function verifyAdvanced(window) {
     'a^',
   );
   console.log(
-    'Advanced UI passed: installed parser options, collapsed defaults, dynamic mode change, independent saved overrides, reload and reset.',
+    'Advanced UI passed: installed parser options, inline settings, dynamic mode change, independent saved overrides, reload and reset.',
   );
   window.close();
 }

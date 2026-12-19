@@ -4,7 +4,43 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { startReaderTaskBridge } from './reader-task-bridge.mjs';
 export async function verifyTranslationPrefetch(window, recents) {
+  const events = [];
+  const bridge = await startReaderTaskBridge(window, async (path, body, signal) => {
+    if (path === '/api/layout')
+      return {
+        paragraphs: [
+          {
+            id: 'p' + body.page,
+            text: 'Page ' + body.page,
+            x: 50,
+            y: 80,
+            width: 400,
+            height: 50,
+            fontSize: 16,
+          },
+        ],
+      };
+    if (path === '/api/paragraph-continuation') return { combine: false, status: 'fallback' };
+    if (path !== '/api/translate-batch') throw Error('Unexpected backend request: ' + path);
+    const page = Number(body.items[0].text.split(' ')[1]);
+    events.push({ kind: 'start', page });
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 900);
+      signal?.addEventListener(
+        'abort',
+        () => {
+          clearTimeout(timer);
+          events.push({ kind: 'abort', page });
+          reject(new DOMException('Aborted', 'AbortError'));
+        },
+        { once: true },
+      );
+    });
+    events.push({ kind: 'finish', page });
+    return { results: [{ translation: 'Translated ' + page, cached: false }] };
+  });
   window.show();
   window.focus();
   const run = (code) => window.webContents.executeJavaScript(code),
@@ -20,6 +56,13 @@ export async function verifyTranslationPrefetch(window, recents) {
         ' ' +
         JSON.stringify(await run('window.previewRenderDiagnostics?.()')),
     );
+  }
+  async function started(accept) {
+    for (let i = 0; i < 180; i++) {
+      if (events.some((e) => e.kind === 'start' && accept(e.page))) return;
+      await pause(50);
+    }
+    throw Error('Prefetch timeout: ' + JSON.stringify(events));
   }
   async function reload() {
     const loaded = new Promise((resolve) => window.webContents.once('did-finish-load', resolve));
@@ -40,11 +83,18 @@ export async function verifyTranslationPrefetch(window, recents) {
     await recents.remember(path);
     const id = recents.list()[0].id;
     await wait('window.previewReady');
-    await run(`window.previewPreferences.save({reduceMotion:true})`);
-    await pause(250);
-    await run(
-      `window.previewPreferences.save({engine:'pdf_inspector',translationMode:'full',automatic:false,documentOpenMode:'manual',fit:'width',columns:1,direction:'vertical'})`,
-    );
+    const preferences = {
+      engine: 'pdf_inspector',
+      reduceMotion: true,
+      translationMode: 'full',
+      automatic: false,
+      documentOpenMode: 'manual',
+      fit: 'width',
+      columns: 1,
+      direction: 'vertical',
+    };
+    window.webContents.send('preferences:changed', preferences);
+    await run(`window.previewPreferences.save(${JSON.stringify(preferences)})`);
     assert.equal(
       await run('(async()=> (await window.previewPreferences.load()).documentOpenMode)()'),
       'manual',
@@ -55,12 +105,10 @@ export async function verifyTranslationPrefetch(window, recents) {
       'manual',
     );
     assert.equal(await run('localStorage.getItem("documentOpenMode")'), 'manual');
-    const installMock = () =>
-      run(`(()=>{const original=window.fetch;window.prefetchEvents=[];window.fetch=async(url,options={})=>{
-   if(url==='/api/layout'){const {page}=JSON.parse(options.body);return new Response(JSON.stringify({paragraphs:[{id:'p'+page,text:'Page '+page,x:50,y:80,width:400,height:50,fontSize:16}]}),{status:200,headers:{'Content-Type':'application/json'}});}
-   if(url==='/api/translate'){const body=JSON.parse(options.body),page=Number(body.text.split(' ')[1]);window.prefetchEvents.push({kind:'start',page});await new Promise((resolve,reject)=>{const timer=setTimeout(resolve,900);options.signal.addEventListener('abort',()=>{clearTimeout(timer);window.prefetchEvents.push({kind:'abort',page});reject(new DOMException('Aborted','AbortError'));},{once:true});});window.prefetchEvents.push({kind:'finish',page});return new Response(JSON.stringify({translation:'Translated '+page,cached:false}),{status:200,headers:{'Content-Type':'application/json'}});}
-   return original(url,options);
-  };return true;})()`);
+    const installMock = () => {
+      events.length = 0;
+      return bridge.install();
+    };
     await installMock();
     // A saved translated view must not override manual opening, even in full-document mode.
     const savedView = {
@@ -87,22 +135,14 @@ export async function verifyTranslationPrefetch(window, recents) {
       'manual opening overrides saved translated view',
     );
     assert.equal(manual.active, 5, 'manual opening preserves reading position');
-    assert.deepEqual(
-      await run('window.prefetchEvents'),
-      [],
-      'manual opening sends no translation requests',
-    );
+    assert.deepEqual(events, [], 'manual opening sends no translation requests');
     await run(
       `(()=>{const r=document.querySelector('.reader');r.scrollTop=r.scrollHeight*.65;r.dispatchEvent(new Event('scroll'));return true;})()`,
     );
     await pause(400);
-    assert.deepEqual(
-      await run('window.prefetchEvents'),
-      [],
-      'scrolling cannot unlock manual opening',
-    );
+    assert.deepEqual(events, [], 'scrolling cannot unlock manual opening');
     window.webContents.send('reader:action', 'translation');
-    await wait('window.prefetchEvents.some(e=>e.kind==="start")');
+    await started(() => true);
     assert.equal(
       await run('window.previewRenderDiagnostics().readingView.showTranslations'),
       true,
@@ -117,14 +157,25 @@ export async function verifyTranslationPrefetch(window, recents) {
     await reload();
     await installMock();
     await run(`document.querySelector('[data-recent-id="${id}"]').click();true`);
-    await wait('window.prefetchEvents.some(e=>e.kind==="start"&&e.page===1)');
-    await wait('window.prefetchEvents.some(e=>e.kind==="start"&&e.page===2)');
-    // Jump while requests are in flight. The destination must start without waiting for their 900ms delay.
+    await started((page) => page === 1);
+    await started((page) => page === 2);
+    // Scrolling is ignored until the opened page has found its size.
+    await wait(
+      '(d=>!d.opening&&!d.resizeActive&&!d.fitAdjusting)(window.previewRenderDiagnostics())',
+    );
+    // Jump while requests are in flight. The task lets them finish, and takes the destination next.
+    const beforeJump = events.length;
     await run(
       `(()=>{const r=document.querySelector('.reader');r.scrollTop=r.scrollHeight*.65;r.dispatchEvent(new Event('scroll'));return true;})()`,
     );
-    await wait('window.prefetchEvents.some(e=>e.kind==="abort"&&e.page<=2)');
-    await wait('window.prefetchEvents.some(e=>e.kind==="start"&&e.page>=15)');
+    await started((page) => page >= 15);
+    const next = events.slice(beforeJump).find((e) => e.kind === 'start');
+    assert.ok(next.page >= 15, 'the destination is translated before the pages left behind');
+    assert.equal(
+      events.some((e) => e.kind === 'abort'),
+      false,
+      'work already paid for is kept',
+    );
     const landed = await run('window.previewRenderDiagnostics()');
     assert.ok(landed.active >= 15);
     assert.equal(landed.translationOrder[0], landed.active);
@@ -143,12 +194,15 @@ export async function verifyTranslationPrefetch(window, recents) {
         back.translationOrder.indexOf(back.active + 1),
     );
     await run(`document.querySelector('[aria-label="Translation settings"]').click();true`);
+    await wait(`!!document.querySelector('[data-settings-category="translation"]')`);
     assert.equal(
-      await run(
-        `(()=>{const slider=document.querySelector('.parallel-settings');return slider?.closest('details')?.open===false;})()`,
-      ),
-      true,
+      await run(`document.querySelector('.parallel-settings').getBoundingClientRect().height`),
+      0,
+      'parallel requests stay out of the first settings page',
     );
+    await run(`document.querySelector('[data-settings-category="translation"]').click();true`);
+    await wait(`document.querySelector('.parallel-settings').getBoundingClientRect().height>0`);
+    await run(`document.querySelector('[aria-label="Close settings"]').click();true`);
     window.webContents.send('reader:action', 'close-document');
     await wait('!!document.querySelector(".empty")');
     await run(`window.previewPreferences.save({translationMode:'reading-ahead'})`);
@@ -160,24 +214,25 @@ export async function verifyTranslationPrefetch(window, recents) {
     const ahead = await run('window.previewRenderDiagnostics()');
     assert.equal(ahead.translationOrder[0], ahead.active);
     assert.ok(ahead.translationOrder.length < 24, 'lookahead stays bounded');
-    await wait('window.prefetchEvents.some(e=>e.kind==="start"&&e.page===7)');
+    await started((page) => page === 7);
     console.log('READING_AHEAD_SIX_PAGES_PASS');
     console.log(
       JSON.stringify({
         manualOpeningOverridesSavedView: true,
         manualOpeningPreservesPosition: true,
         noTranslationBeforeExplicitToggle: true,
-        advancedConcurrencyCollapsed: true,
+        concurrencyOnTranslationPage: true,
         automaticDespiteLegacyDisabledPreference: true,
         nextPagePrepared: true,
-        jumpCancelsOldRequests: true,
+        jumpKeepsRunningRequests: true,
         destinationPrioritized: true,
         backwardPrefetch: true,
-        events: await run('window.prefetchEvents'),
+        events,
       }),
     );
   } finally {
     await rm(folder, { recursive: true, force: true });
+    await bridge.close();
     app.quit();
   }
 }

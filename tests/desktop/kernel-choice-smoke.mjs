@@ -2,7 +2,10 @@ import { writeFile } from 'node:fs/promises';
 import assert from 'node:assert/strict';
 import { BrowserWindow, Menu } from 'electron';
 export async function verifyKernelChoice(window) {
-  const evaluate = (target, code) => target.webContents.executeJavaScript(code);
+  const evaluate = (target, code) =>
+    target.webContents.executeJavaScript(code).catch((error) => {
+      throw Error(`Script failed: ${code.slice(0, 220)} (${error.message})`, { cause: error });
+    });
   const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   async function wait(target, code) {
     for (let n = 0; n < 200; n++) {
@@ -31,16 +34,24 @@ export async function verifyKernelChoice(window) {
     );
     await wait(target, `!!document.querySelector('.mac-mode-control button')`);
   }
+  await open(window);
+  assert.deepEqual(
+    await evaluate(
+      window,
+      `Array.from(document.querySelectorAll('.mac-mode-control [data-kernel-mode]')).map(b=>b.textContent.trim())`,
+    ),
+    ['Speed', 'Balance', 'Quality'],
+  );
   for (const [id, label] of [
-    ['pdf_math_fast', 'Fast'],
-    ['pdf_math_precise', 'Precise'],
-    ['pdf_inspector', 'Ultra fast'],
+    ['pdf_math_fast', 'Balance'],
+    ['pdf_math_precise', 'Quality'],
+    ['pdf_inspector', 'Speed'],
   ]) {
     await open(window);
     await wait(window, `!document.querySelector('.mac-mode-control button').disabled`);
     await evaluate(
       window,
-      `(()=>{const b=[...document.querySelectorAll('.mac-mode-control button')].find(b=>b.textContent===${JSON.stringify(label)});b.focus();b.click();})()`,
+      `(()=>{const b=document.querySelector('[data-kernel-mode="${id}"]');b.focus();b.click();})()`,
     );
     await wait(
       window,
@@ -53,7 +64,7 @@ export async function verifyKernelChoice(window) {
     await open(window);
     await wait(
       window,
-      `document.querySelector('.mac-mode-control button[data-state="on"]')?.textContent===${JSON.stringify(label)}`,
+      `document.querySelector('.mac-mode-control button[aria-checked="true"]')?.textContent===${JSON.stringify(label)}`,
     );
     assert.equal((await evaluate(window, 'window.previewPreferences.load()')).engine, id);
     if (id === 'pdf_math_precise') {
@@ -71,12 +82,17 @@ export async function verifyKernelChoice(window) {
       await open(other);
       await wait(
         other,
-        `document.querySelector('.mac-mode-control button[data-state="on"]')?.textContent==='Precise'`,
+        `document.querySelector('[data-kernel-mode="pdf_math_precise"][aria-checked="true"]')?.textContent.trim()==='Quality'`,
       );
       other.close();
     }
   }
   await open(window);
+  await evaluate(
+    window,
+    `document.querySelector('[data-settings-category="translation"]')?.click()`,
+  );
+  await wait(window, `!!document.querySelector('[aria-label="Translation language"]')`);
   const point = await evaluate(
     window,
     `(()=>{const r=document.querySelector('[aria-label="Translation language"]').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
@@ -85,11 +101,11 @@ export async function verifyKernelChoice(window) {
   window.webContents.sendInputEvent({ type: 'mouseUp', button: 'left', clickCount: 1, ...point });
   await wait(
     window,
-    `[...document.querySelectorAll('[role="option"]')].some(e=>e.textContent.trim()==='Japanese')`,
+    `[...document.querySelectorAll('.macvue-pop-up-button-item[role="option"]')].some(e=>e.textContent.trim()==='Japanese')`,
   );
   const itemPoint = await evaluate(
     window,
-    `(()=>{const r=[...document.querySelectorAll('[role="option"]')].find(e=>e.textContent.trim()==='Japanese').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
+    `(()=>{const r=[...document.querySelectorAll('.macvue-pop-up-button-item[role="option"]')].find(e=>e.textContent.trim()==='Japanese').getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
   );
   window.webContents.sendInputEvent({ type: 'mouseMove', ...itemPoint });
   window.webContents.sendInputEvent({
@@ -132,16 +148,33 @@ export async function verifyKernelChoice(window) {
     window,
     `(async()=>{const p=await window.previewPreferences.load();return p.language==='Japanese'&&p.pageConcurrency===3;})()`,
   );
-  await evaluate(window, `document.querySelector('.mac-translation-control button').click()`);
-  await wait(
-    window,
-    `(async()=> (await window.previewPreferences.load()).translationMode==='full')()`,
-  );
-  await evaluate(window, `document.querySelectorAll('.mac-translation-control button')[1].click()`);
-  await wait(
-    window,
-    `(async()=> (await window.previewPreferences.load()).translationMode==='reading')()`,
-  );
+  const clickAt = async (selector, text) => {
+    const target = `[...document.querySelectorAll(${JSON.stringify(selector)})].find(e=>e.getBoundingClientRect().height>0&&(${JSON.stringify(text)}===null||e.textContent.trim()===${JSON.stringify(text)}))`;
+    await wait(window, `!!${target}`);
+    await evaluate(window, `${target}.scrollIntoView({block:'nearest'})`);
+    const at = await evaluate(
+      window,
+      `(()=>{const r=${target}.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
+    );
+    window.webContents.sendInputEvent({ type: 'mouseMove', ...at });
+    for (const type of ['mouseDown', 'mouseUp'])
+      window.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...at });
+  };
+  for (const [label, mode] of [
+    ['Translate entire document', 'full'],
+    ['Reduce translation requests', 'reading'],
+  ]) {
+    await clickAt('[aria-labelledby="translation-mode-choice"]', null);
+    await clickAt('.macvue-pop-up-button-item', label);
+    await wait(
+      window,
+      `(async()=> (await window.previewPreferences.load()).translationMode==='${mode}')()`,
+    );
+    await wait(window, `!document.querySelector('.macvue-pop-up-button-item')`);
+  }
+  await clickAt('[data-settings-category="providers"]', null);
+  await clickAt('[data-provider-id="openai"]', null);
+  await wait(window, `!!document.querySelector('[aria-label="OpenAI API key"]')`);
   assert.equal(
     await evaluate(window, `document.querySelector('[aria-label="OpenAI API key"]').type`),
     'password',

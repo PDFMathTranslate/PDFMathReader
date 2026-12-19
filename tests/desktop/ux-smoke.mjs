@@ -82,12 +82,64 @@ export async function verifyUX(window, recents) {
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: key, modifiers });
     await pause(100);
   }
+  async function choosePopUp(trigger, label) {
+    await wait(`!!document.querySelector(${JSON.stringify(trigger)})`);
+    await evaluate(`document.querySelector(${JSON.stringify(trigger)}).focus();true`);
+    await shortcut('Space', []);
+    const item = `[...document.querySelectorAll('.macvue-pop-up-button-item')].find(e=>e.textContent.trim()===${JSON.stringify(label)})`;
+    await wait(`!!${item}`);
+    const point = await evaluate(
+      `(()=>{const r=${item}.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
+    );
+    window.webContents.sendInputEvent({ type: 'mouseMove', ...point });
+    for (const type of ['mouseDown', 'mouseUp'])
+      window.webContents.sendInputEvent({ type, button: 'left', clickCount: 1, ...point });
+    await wait(`!document.querySelector('.macvue-pop-up-button-item')`);
+  }
+  async function category(id) {
+    await wait(`!!document.querySelector('[data-settings-category="${id}"]')`);
+    await evaluate(`document.querySelector('[data-settings-category="${id}"]').click();true`);
+  }
+  const openMode = '[data-setting="document-open-mode"] .macvue-pop-up-button';
+  async function chooseOpenMode(label, mode) {
+    await category('general');
+    await choosePopUp(openMode, label);
+    await wait(
+      `window.previewPreferences.load().then(p=>p.documentOpenMode===${JSON.stringify(mode)})`,
+    );
+  }
+  const preparePreferences = async (changes) => {
+    window.webContents.send('preferences:changed', changes);
+    await evaluate(`window.previewPreferences.save(${JSON.stringify(changes)})`);
+  };
   async function assertStartPage() {
     await wait(
       `document.title==='PDFMathReader'&&document.querySelector('.title strong')?.textContent==='PDFMathReader'&&!!document.querySelector('.empty')&&!document.querySelector('.page')&&!document.querySelector('[aria-label="Toggle thumbnails"]')&&!document.querySelector('.sidebar')`,
     );
     assert.equal(window.isDestroyed(), false);
   }
+  await wait('window.previewReady===true');
+  await evaluate(`window.previewCredentials.save('local-smoke-placeholder')`);
+  const service = { id: 'openai', values: {} };
+  await preparePreferences({
+    engine: 'pdf_inspector',
+    interactionMode: 'comparison',
+    translationMode: 'reading',
+    appearance: 'light',
+    autoHideHeader: false,
+    fit: 'width',
+    reuseTranslations: false,
+    translationServices: {
+      pdf_inspector: service,
+      pdf_math_fast: service,
+      pdf_math_precise: service,
+    },
+  });
+  await new Promise((resolve) => {
+    window.webContents.once('did-finish-load', resolve);
+    window.webContents.reload();
+  });
+  await wait('window.previewReady===true');
   await wait(`!!document.querySelector('[aria-label="Translation settings"]')`);
   assert.equal(
     await evaluate(
@@ -96,10 +148,13 @@ export async function verifyUX(window, recents) {
     true,
   );
   await shortcut(',');
-  await wait(`!!document.querySelector('.settings input[type="checkbox"]')`);
-  await evaluate(`document.querySelector('.settings input[type="checkbox"]').focus();true`);
+  await category('general');
+  await wait(`!!document.querySelector(${JSON.stringify(openMode)})`);
+  await evaluate(`document.querySelector(${JSON.stringify(openMode)}).focus();true`);
   assert.equal(await evaluate(`!!document.querySelector('.settings')`), true);
-  await evaluate(`document.querySelector('[aria-label="Open PDF"]').focus();true`);
+  await evaluate(
+    `[...document.querySelectorAll('.empty button')].find(b=>b.textContent.trim()==='Open PDF…').focus();true`,
+  );
   await wait(`!document.querySelector('.settings')`);
   await shortcut(',');
   await wait(`!!document.querySelector('.settings')`);
@@ -117,9 +172,8 @@ export async function verifyUX(window, recents) {
   await wait(`!document.querySelector('.settings')`);
   await shortcut(',');
   await wait(`!!document.querySelector('.settings')`);
-  await evaluate(
-    `document.querySelector('.settings input[type="checkbox"]').click();document.querySelector('[aria-label="Close settings"]')?.click();true`,
-  );
+  await chooseOpenMode('Open translation manually', 'manual');
+  await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
   const fixture = await PDFDocument.create(),
     font = await fixture.embedFont(StandardFonts.Helvetica);
   for (let i = 1; i <= 20; i++) {
@@ -148,7 +202,7 @@ export async function verifyUX(window, recents) {
     ),
     true,
   );
-  await wait(`localStorage.getItem('readerFit')==='width'`);
+  await wait(`window.previewRenderDiagnostics().readingView.fit==='width'`);
   await pause(500);
   const width = await evaluate(`document.querySelector('.page').getBoundingClientRect().width`);
   assert.ok(width > 600);
@@ -211,24 +265,30 @@ export async function verifyUX(window, recents) {
     `!!document.querySelector('.sidebar canvas')&&document.querySelector('.sidebar canvas').width>0`,
   );
   await shortcut('l');
-  await wait(`document.activeElement?.getAttribute('aria-label')==='Translation language'`);
-  await shortcut('ESC', []);
+  // The shortcut opens the language menu, which takes the focus.
+  await wait(
+    `document.querySelector('[aria-label="Translation language"]')?.getAttribute('aria-expanded')==='true'&&[...document.querySelectorAll('.macvue-pop-up-button-item')].some(e=>e.textContent.trim()==='Japanese')&&!!document.activeElement?.closest('.macvue-pop-up-button-content')`,
+  );
+  await shortcut('Escape', []);
+  await wait(`!document.querySelector('.macvue-pop-up-button-item')`);
   await shortcut('k');
   await wait(`document.activeElement?.getAttribute('role')==='radio'`);
   assert.deepEqual(
     await evaluate(
-      `Array.from(document.querySelectorAll('.kernel-switcher button')).map(b=>b.textContent)`,
+      `Array.from(document.querySelectorAll('.kernel-mode-switcher button')).map(b=>b.textContent)`,
     ),
-    ['Ultra fast', 'Fast', 'Precise'],
+    ['Speed', 'Balance', 'Quality'],
   );
-  await shortcut('RIGHT', []);
-  await wait(`document.querySelector('.kernel-switcher [aria-checked=true]').textContent==='Fast'`);
-  await wait(`!document.querySelector('.kernel-switcher button').disabled`);
   await shortcut('RIGHT', []);
   await wait(
-    `document.querySelector('.kernel-switcher [aria-checked=true]').textContent==='Precise'`,
+    `document.querySelector('.kernel-mode-switcher [aria-checked=true]').textContent==='Balance'`,
   );
-  await wait(`!document.querySelector('.kernel-switcher button').disabled`);
+  await wait(`!document.querySelector('.kernel-mode-switcher button').disabled`);
+  await shortcut('RIGHT', []);
+  await wait(
+    `document.querySelector('.kernel-mode-switcher [aria-checked=true]').textContent==='Quality'`,
+  );
+  await wait(`!document.querySelector('.kernel-mode-switcher button').disabled`);
   await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
   fitMenu('height');
   await wait(`localStorage.getItem('readerFit')==='height'`);
@@ -269,12 +329,13 @@ export async function verifyUX(window, recents) {
   await evaluate(`document.activeElement.blur();true`);
   await pause(1600);
   assert.equal(await evaluate(`!!document.querySelector('[aria-label="Page navigator"]')`), false);
-  assert.equal(await evaluate(`document.querySelector('.title span').textContent`), 'PDF reader');
+  assert.equal(await evaluate(`document.querySelector('.title span').textContent`), 'Page 3 of 20');
   assert.equal(
     await evaluate(
-      `Array.from(document.querySelectorAll('.page-caption')).some(e=>/^\\d+/.test(e.textContent))`,
+      `[...document.querySelectorAll('.page-wrap')].some(e=>[...e.childNodes].some(n=>/^\\d+/.test(n.textContent.trim())))||!!document.querySelector('.page-caption')`,
     ),
     false,
+    'pages carry no number of their own',
   );
   await evaluate(
     `document.querySelector('input[type=file]').addEventListener('click',e=>{e.preventDefault();window.fixtureOpenClicked=true;},{once:true});true`,
@@ -283,59 +344,51 @@ export async function verifyUX(window, recents) {
   assert.equal(await evaluate('window.fixtureOpenClicked'), true);
 
   await shortcut('k');
-  await wait(`!!document.querySelector('.kernel-switcher button')`);
-  await evaluate(`document.querySelector('.kernel-switcher button').click();true`);
-  await wait(`!document.querySelector('.kernel-switcher button').disabled`);
-  await evaluate(
-    `Array.from(document.querySelectorAll('.settings-section>button')).find(b=>b.textContent==='Translate current page').click();true`,
-  );
-  await wait(`!!document.querySelector('.page-caption.progress')`);
-  assert.equal(
-    await evaluate(`getComputedStyle(document.querySelector('.page-caption.progress')).color`),
-    'rgb(104, 104, 109)',
-  );
-  await wait(`!document.querySelector('.page-caption.progress')`);
+  await wait(`!!document.querySelector('.kernel-mode-switcher button')`);
+  await evaluate(`document.querySelector('.kernel-mode-switcher button').click();true`);
+  await wait(`!document.querySelector('.kernel-mode-switcher button').disabled`);
   await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
+  // Switching translation on starts the visible page.
+  await evaluate(
+    `(()=>{const toggle=document.querySelector('.translation-toggle');if(toggle.getAttribute('aria-pressed')!=='true')toggle.click();return true;})()`,
+  );
+  await wait(`!!document.querySelector('.page-translation-progress')`);
+  assert.equal(
+    await evaluate(
+      `getComputedStyle(document.querySelector('.page-translation-progress')).backgroundColor`,
+    ),
+    'rgb(229, 229, 234)',
+  );
+  await wait(`!document.querySelector('.page-translation-progress')`);
   await shortcut('0', ['meta', 'shift']);
-  await shortcut(',');
-  await wait(`!!document.querySelector('.settings-section>button')`);
-  await evaluate(
-    `Array.from(document.querySelectorAll('.settings-section>button')).find(b=>b.textContent==='Translate current page').click();true`,
-  );
-  await wait(`!!document.querySelector('.page-caption.warning')`);
+  const toast = (page) => `.page-wrap:has([data-page="${page}"]) .page-translation-toast`;
+  await wait(`!!document.querySelector('${toast(20)}')`);
   assert.equal(
-    await evaluate(`getComputedStyle(document.querySelector('.page-caption.warning')).color`),
-    'rgb(212, 122, 0)',
+    await evaluate(`document.querySelector('${toast(20)}').classList.contains('error')`),
+    false,
+    'a page without text is a notice, not a failure',
   );
-  assert.ok(
-    await evaluate(`document.querySelector('.page-caption.warning').title.includes('OCR')`),
-  );
-  await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
+  assert.ok(await evaluate(`document.querySelector('${toast(20)}').textContent.includes('OCR')`));
   await shortcut('6', ['meta', 'shift']);
   await wait(
     `document.querySelector('.thumb[aria-current=page]')?.getAttribute('aria-label')==='Go to page 12'`,
   );
-  await shortcut(',');
-  await wait(`!!document.querySelector('.settings-section>button')`);
   await evaluate(
-    `document.querySelector('[aria-label="Close settings"]')?.click();(()=>{const r=document.querySelector('.reader'),p=document.querySelector('[data-page="13"]');r.scrollTop+=p.getBoundingClientRect().top-r.getBoundingClientRect().top-30;})();true`,
+    `(()=>{const r=document.querySelector('.reader'),p=document.querySelector('[data-page="13"]');r.scrollTop+=p.getBoundingClientRect().top-r.getBoundingClientRect().top-30;return true;})()`,
   );
   await wait(
     `document.querySelector('.thumb[aria-current=page]')?.getAttribute('aria-label')==='Go to page 13'`,
   );
-  await shortcut(',');
-  await wait(`!!document.querySelector('.settings-section>button')`);
-  await evaluate(
-    `Array.from(document.querySelectorAll('.settings-section>button')).find(b=>b.textContent==='Translate current page').click();true`,
-  );
-  await wait(`!!document.querySelector('.page-caption.error')`);
-  assert.equal(
-    await evaluate(`getComputedStyle(document.querySelector('.page-caption.error')).color`),
-    'rgb(217, 45, 32)',
-  );
+  await wait(`!!document.querySelector('${toast(13)}.error')`);
   assert.ok(
-    await evaluate(`document.querySelector('.page-caption.error').title.includes('rate limit')`),
+    await evaluate(`document.querySelector('${toast(13)}').textContent.includes('rate limit')`),
   );
+  assert.equal(
+    await evaluate(`document.querySelector('${toast(13)} button').textContent.trim()`),
+    'Retry',
+  );
+  await shortcut(',');
+  await chooseOpenMode('Translation mode', 'translation');
   await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
   const menu = Menu.getApplicationMenu();
   assert.ok(menu.items[0].submenu.items.some((i) => i.role === 'quit'));
@@ -356,14 +409,8 @@ export async function verifyUX(window, recents) {
   );
   await wait(`localStorage.getItem('readerFit')==='height'`);
   await shortcut(',');
-  await wait(`!!document.querySelector('.translation-mode-switcher')`);
-  assert.deepEqual(
-    await evaluate(
-      `Array.from(document.querySelectorAll('.translation-mode-switcher button')).map(b=>b.textContent)`,
-    ),
-    ['完整翻译', '降低翻译请求'],
-  );
-  await evaluate(`document.querySelector('.translation-mode-switcher button').click();true`);
+  await category('translation');
+  await choosePopUp('[aria-labelledby="translation-mode-choice"]', 'Translate entire document');
   await wait(`window.previewRenderDiagnostics?.().translatedPages>=17`);
   const translatedState = await assertVirtualDOM('full translation');
   assert.ok(
@@ -383,35 +430,33 @@ export async function verifyUX(window, recents) {
   );
   // Translation can move focus and dismiss the settings popover while we wait.
   await evaluate(
-    `if(!document.querySelector('.translation-mode-switcher'))document.querySelector('[aria-label="Translation settings"]').click();true`,
+    `if(!document.querySelector('.settings'))document.querySelector('[aria-label="Translation settings"]').click();true`,
   );
-  await wait(`!!document.querySelector('.translation-mode-switcher button:last-child')`);
-  await evaluate(
-    `document.querySelector('.translation-mode-switcher button:last-child').click();true`,
-  );
-  assert.equal(
-    await evaluate(
-      `document.querySelector('.translation-mode-switcher [aria-checked=true]').textContent`,
-    ),
-    '降低翻译请求',
+  await category('translation');
+  await choosePopUp('[aria-labelledby="translation-mode-choice"]', 'Reduce translation requests');
+  await wait(
+    `document.querySelector('[aria-labelledby="translation-mode-choice"]').textContent.includes('Reduce translation requests')`,
   );
   await wait(`localStorage.getItem('translationMode')==='reading'`);
   await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
   await shortcut(',');
-  await wait(`!!document.querySelector('.settings input[type="checkbox"]')`);
-  await evaluate(
-    `(()=>{const input=document.querySelector('.settings input[type="checkbox"]');if(input.checked)input.click();document.querySelector('[aria-label="Close settings"]')?.click();return true;})()`,
-  );
+  await chooseOpenMode('Open translation manually', 'manual');
+  await evaluate(`document.querySelector('[aria-label="Close settings"]')?.click();true`);
   window.webContents.send('reader:action', 'percent:65');
   await wait(
     `(()=>{const d=window.previewRenderDiagnostics?.(),page=document.querySelector('.page[data-page="13"]'),canvas=page?.querySelector('canvas');return d?.readingView?.page===13&&d.window.includes(13)&&!!canvas&&canvas.width>0;})()`,
   );
-  await shortcut(',');
-  await wait(`!!document.querySelector('.settings-section>button')`);
+  // Reopen, so that closing happens while a translation is still running.
+  await shortcut('W', ['meta']);
+  await assertStartPage();
   await evaluate(
-    `Array.from(document.querySelectorAll('.settings-section>button')).find(b=>/Translate current page|Retry current page/.test(b.textContent)).click();true`,
+    `document.querySelector('[aria-label="Open Portrait and landscape.pdf"]').click();true`,
   );
-  await wait(`!!document.querySelector('.page-caption.progress')`);
+  await wait(`document.querySelectorAll('.page canvas').length>0`);
+  await evaluate(
+    `(()=>{const toggle=document.querySelector('.translation-toggle');if(toggle.getAttribute('aria-pressed')!=='true')toggle.click();return true;})()`,
+  );
+  await wait(`!!document.querySelector('.page-translation-progress')`);
   await shortcut('W', ['meta']);
   await assertStartPage();
   assert.equal(window.isDestroyed(), false);
@@ -427,7 +472,7 @@ export async function verifyUX(window, recents) {
     `document.querySelector('[aria-label="Open Portrait and landscape.pdf"]').click();true`,
   );
   await wait(
-    `(()=>{const d=window.previewRenderDiagnostics?.();return d?.totalPages===20&&d.mountedPages===d.window.length&&Array.from(document.querySelectorAll('.page canvas')).some(c=>c.width>0)&&document.title==='TEST — Portrait and landscape.pdf';})()`,
+    `(()=>{const d=window.previewRenderDiagnostics?.();return d?.totalPages===20&&d.mountedPages===d.window.length&&document.querySelectorAll('.page').length===d.mountedPages&&Array.from(document.querySelectorAll('.page canvas')).some(c=>c.width>0)&&document.title==='TEST — Portrait and landscape.pdf';})()`,
   );
   await assertVirtualDOM('reopened 20-page fixture');
   assert.equal(

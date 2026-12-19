@@ -4,7 +4,11 @@ import { PDFDocument, StandardFonts } from 'pdf-lib';
 import { mkdtemp, writeFile, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { startMockTranslation } from './mock-translation.mjs';
 export async function verifyInformationEmphasis(window, recents) {
+  const mock = await startMockTranslation(
+    () => '首先，结果表明支持研究假设。然而，发现高于原先预期。普通内容保持不变。',
+  );
   window.show();
   app.focus({ steal: true });
   window.focus();
@@ -192,10 +196,18 @@ export async function verifyInformationEmphasis(window, recents) {
   );
   await evaluate('document.querySelector("[data-setting=information-emphasis] input").click()');
   await wait('window.previewPreferences.load().then(p=>p.emphasizeInformation===true)');
-  await evaluate('window.previewCredentials.save("sk-information-test-only")');
+  await evaluate('window.previewCredentials.save("desktop-smoke-key")');
   await evaluate(
-    'window.previewPreferences.save({automatic:true,documentOpenMode:"translation",interactionMode:"reading"})',
+    `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:{...${JSON.stringify(mock.values)},api_key:'desktop-'+'smoke-key'}})`,
   );
+  const preferences = {
+    automatic: true,
+    documentOpenMode: 'translation',
+    interactionMode: 'reading',
+    translationServices: { pdf_inspector: { id: 'openai', values: mock.values } },
+  };
+  window.webContents.send('preferences:changed', preferences);
+  await evaluate(`window.previewPreferences.save(${JSON.stringify(preferences)})`);
   await recents.clear();
   await reload();
   assert.equal(
@@ -220,12 +232,27 @@ export async function verifyInformationEmphasis(window, recents) {
   );
   await evaluate('document.querySelector(\'[aria-label="Translation settings"]\').click()');
   focus();
+  const interactionControl =
+    'document.querySelector(\'[aria-labelledby="interaction-mode-choice"]\')';
+  await wait(`!!${interactionControl}`);
+  await evaluate(`${interactionControl}.focus()`);
+  for (const type of ['keyDown', 'keyUp'])
+    window.webContents.sendInputEvent({ type, keyCode: 'Space' });
   await wait(
-    'document.querySelectorAll(\'[aria-label="Interaction mode"] .macvue-segment\').length>=2',
+    '!![...document.querySelectorAll(".macvue-pop-up-button-item")].find(e=>e.textContent.trim()==="Comparison mode")',
   );
-  await evaluate(
-    'document.querySelectorAll(\'[aria-label="Interaction mode"] .macvue-segment\')[1].click()',
+  const point = await evaluate(
+    '(()=>{const e=[...document.querySelectorAll(".macvue-pop-up-button-item")].find(e=>e.textContent.trim()==="Comparison mode"),r=e.getBoundingClientRect();return {x:Math.round(r.left+r.width/2),y:Math.round(r.top+r.height/2)}})()',
   );
+  for (const type of ['mouseMove', 'mouseDown', 'mouseUp'])
+    window.webContents.sendInputEvent({
+      type,
+      x: point.x,
+      y: point.y,
+      button: 'left',
+      clickCount: 1,
+    });
+  await wait('!document.querySelector(".macvue-pop-up-button-item")');
   await wait(
     '!!document.querySelector(".paragraph.translated .information-keyword")&&!document.querySelector(".reading-paragraph")',
   );
@@ -234,6 +261,7 @@ export async function verifyInformationEmphasis(window, recents) {
     await evaluate('!!document.querySelector(".paragraph.translated .information-keyword")'),
   );
   await rm(folder, { recursive: true, force: true });
+  await mock.close();
   console.log(
     'Information emphasis smoke passed',
     JSON.stringify({

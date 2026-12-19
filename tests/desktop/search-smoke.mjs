@@ -1,7 +1,22 @@
 import assert from 'node:assert/strict';
 import { clipboard, ClipboardItem, Menu } from 'electron';
 import { writeFile } from 'node:fs/promises';
+import { PDFDocument, StandardFonts } from 'pdf-lib';
+import { startMockTranslation } from './mock-translation.mjs';
+
+async function twoPageSample() {
+  const pdf = await PDFDocument.create(),
+    font = await pdf.embedFont(StandardFonts.TimesRoman);
+  for (const title of ['A quieter way to read', 'The space between words']) {
+    const page = pdf.addPage([612, 792]);
+    page.drawText(title, { x: 60, y: 670, size: 30, font });
+    page.drawText('Reading should feel effortless and calm.', { x: 60, y: 600, size: 14, font });
+  }
+  return pdf.save();
+}
+
 export async function verifySearch(window) {
+  const mock = await startMockTranslation();
   window.webContents.on('console-message', (event) => {
     if (event.level === 'error') console.error('Renderer smoke:', event.message);
   });
@@ -20,6 +35,38 @@ export async function verifySearch(window) {
     }
     throw Error('Search UI timed out: ' + code);
   }
+  const clickAt = async (element) => {
+    const center = () =>
+      evaluate(
+        `(()=>{const r=${element}.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)};})()`,
+      );
+    await evaluate(`${element}.scrollIntoView({block:'nearest'});true`);
+    let previous,
+      point = await center();
+    do {
+      previous = point;
+      await pause(120);
+      point = await center();
+    } while (point.x !== previous.x || point.y !== previous.y);
+    const { x, y } = point;
+    window.webContents.sendInputEvent({ type: 'mouseMove', x, y });
+    await pause(50);
+    for (const type of ['mouseDown', 'mouseUp'])
+      window.webContents.sendInputEvent({ type, x, y, button: 'left', clickCount: 1 });
+  };
+  const chooseInteractionMode = async (label) => {
+    const control = `document.querySelector('[aria-labelledby="interaction-mode-choice"]')`,
+      option = `[...document.querySelectorAll('.macvue-pop-up-button-item')].find(e=>e.textContent.trim()===${JSON.stringify(label)})`;
+    await wait(`!!${control}`);
+    await pause(300);
+    await evaluate(`${control}.focus()`);
+    for (const type of ['keyDown', 'keyUp'])
+      window.webContents.sendInputEvent({ type, keyCode: 'Space' });
+    await wait(`!!${option}`);
+    await pause(200);
+    await clickAt(option);
+    await wait(`!document.querySelector('.macvue-pop-up-button-item')`);
+  };
   window.show();
   window.focus();
   await pause(300);
@@ -124,7 +171,10 @@ export async function verifySearch(window) {
   assert.equal((await evaluate(`window.previewPreferences.load()`)).automatic, false);
   assert.equal((await evaluate(`window.previewPreferences.load()`)).layoutVisible, true);
   await evaluate(
-    `(async()=>window.previewPreferences.save({...await window.previewPreferences.load(),language:'Simplified Chinese',concurrency:4,pageConcurrency:2,automatic:true,layoutVisible:false}))()`,
+    `(async()=>window.previewPreferences.save({...await window.previewPreferences.load(),language:'Simplified Chinese',concurrency:4,pageConcurrency:2,automatic:true,layoutVisible:false,interactionMode:'comparison',engine:'pdf_inspector',translationServices:{pdf_inspector:{id:'openai',values:${JSON.stringify(mock.values)}}}}))()`,
+  );
+  await evaluate(
+    `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:{...${JSON.stringify(mock.values)},api_key:'desktop-smoke-key'}})`,
   );
   await new Promise((resolve) => {
     window.webContents.once('did-finish-load', resolve);
@@ -138,6 +188,11 @@ export async function verifySearch(window) {
   await wait(
     `!![...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document')`,
   );
+  // The bundled sample has one page; scrolling sideways and paging need two.
+  const sample = Buffer.from(await twoPageSample()).toString('base64');
+  await evaluate(
+    `(()=>{const original=window.fetch;window.fetch=async(...args)=>args[0]==='/sample.pdf'?new Response(Uint8Array.from(atob(${JSON.stringify(sample)}),c=>c.charCodeAt(0)),{headers:{'Content-Type':'application/pdf'}}):original(...args);return true;})()`,
+  );
   await evaluate(
     `[...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document').click()`,
   );
@@ -150,9 +205,10 @@ export async function verifySearch(window) {
   );
   await evaluate(`document.querySelector('button[aria-label="Translation settings"]').click()`);
   await wait(`!!document.querySelector('[aria-labelledby="reduce-padding-label"]')`);
+  // The glass header overlays vertical pages, so only its height remains as padding.
   await evaluate(`document.querySelector('[aria-labelledby="reduce-padding-label"]').click()`);
   await wait(
-    `document.documentElement.dataset.reducePadding==='true'&&getComputedStyle(document.querySelector('.reader')).padding==='0px'`,
+    `(()=>{const app=document.querySelector('.app'),style=getComputedStyle(document.querySelector('.reader')),top=app.matches('.content-glass.vertical-reading')?style.getPropertyValue('--toolbar-height').trim():'0px';return document.documentElement.dataset.reducePadding==='true'&&style.paddingTop===top&&style.paddingRight==='0px'&&style.paddingBottom==='0px'&&style.paddingLeft==='0px'})()`,
   );
   assert.equal(
     await evaluate(`getComputedStyle(document.querySelector('.page')).borderLeftWidth`),
@@ -238,10 +294,7 @@ export async function verifySearch(window) {
     );
     console.log('Hovered paragraph Cmd+C and clipboard contents passed.');
     await evaluate(`document.querySelector('button[aria-label="Translation settings"]').click()`);
-    await wait(`!!document.querySelector('[aria-label="Interaction mode"]')`);
-    await evaluate(
-      `[...document.querySelectorAll('[aria-label="Interaction mode"] button')].find(b=>b.textContent==='Reading mode').click()`,
-    );
+    await chooseInteractionMode('Reading mode');
     await wait(
       `(async()=> (await window.previewPreferences.load()).interactionMode==='reading')()`,
     );
@@ -269,10 +322,12 @@ export async function verifySearch(window) {
     window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'C', modifiers: ['meta'] });
     await pause(150);
     assert.equal(await clipboard.readText(), selected);
-    assert.equal(
-      await evaluate(`!!document.querySelector('.copy-toast')`),
-      false,
-      'Reading copy uses native selection without paragraph toast',
+    assert.deepEqual(
+      await evaluate(
+        `[...document.querySelectorAll('.copy-toast span')].map(e=>e.textContent.trim())`,
+      ),
+      ['Copied', selected],
+      'Reading copy confirms the native selection, not a whole paragraph',
     );
     let nativeRoles;
     const popup = Menu.prototype.popup;
@@ -303,10 +358,8 @@ export async function verifySearch(window) {
     await evaluate(
       `window.getSelection().removeAllRanges();document.querySelector('.translation-toggle').click();document.querySelector('button[aria-label="Translation settings"]').click()`,
     );
-    await wait(`!!document.querySelector('[aria-label="Interaction mode"]')`);
-    await evaluate(
-      `[...document.querySelectorAll('[aria-label="Interaction mode"] button')].find(b=>b.textContent==='Comparison mode').click();document.querySelector('[aria-label="Close settings"]').click()`,
-    );
+    await chooseInteractionMode('Comparison mode');
+    await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`);
     await wait(
       `!!document.querySelector('.paragraph')&&!document.querySelector('.reading-text-layer')`,
     );
@@ -326,7 +379,7 @@ export async function verifySearch(window) {
     );
   await enter('Mock translated');
   await wait(
-    `document.querySelector('.search-count').textContent.includes(' / ')&&!!document.querySelector('.search-highlight')`,
+    `document.querySelector('.search-count').textContent==='Found on 2 pages'&&!!document.querySelector('.search-highlight')`,
   );
   assert.equal(
     await evaluate(`document.querySelector('[aria-label="Search document text"]').placeholder`),
@@ -336,7 +389,7 @@ export async function verifySearch(window) {
   await wait(`document.querySelector('.search-count').textContent==='No matches'`);
   await enter('quieter way');
   await wait(
-    `document.querySelector('.search-count').textContent.includes(' / ')&&!!document.querySelector('.search-highlight')`,
+    `document.querySelector('.search-count').textContent==='Found on 1 pages'&&!!document.querySelector('.search-highlight')`,
   );
   assert.equal(
     await evaluate(`document.querySelector('[aria-label="Search document text"]').placeholder`),
@@ -362,5 +415,6 @@ export async function verifySearch(window) {
     'Search passed: translated matches, original matches, mode isolation, visible coordinate highlight, close and Find action.',
   );
   await (await import('./experience-smoke.mjs')).verifyExperience(window);
+  await mock.close();
   window.close();
 }

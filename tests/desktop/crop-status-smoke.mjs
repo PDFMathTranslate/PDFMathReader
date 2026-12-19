@@ -66,7 +66,7 @@ export async function verifyCropStatus(window) {
       const originalFetch = window.fetch.bind(window);
       const fixture = ${JSON.stringify(fixture)};
       const errorText = ${JSON.stringify(errorText)};
-      window.cropStatusSmoke = {layoutCalls: 0, layoutPending: 0, sampleCalls: 0};
+      window.cropStatusSmoke = {layoutCalls: 0, layoutPending: 0, sampleCalls: 0, taskStarted: 0};
       window.fetch = async (input, options) => {
         const url = new URL(String(input), location.href);
         if (url.pathname === '/sample.pdf') {
@@ -83,15 +83,24 @@ export async function verifyCropStatus(window) {
             version: 'smoke-fixture'
           }), {status: 200, headers: {'Content-Type': 'application/json'}});
         }
-        if (url.pathname === '/api/layout') {
+        if (url.pathname === '/api/reader-tasks' && options.method === 'POST') {
           window.cropStatusSmoke.layoutCalls += 1;
-          window.cropStatusSmoke.layoutPending += 1;
-          await new Promise(resolve => setTimeout(resolve, ${requestDelay}));
-          window.cropStatusSmoke.layoutPending -= 1;
-          return new Response(JSON.stringify({error: errorText}), {
-            status: 422,
-            headers: {'Content-Type': 'application/json'}
-          });
+          window.cropStatusSmoke.layoutPending = 1;
+          window.cropStatusSmoke.taskStarted = Date.now();
+          return new Response(JSON.stringify({id: 'crop'}), {status: 200, headers: {'Content-Type': 'application/json'}});
+        }
+        if (url.pathname === '/api/reader-tasks/crop') {
+          if (options.method === 'DELETE') {
+            return new Response(null, {status: 204});
+          }
+          const elapsed = Date.now() - window.cropStatusSmoke.taskStarted;
+          if (elapsed < ${requestDelay})
+            return new Response(JSON.stringify({id:'crop',state:'running',completed:0,total:1,pages:[{number:1,state:'running'}]}), {status:200,headers:{'Content-Type':'application/json'}});
+          window.cropStatusSmoke.layoutPending = 0;
+          return new Response(JSON.stringify({id:'crop',state:'failed',completed:0,total:1,pages:[{number:1,state:'failed',error:errorText}]}), {status:200,headers:{'Content-Type':'application/json'}});
+        }
+        if (url.pathname === '/api/reader-tasks/crop/pages/1') {
+          return new Response(JSON.stringify({error:errorText}), {status:422,headers:{'Content-Type':'application/json'}});
         }
         return originalFetch(input, options);
       };

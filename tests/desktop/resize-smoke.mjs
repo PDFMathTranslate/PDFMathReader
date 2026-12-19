@@ -3,7 +3,10 @@ import { Menu } from 'electron';
 import { PDFDocument } from 'pdf-lib';
 import { writeFile } from 'node:fs/promises';
 export async function verifyResize(window) {
-  const evaluate = (code) => window.webContents.executeJavaScript(code),
+  const evaluate = (code) =>
+      window.webContents.executeJavaScript(code).catch((error) => {
+        throw Error(`Resize script failed: ${code.slice(0, 220)} (${error.message})`);
+      }),
     pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function wait(code) {
     for (let i = 0; i < 100; i++) {
@@ -28,22 +31,27 @@ export async function verifyResize(window) {
     `(()=>{const d=new DataTransfer();d.items.add(new File([Uint8Array.from(atob(${JSON.stringify(encoded)}),c=>c.charCodeAt(0))],'Portrait and landscape.pdf',{type:'application/pdf'}));const input=document.querySelector('input[type=file]');input.files=d.files;input.dispatchEvent(new Event('change',{bubbles:true}));})()`,
   );
   await wait(`!!document.querySelector('.page canvas')?.width`);
+  await wait(`!document.querySelector('.sidebar-motion-enter-active')`);
   // CSS transparency must reach the native behind-window material.
   const glassLayers = await evaluate(
     `(()=>{const rail=document.querySelector('.sidebar');return [rail,...function*(node){while(node.parentElement){node=node.parentElement;yield node}}(rail)].map(e=>getComputedStyle(e).backgroundColor)})()`,
   );
+  // The rail carries a translucent tint; nothing behind it may paint.
+  const railAlpha = Number(glassLayers[0].match(/^rgba\(.*, ([\d.]+)\)$/)?.[1]);
+  assert.ok(railAlpha < 1, JSON.stringify(glassLayers));
   assert.ok(
-    glassLayers.every((color) => color === 'rgba(0, 0, 0, 0)'),
+    glassLayers.slice(1).every((color) => color === 'rgba(0, 0, 0, 0)'),
     JSON.stringify(glassLayers),
   );
   const railImage = await window.webContents.capturePage(),
     railSize = railImage.getSize(),
     railPixels = railImage.toBitmap(),
     railScale = railSize.width / window.getContentBounds().width;
-  assert.equal(
-    railPixels[(Math.floor(100 * railScale) * railSize.width + Math.floor(5 * railScale)) * 4 + 3],
-    0,
-    'Sidebar compositor must expose the native material',
+  const railPixelAlpha =
+    railPixels[(Math.floor(100 * railScale) * railSize.width + Math.floor(5 * railScale)) * 4 + 3];
+  assert.ok(
+    Math.abs(railPixelAlpha - railAlpha * 255) <= 2,
+    `Sidebar compositor must expose the native material: ${railPixelAlpha} for alpha ${railAlpha}`,
   );
   await wait(`!!document.querySelector('.thumbnail-highlight')`);
   await evaluate(`document.querySelector('[aria-label="Go to page 2"]').click();true`);
@@ -69,7 +77,7 @@ export async function verifyResize(window) {
     `document.querySelector('.title strong').textContent='A very long document filename with many words '.repeat(20);true`,
   );
   await wait(
-    `Array.from(document.querySelectorAll('.page canvas,.thumb canvas')).every(c=>{const p=c.getContext('2d').getImageData(Math.floor(c.width/2),Math.floor(c.height/2),1,1).data;return p[3]===255&&p[0]<50;})`,
+    `(()=>{const rendered=[...document.querySelectorAll('.page canvas,.thumb canvas')].filter(c=>c.width&&c.height);return rendered.filter(c=>c.closest('.thumb')).length===4&&rendered.some(c=>c.closest('.page'))&&rendered.every(c=>{const p=c.getContext('2d').getImageData(Math.floor(c.width/2),Math.floor(c.height/2),1,1).data;return p[3]===255&&p[0]<50;})})()`,
   );
   await evaluate(
     `window.fixtureBlankFrames=0;window.fixtureFrameCount=0;window.fixtureMonitor=true;function observeFrame(){if(!window.fixtureMonitor)return;for(const c of document.querySelectorAll('.page canvas,.thumb canvas')){if(!c.width||!c.height)continue;const pixel=c.getContext('2d').getImageData(Math.floor(c.width/2),Math.floor(c.height/2),1,1).data;if(pixel[3]<250||pixel[0]>50)window.fixtureBlankFrames++;}window.fixtureFrameCount++;requestAnimationFrame(observeFrame);}requestAnimationFrame(observeFrame);true`,
@@ -112,11 +120,13 @@ export async function verifyResize(window) {
   const marginResults = [];
   for (const direction of ['vertical', 'horizontal']) {
     menu.getMenuItemById('layout-' + direction).click();
+    // The auto-hiding header keeps its space above vertical pages only.
+    const headerInset = direction === 'vertical' ? 64 : 0;
     for (const columns of direction === 'vertical' ? [1, 2, 4] : [1]) {
       if (direction === 'vertical') menu.getMenuItemById('columns-' + columns).click();
-      await evaluate(
-        `document.querySelector('[aria-label="Fit ${direction === 'horizontal' ? 'height' : 'width'}"]').click();true`,
-      );
+      menu
+        .getMenuItemById(direction === 'horizontal' ? 'view-fit-height' : 'view-fit-width')
+        .click();
       await pause(450);
       await evaluate(
         `(()=>{const r=document.querySelector('.reader');r.scrollTop=0;r.scrollLeft=0;return true;})()`,
@@ -125,7 +135,7 @@ export async function verifyResize(window) {
       const before = await evaluate(
         `(()=>{const reader=document.querySelector('.reader'),layout=document.querySelector('.page-layout'),style=getComputedStyle(reader),gap=getComputedStyle(layout),first=document.querySelector('.page').getBoundingClientRect(),r=reader.getBoundingClientRect();return {padding:[style.paddingTop,style.paddingRight,style.paddingBottom,style.paddingLeft].map(parseFloat),gapX:parseFloat(gap.columnGap),gapY:parseFloat(gap.rowGap),top:first.top-r.top,left:first.left-r.left,pageHeights:[...document.querySelectorAll('.page')].map(p=>p.getBoundingClientRect().height),wrapHeights:[...document.querySelectorAll('.page-wrap')].map(p=>p.getBoundingClientRect().height),scrollWidth:reader.scrollWidth,scrollHeight:reader.scrollHeight,clientHeight:reader.clientHeight,offsetHeight:reader.offsetHeight,readerHeight:r.height};})()`,
       );
-      assert.equal(before.padding[0], 88);
+      assert.equal(before.padding[0], headerInset + 24);
       assert.equal(before.padding[1], before.padding[3]);
       assert.ok(before.padding.slice(1).every((value) => value >= 0 && value <= 24));
       assert.equal(before.gapX, 24);
@@ -168,7 +178,10 @@ export async function verifyResize(window) {
         `(()=>{const r=document.querySelector('.reader'),bounds=r.getBoundingClientRect(),page=[...document.querySelectorAll('.page')].at(-1).getBoundingClientRect();return {view:window.previewRenderDiagnostics().readingView,layout:document.querySelector('.page-layout').className,right:bounds.right-page.right,bottom:bounds.bottom-page.bottom,clientWidth:r.clientWidth,offsetWidth:r.offsetWidth,scrollLeft:r.scrollLeft,scrollWidth:r.scrollWidth,pageRight:page.right,readerRight:bounds.right,paddingRight:getComputedStyle(r).paddingRight};})()`,
       );
       assert.ok(Math.abs(end.right - 24) < 1, JSON.stringify({ direction, columns, end }));
-      assert.ok(Math.abs(end.bottom - (before.top - 64)) < 1, JSON.stringify({ before, end }));
+      assert.ok(
+        Math.abs(end.bottom - (before.top - headerInset)) < 1,
+        JSON.stringify({ before, end }),
+      );
       marginResults.push({
         direction,
         columns,
@@ -183,7 +196,7 @@ export async function verifyResize(window) {
   await pause(300);
   const results = [];
   for (const mode of ['width', 'height']) {
-    await evaluate(`document.querySelector('[aria-label="Fit ${mode}"]').click();true`);
+    menu.getMenuItemById('view-fit-' + mode).click();
     for (const [width, height] of [
       [720, 600],
       [900, 600],
@@ -193,7 +206,7 @@ export async function verifyResize(window) {
       window.setContentSize(width, height);
       await pause(400);
       const state = await evaluate(
-        `(()=>{const r=document.querySelector('.reader'),p=document.querySelector('.page').getBoundingClientRect(),s=getComputedStyle(r);return {actual:${mode === 'width' ? 'p.width' : 'p.height'},expected:${mode === 'width' ? 'r.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)' : 'r.clientHeight-parseFloat(s.paddingTop)-parseFloat(s.paddingBottom)'},selected:document.querySelector('[aria-label="Fit '+${JSON.stringify(mode)}+'"]')?.getAttribute('aria-pressed')};})()`,
+        `(()=>{const r=document.querySelector('.reader'),p=document.querySelector('.page').getBoundingClientRect(),s=getComputedStyle(r);return {actual:${mode === 'width' ? 'p.width' : 'p.height'},expected:${mode === 'width' ? 'r.clientWidth-parseFloat(s.paddingLeft)-parseFloat(s.paddingRight)' : 'r.clientHeight-parseFloat(s.paddingTop)-parseFloat(s.paddingBottom)'},fit:window.previewRenderDiagnostics().readingView.fit};})()`,
       );
       const header = await evaluate(
         `(()=>{const bar=document.querySelector('.toolbar'),tools=document.querySelector('.toolbar-actions'),title=document.querySelector('.title'),r=bar.getBoundingClientRect(),t=tools.getBoundingClientRect(),n=title.getBoundingClientRect();return {right:t.right,expected:r.right-parseFloat(getComputedStyle(bar).paddingRight),titleRight:n.right,toolsLeft:t.left,visible:Array.from(tools.children).every(e=>{const b=e.getBoundingClientRect();return b.width>0&&b.left>=t.left&&b.right<=r.right;}),trimmed:document.querySelector('.title strong').scrollWidth>document.querySelector('.title strong').clientWidth};})()`,
@@ -203,12 +216,12 @@ export async function verifyResize(window) {
       assert.equal(header.visible, true);
       assert.equal(header.trimmed, true);
       assert.ok(Math.abs(state.actual - state.expected) < 2, JSON.stringify(state));
-      assert.equal(state.selected, 'true');
+      assert.equal(state.fit, mode);
       assert.equal(window.isFocused(), false);
       results.push({ mode, width, height, ...state });
     }
   }
-  await evaluate(`document.querySelector('[aria-label="Zoom in"]').click();true`);
+  menu.getMenuItemById('view-zoom-in').click();
   await pause(250);
   const manual = await evaluate(`document.querySelector('.page').getBoundingClientRect().width`);
   window.setContentSize(1200, 850);

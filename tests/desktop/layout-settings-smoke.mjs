@@ -103,14 +103,31 @@ export async function verifyLayoutSettings(window) {
   await open();
   await wait(`!document.querySelector('.mac-mode-control').disabled`);
   await evaluate(
-    `[...document.querySelectorAll('.mac-mode-control button')].find(button=>button.textContent.trim()==='Fast').click()`,
+    `document.querySelector('.mac-mode-control [data-kernel-mode="pdf_math_fast"]').click()`,
   );
   await wait(`(async()=> (await window.previewPreferences.load()).engine==='pdf_math_fast')()`);
   await wait(
     `!!document.querySelector('.mac-mode-control')&&!document.querySelector('.mac-mode-control').disabled`,
   );
+  // The control is disabled again briefly while the kernel change settles.
+  for (let idle = 0, n = 0; idle < 10; n++) {
+    assert.ok(n < 200, 'The mode control never settled');
+    idle = (await evaluate(
+      `document.querySelector('.mac-mode-control [data-kernel-mode="pdf_math_fast"]')?.matches(':enabled')===true&&!document.querySelector('.mac-mode-control').disabled`,
+    ))
+      ? idle + 1
+      : 0;
+    await new Promise((resolve) => setTimeout(resolve, 60));
+  }
+  app.focus({ steal: true });
+  window.show();
+  window.focus();
+  window.webContents.focus();
   await evaluate(
-    `[...document.querySelectorAll('.mac-mode-control button')].find(button=>button.textContent.trim()==='Fast').focus()`,
+    `document.querySelector('.mac-mode-control [data-kernel-mode="pdf_math_fast"]').focus()`,
+  );
+  await wait(
+    `document.hasFocus()&&document.activeElement?.getAttribute('data-kernel-mode')==='pdf_math_fast'&&!document.querySelector('.mac-mode-control').disabled`,
   );
   window.webContents.sendInputEvent({ type: 'keyDown', keyCode: 'Right' });
   window.webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Right' });

@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict';
+import { startMockTranslation } from './mock-translation.mjs';
 export async function verifyQuickLinks(window) {
+  const mock = await startMockTranslation();
   const evaluate = (code) => window.webContents.executeJavaScript(code),
     pause = (ms) => new Promise((r) => setTimeout(r, ms));
   async function wait(code) {
@@ -7,8 +9,25 @@ export async function verifyQuickLinks(window) {
       if (await evaluate(code)) return;
       await pause(50);
     }
-    throw Error('Quick links timeout: ' + code);
+    throw Error('Quick links timeout: ' + code + ' requests=' + mock.requests.length);
   }
+  await evaluate(`window.previewCredentials.save('desktop-smoke-key')`);
+  await evaluate(
+    `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:{...${JSON.stringify(mock.values)},api_key:'desktop-'+'smoke-key'}})`,
+  );
+  await pause(150);
+  const preferences = {
+    automatic: true,
+    interactionMode: 'comparison',
+    translationServices: { pdf_inspector: { id: 'openai', values: mock.values } },
+  };
+  window.webContents.send('preferences:changed', preferences);
+  await evaluate(`window.previewPreferences.save(${JSON.stringify(preferences)})`);
+  await new Promise((resolve) => {
+    window.webContents.once('did-finish-load', resolve);
+    window.webContents.reload();
+  });
+  await wait('window.previewReady===true');
   await wait(
     `!![...document.querySelectorAll('button')].find(b=>b.textContent==='Try a sample document')`,
   );
@@ -80,5 +99,6 @@ export async function verifyQuickLinks(window) {
   console.log(
     'Quick links passed: creation, paired SF Symbols, both directions, original/translation switching, persistence across reload.',
   );
+  await mock.close();
   window.close();
 }

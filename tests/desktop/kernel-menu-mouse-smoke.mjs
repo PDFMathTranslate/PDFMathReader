@@ -11,6 +11,16 @@ export async function verifyKernelMenuMouse(window, createWindow) {
     throw Error('Kernel menu mouse timeout: ' + code);
   };
   await wait('window.previewReady');
+  // The kernel toolbar is an optional shortcut; enable it for this pointer test.
+  await run(
+    `window.previewPreferences.save({showKernelToolbarShortcut:true});location.reload();true`,
+  );
+  await wait('window.previewReady');
+  await run(
+    `Array.from(document.querySelectorAll('button')).find(b=>b.textContent==='Try a sample document')?.click()`,
+  );
+  await wait('document.querySelectorAll(".page").length>0');
+  await wait('!!document.querySelector(".toolbar-kernel .macvue-pop-up-button")');
   window.show();
   app.focus({ steal: true });
   window.focus();

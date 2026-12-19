@@ -32,7 +32,7 @@ export async function verifySettingsWorkspace(window) {
   };
   const visible = (selector) =>
     evaluate(
-      `(()=>{const e=document.querySelector(${JSON.stringify(selector)});return !!e&&e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0})()`,
+      `(()=>[...document.querySelectorAll(${JSON.stringify(selector)})].some(e=>e.getBoundingClientRect().width>0&&e.getBoundingClientRect().height>0))()`,
     );
   const searchSettings = async (text) => {
     await evaluate(
@@ -106,12 +106,14 @@ export async function verifySettingsWorkspace(window) {
   await searchSettings('');
   await category('general');
   assert.equal(await visible('[data-setting="restore-documents"]'), true);
+  assert.equal(await visible('[data-setting="reduce-padding"]'), true);
+  assert.equal(await visible('.mac-mode-control'), true);
   assert.equal(await visible('.appearance-section'), false);
   await evaluate(`document.querySelector('[aria-labelledby="restore-documents-label"]').click()`);
   await wait(`(async()=> (await window.previewPreferences.load()).restoreDocuments===false)()`);
   await category('performance');
   assert.equal(await visible('[data-setting="reduce-resource-usage"]'), true);
-  for (const id of ['reduce-motion', 'reduce-transparency', 'reduce-padding'])
+  for (const id of ['reduce-motion', 'reduce-transparency'])
     assert.equal(await visible(`[aria-labelledby="${id}-label"]`), true);
   assert.equal(await visible('.performance-cache'), true);
   assert.equal(
@@ -159,7 +161,7 @@ export async function verifySettingsWorkspace(window) {
   await evaluate(`document.querySelector('[aria-labelledby="reuse-translations-label"]').click()`);
   await wait(`(async()=> (await window.previewPreferences.load()).reuseTranslations===true)()`);
   await category('kernel');
-  assert.equal(await visible('.mac-mode-control'), true);
+  await wait("!!document.querySelector('.advanced-settings')");
   assert.equal(await evaluate(`!!document.querySelector('.kernel-navigation')`), false);
   assert.equal(await visible('.advanced-settings'), true);
   assert.equal(await evaluate(`document.querySelector('.advanced-settings').tagName`), 'SECTION');
@@ -246,7 +248,7 @@ export async function verifySettingsWorkspace(window) {
   );
   assert.equal(await evaluate(`!!document.querySelector('.legacy-settings-button')`), false);
   await wait(
-    `document.querySelector('.effective-translation-summary')?.textContent.includes('Inspector · OpenAI compatible · ')`,
+    `document.querySelector('.effective-translation-summary')?.textContent.includes('Ultra fast · OpenAI compatible · ')`,
   );
   await evaluate(`document.querySelector('.workspace-actions button').click()`);
   await wait(`!document.querySelector('.settings-workspace')`);
@@ -285,6 +287,10 @@ export async function verifyProviderHistory(window, createWindow) {
   };
   await wait(window, 'window.previewReady===true');
   const settings = await createWindow(null, null, window, 'providers');
+  await evaluate(
+    settings,
+    `document.querySelector('[data-settings-category="providers"]')?.click()`,
+  );
   await wait(
     settings,
     'window.previewReady===true&&!!document.querySelector("[data-provider-id=auto]")',
