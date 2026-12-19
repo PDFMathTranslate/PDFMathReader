@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "بيعرض أول جملة من كل فقرة طويلة تحت قسم الفهرس اللي هي فيه. بيقرا نص المستند لما الفهرس يكون مفتوح.",
   "annotations/strings.browser.page": "ص {page}",
   "annotations/strings.confirmDelete": "دوس تاني عشان تمسح",
-  "annotations/strings.originalHighlight": "التظليل الأصلي",
   "annotations/strings.placeholder": "اكتب تعليق…",
   "developer/strings.action.clearView": "امسح العرض",
   "developer/strings.action.copied": "اتنسخت التشخيصات",

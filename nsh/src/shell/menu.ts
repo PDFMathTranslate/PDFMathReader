@@ -64,7 +64,6 @@ import {
   closeTab,
   currentDocument,
   newTab,
-  notice,
   openFromLibrary,
   openFromPicker,
   openWindows,
@@ -100,6 +99,7 @@ import {
   settingsWindowFocused,
 } from './windows';
 import { t } from './strings';
+import { showToast } from './Toast';
 
 type MenuItems = Parameters<typeof Menu.setApplicationMenu>[0] & unknown[];
 
@@ -171,7 +171,7 @@ async function generateTableOfContents(): Promise<void> {
   if (!doc) return;
   if (!untracked(sidebarVisible)) toggleSidebar();
   const result = await generateContents(doc, await Pdf.outline(doc.id));
-  if (result === 'exists') notice.set(at('tocExists'));
+  if (result === 'exists') showToast(at('tocExists'), 3500);
 }
 
 /** The Edit menu: Electron's Preference, the text editing items and, while the page gallery

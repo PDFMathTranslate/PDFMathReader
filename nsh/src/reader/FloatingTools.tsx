@@ -65,12 +65,13 @@ const fieldStyle = () =>
 /** Shows the floating tools while the pages scroll and hides them a second after. */
 export function createToolsVisibility() {
   const visible = signal(false);
-  let held = false;
+  let hovered = false;
+  let focused = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const hideLater = () => {
     if (timer) clearTimeout(timer);
     timer = setTimeout(() => {
-      if (!held) visible.set(false);
+      if (!hovered && !focused) visible.set(false);
     }, HIDE_AFTER_MS);
   };
   return {
@@ -79,8 +80,11 @@ export function createToolsVisibility() {
       visible.set(true);
       hideLater();
     },
-    hold(value: boolean) {
-      held = value;
+    /** Keeps the tools while the pointer is over them or the focus is in them, as Electron's
+     * `holdNavigator`. */
+    hold(value: boolean, by: 'pointer' | 'focus') {
+      if (by === 'pointer') hovered = value;
+      else focused = value;
       if (value) visible.set(true);
       else hideLater();
     },
@@ -124,8 +128,10 @@ export function FloatingTools(props: {
   return (
     <View
       testID="floating-tools"
-      onMouseEnter={() => props.visibility.hold(true)}
-      onMouseLeave={() => props.visibility.hold(false)}
+      onMouseEnter={() => props.visibility.hold(true, 'pointer')}
+      onMouseLeave={() => props.visibility.hold(false, 'pointer')}
+      onFocusIn={() => props.visibility.hold(true, 'focus')}
+      onFocusOut={() => props.visibility.hold(false, 'focus')}
       class="absolute flex-row"
       style={{
         right: 22,

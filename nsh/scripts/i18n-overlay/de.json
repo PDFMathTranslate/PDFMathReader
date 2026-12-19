@@ -10,7 +10,6 @@
   "aids/strings.outlineTopicsHint": "Zeigt den ersten Satz jedes langen Absatzes unter dem zugehörigen Gliederungsabschnitt an. Liest den Dokumenttext, wenn die Gliederung geöffnet ist.",
   "annotations/strings.browser.page": "S. {page}",
   "annotations/strings.confirmDelete": "Zum Löschen erneut klicken",
-  "annotations/strings.originalHighlight": "Ursprüngliche Hervorhebung",
   "annotations/strings.placeholder": "Kommentar schreiben…",
   "developer/strings.action.clearView": "Ansicht leeren",
   "developer/strings.action.copied": "Diagnosedaten kopiert",

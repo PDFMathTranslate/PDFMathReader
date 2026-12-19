@@ -3,6 +3,7 @@ import type { PageSize } from 'pdf-native';
 import { editDocument, type SourcePage } from '../gallery/edits';
 import { activeTab, currentPage, notice } from '../session';
 import { menuText } from './menu-strings';
+import { showToast } from './Toast';
 
 let queue: Promise<void> = Promise.resolve();
 
@@ -34,7 +35,7 @@ async function rotate(): Promise<void> {
   }));
   try {
     const outcome = await editDocument(tab, doc, pages, [current], [current]);
-    if (outcome) notice.set(menuText('pageChangesSaved'));
+    if (outcome) showToast(menuText('pageChangesSaved'));
   } catch (error) {
     notice.set(error instanceof Error ? error.message : String(error));
   }
@@ -83,7 +84,7 @@ async function align(key: 'width' | 'height'): Promise<void> {
   const current = Math.min(untracked(currentPage), doc.pages.length - 1);
   try {
     const outcome = await editDocument(tab, doc, pages, [current], [current]);
-    if (outcome) notice.set(menuText('pageChangesSaved'));
+    if (outcome) showToast(menuText('pageChangesSaved'));
   } catch (error) {
     notice.set(error instanceof Error ? error.message : String(error));
   }

@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "Показывает первое предложение каждого длинного абзаца под разделом оглавления, к которому он относится. Текст документа читается, когда открыто оглавление.",
   "annotations/strings.browser.page": "с. {page}",
   "annotations/strings.confirmDelete": "Нажмите ещё раз, чтобы удалить",
-  "annotations/strings.originalHighlight": "Исходное выделение",
   "annotations/strings.placeholder": "Напишите комментарий…",
   "developer/strings.action.clearView": "Очистить вид",
   "developer/strings.action.copied": "Диагностика скопирована",

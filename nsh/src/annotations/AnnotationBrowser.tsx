@@ -16,9 +16,10 @@ import { createFocusGroup } from '../shell/focus-group';
 import { DatePicker, Input } from 'nsh/base';
 import { Menu } from 'nsh/desktop';
 import type { OutlineItem, PdfInfo } from 'pdf-native';
-import { goToPage, notice } from '../session';
+import { showToast } from '../shell/Toast';
 import { chrome, colors } from '../shell/theme';
 import { symbols } from '../shell/symbols';
+import { confirmAnnotationDelete } from '../shell/text-actions';
 import { popupGlassMenu } from '../ui-glass';
 import {
   annotationSections,
@@ -29,6 +30,7 @@ import {
   oneLine,
 } from './browser';
 import { type Annotation, annotations, HIGHLIGHT_COLORS, removeAnnotation } from './state';
+import { locateAnnotation } from './locate';
 import { strings } from './strings';
 
 /** The browser's search and filters, kept while the app runs so switching sidebar tabs keeps
@@ -391,9 +393,6 @@ type Row =
 /** ↑ and ↓ between the focused annotation and its neighbours, as Electron's `sidebarKeyboard`. */
 const itemArrows = createFocusGroup();
 
-/** Goes to where annotation `item` is. */
-const openItem = (item: Annotation) => goToPage(item.page, item.rects[0]?.y);
-
 function ItemRow(props: {
   item: Annotation;
   index: () => number;
@@ -407,7 +406,7 @@ function ItemRow(props: {
   cleanup(() => itemArrows.release(untracked(props.index), node));
   const open = () => {
     node?.focus();
-    openItem(props.item);
+    locateAnnotation(props.item);
   };
   const menu = (at: { x: number; y: number }) =>
     popupGlassMenu(
@@ -417,13 +416,16 @@ function ItemRow(props: {
           testID: 'annotation-browser-copy',
           onSelect: () => {
             const value = [props.item.text, props.item.comment].filter(Boolean).join('\n\n');
-            void Clipboard.writeText(value).then(() => notice.set(words.browser.copied));
+            void Clipboard.writeText(value).then(() => showToast(words.browser.copied, 3000));
           },
         },
         {
           label: words.deleteItem,
           testID: 'annotation-browser-delete',
-          onSelect: () => removeAnnotation(props.item.id),
+          onSelect: () =>
+            void confirmAnnotationDelete(props.item.kind).then((confirmed) => {
+              if (confirmed) removeAnnotation(props.item.id);
+            }),
         },
       ],
       at,
@@ -438,7 +440,7 @@ function ItemRow(props: {
         itemArrows.register(untracked(props.index), view);
       }}
       {...itemArrows.focusHandlers(props.index, props.count, (target) =>
-        openItem(props.itemAt(target)),
+        locateAnnotation(props.itemAt(target)),
       )}
       accessibilityLabel={`${text() || comment()} · ${words.browser.page.replace('{page}', String(props.item.page + 1))}`}
       onPress={open}

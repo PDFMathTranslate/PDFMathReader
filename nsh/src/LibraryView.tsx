@@ -35,6 +35,7 @@ import recentGrid from '../assets/symbols/recent-grid.svg';
 import recentList from '../assets/symbols/recent-list.svg';
 import { openTranslationStatus } from './translation/commands';
 import { Icon, IconButton } from './ui';
+import { showToast } from './shell/Toast';
 
 /** Electron's Recents gallery (`.recent-document`): a first page 182 points tall (132 wide for a
  * placeholder) on a card with an 8-point inset, a 1-point edge and 10-point corners, 18 points
@@ -149,7 +150,7 @@ function openEntryMenu(entry: LibraryEntry, at: { x: number; y: number }) {
 async function clearTranslationCache(id: string): Promise<void> {
   try {
     await clearDocumentCache(await backendDocument(id));
-    notice.set(menuText('cacheCleared'));
+    showToast(menuText('cacheCleared'));
   } catch (error) {
     notice.set(errorMessage(error));
   }
@@ -248,6 +249,8 @@ function Gallery() {
             <View
               role="button"
               testID={`recent-${entry.id}`}
+              focusable
+              tooltip={documentTitle(entry.title)}
               accessibilityLabel={t('openDocument', { name: entry.title })}
               onPress={() => void openFromLibrary(entry.id)}
               onContextMenu={(event) => openEntryMenu(entry, event.pagePosition)}
@@ -295,6 +298,12 @@ function RecentList() {
       <Each of={library()} key={(entry) => entry.id}>
         {(entry) => (
           <View
+            role="button"
+            testID={`recent-row-${entry().id}`}
+            focusable
+            tooltip={documentTitle(entry().title)}
+            accessibilityLabel={t('openDocument', { name: entry().title })}
+            onPress={() => void openFromLibrary(entry().id)}
             class="flex-row items-center"
             hoverStyle={{ backgroundColor: chrome.raised, borderColor: colors.accent }}
             onContextMenu={(event) => openEntryMenu(entry(), event.pagePosition)}
@@ -311,13 +320,7 @@ function RecentList() {
             }}
           >
             <Cover entry={entry()} small />
-            <View
-              role="button"
-              accessibilityLabel={t('openDocument', { name: entry().title })}
-              onPress={() => void openFromLibrary(entry().id)}
-              class="flex-1"
-              style={{ gap: 1 }}
-            >
+            <View class="flex-1" style={{ gap: 1 }}>
               <Text
                 class="truncate"
                 style={{ fontSize: 13, fontWeight: '500', color: colors.text }}

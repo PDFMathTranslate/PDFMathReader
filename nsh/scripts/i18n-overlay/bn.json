@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "প্রতিটি দীর্ঘ অনুচ্ছেদের প্রথম বাক্য রূপরেখার সংশ্লিষ্ট অংশের নিচে দেখায়। রূপরেখা খোলা থাকলে নথির লেখা পড়ে।",
   "annotations/strings.browser.page": "পৃ. {page}",
   "annotations/strings.confirmDelete": "মুছতে আবার ক্লিক করুন",
-  "annotations/strings.originalHighlight": "মূল হাইলাইট",
   "annotations/strings.placeholder": "মন্তব্য লিখুন…",
   "developer/strings.action.clearView": "দৃশ্য মুছুন",
   "developer/strings.action.copied": "ডায়াগনস্টিকস কপি হয়েছে",

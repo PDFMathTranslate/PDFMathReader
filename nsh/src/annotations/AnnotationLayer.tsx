@@ -18,7 +18,8 @@ import { pageColor } from '../reader/PageView';
 import { preferences } from '../settings/preferences';
 import type { PageGeometry, PageLayerProps } from '../reader/types';
 import { compactRect, compactY, expandY } from '../translation/compaction';
-import { dragNearEdge } from '../session';
+import { dragNearEdge, notice } from '../session';
+import { showToast } from '../shell/Toast';
 import { openQuickGlossary } from '../translation/commands';
 import { pageTranslation } from '../translation/scheduler';
 import { type ParagraphDetail, selectedParagraph, shownParagraphs } from '../translation/state';
@@ -65,17 +66,33 @@ import {
   type Box,
   type PreparedText,
 } from './geometry';
+import {
+  dragAnnotation,
+  dropAnnotation,
+  ERASE_MS,
+  ERASE_NOTE_MS,
+  eraseAnnotation,
+  type Erasing,
+  erasing,
+  focusAnnotation,
+  focusedAnnotation,
+  holdAnnotation,
+  holdingAnnotation,
+  pressDelete,
+  tether,
+  tetherStyle,
+} from './gesture';
 import { HighlightToolbar } from './HighlightToolbar';
+import { activateAnnotation } from './locate';
 import bubble from './icons/bubble.svg';
 import {
   annotations,
   annotationsVisible,
   commentEditor,
   commentReader,
-  findAnnotation,
+  editedAnnotation,
   freshHighlights,
   loadAnnotations,
-  removeAnnotation,
   selection,
   setSelectionReader,
   toolbar,
@@ -87,6 +104,7 @@ import { strings } from './strings';
 import { blockAt, prepareTranslation, type TranslatedText } from './translated-text';
 
 const SELECTION_COLOR = '#007aff';
+const COMMENT_LINES = '#9b9b9b';
 const CLICK_MS = 450;
 const CLICK_SLOP = 5;
 const DRAG_SLOP = 3;
@@ -124,20 +142,41 @@ function measure(text: string, font: string): number {
   return width;
 }
 
-/** One highlight's line boxes, wiping in left to right when just made; placed where the page's
- * cuts (translation_flow's paragraph gap compaction) leave its lines. */
+/** Copies `text` and shows what was copied in the toast, as Electron's `confirmCopy`. */
+function copyWithToast(text: string): void {
+  const preview = text.replace(/\s+/g, ' ').trim();
+  if (!preview) return;
+  void Clipboard.writeText(text).then(
+    () => showToast(`${strings().browser.copied}\n${preview.slice(0, 160)}`),
+    () => undefined,
+  );
+}
+
+/** One annotation's line boxes, wiping in left to right when just made and out right to left, the
+ * last line first, when just removed (`erased`); placed where the page's cuts (translation_flow's
+ * paragraph gap compaction) leave its lines. A dragged one follows the pointer on its tether. A
+ * comment's lines are gray, as Electron's `.annotation-comment-highlight`. */
 function HighlightMark(props: {
   annotation: () => Annotation;
   scale: () => number;
   page: () => PageGeometry;
+  erased?: Erasing;
 }) {
-  const fresh = freshHighlights.delete(props.annotation().id);
+  const { erased } = props;
+  const fresh = !erased && freshHighlights.delete(props.annotation().id);
+  const comment = () => props.annotation().kind === 'comment';
+  const pull = () => {
+    if (erased) return erased.tether;
+    const current = tether();
+    return current?.id === props.annotation().id ? current : null;
+  };
   const shapes = () =>
     highlightShapes(
       props.annotation().rects.map((rect) => compactRect(props.page(), rect)),
       props.scale(),
     );
   const timings = wipeTimings(shapes().map((shape) => shape.width));
+  const lineShare = props.annotation().comment.trim() ? 1 - ERASE_NOTE_MS / ERASE_MS : 1;
   return (
     <Each of={shapes()} key="index">
       {(shape, index) => {
@@ -150,9 +189,17 @@ function HighlightMark(props: {
             easing: 'linear',
           });
         }
+        if (erased) {
+          const timing = timings[index()] ?? { delay: 0, duration: 0 };
+          void offset.timing(-shape().width, {
+            duration: Math.max(timing.duration * lineShare, 1),
+            delay: (ERASE_MS - timing.delay - timing.duration) * lineShare,
+            easing: 'linear',
+          });
+        }
         return (
           <View
-            testID="highlight"
+            testID={erased ? 'highlight-erasing' : 'highlight'}
             style={{
               position: 'absolute',
               left: shape().x,
@@ -162,6 +209,7 @@ function HighlightMark(props: {
               borderRadius: 6,
               overflow: 'hidden',
               pointerEvents: 'none',
+              ...tetherStyle(pull(), shape()),
             }}
           >
             <View
@@ -171,8 +219,8 @@ function HighlightMark(props: {
                 top: 0,
                 right: 0,
                 bottom: 0,
-                backgroundColor: pageColor(props.annotation().color),
-                opacity: 0.42,
+                backgroundColor: pageColor(comment() ? COMMENT_LINES : props.annotation().color),
+                opacity: comment() ? 0.24 : 0.42,
                 translate: [offset, 0],
               }}
             />
@@ -184,12 +232,21 @@ function HighlightMark(props: {
 }
 
 /** A comment's marker on the margin rail, a round glass button as the Electron app's
- * `.annotation-note`; pressing it shows the comment. */
+ * `.annotation-note`; pressing it shows the comment (a highlight's in its toolbar), and it drags
+ * as the lines do. */
 function CommentMarker(props: {
   annotation: () => Annotation;
   at: () => { x: number; y: number };
 }) {
+  const box = () => ({ ...props.at(), width: MARKER_SIZE, height: MARKER_SIZE });
+  /** Set while a removed annotation wipes away: the marker goes last. */
+  const erased = () => erasing().find((entry) => entry.annotation.id === props.annotation().id);
+  const pull = () => {
+    const current = erased()?.tether ?? tether();
+    return current?.id === props.annotation().id ? current : null;
+  };
   let marker: ViewRef | undefined;
+  let dragged = false;
   const reading = presence(
     () => (commentReader() === props.annotation().id ? props.annotation : null),
     POPOVER_MS,
@@ -201,9 +258,27 @@ function CommentMarker(props: {
       role="button"
       accessibilityLabel={strings().comment}
       onPress={() => {
-        toolbar.set(null);
-        commentReader.set(props.annotation().id);
+        if (!dragged) activateAnnotation(props.annotation());
       }}
+      onStartShouldSetResponder={() => true}
+      onResponderGrant={(event) => {
+        dragged = false;
+        const at = untracked(props.at);
+        holdAnnotation(
+          untracked(props.annotation).id,
+          { x: at.x + event.locationX, y: at.y + event.locationY },
+          event.pageX,
+          event.pageY,
+        );
+        return true;
+      }}
+      onResponderMove={(event) => dragAnnotation(event.pageX, event.pageY)}
+      onResponderRelease={() => {
+        dragged = !dropAnnotation();
+        if (!dragged) activateAnnotation(untracked(props.annotation));
+      }}
+      onResponderTerminationRequest={() => false}
+      onResponderTerminate={() => dropAnnotation(true)}
       style={{
         position: 'absolute',
         left: props.at().x,
@@ -213,8 +288,14 @@ function CommentMarker(props: {
         ...glassStyle('marker'),
         alignItems: 'center',
         justifyContent: 'center',
+        ...tetherStyle(pull(), box()),
+        opacity: erased() ? 0 : 1,
+        pointerEvents: erased() ? 'none' : 'auto',
+        transitionProperty: 'opacity',
+        transitionDuration: `${erased() ? ERASE_NOTE_MS : 0}ms`,
+        transitionDelay: `${erased() ? ERASE_MS - ERASE_NOTE_MS : 0}ms`,
       }}
-      hoverStyle={{ backgroundColor: overlayGlass.hover }}
+      hoverStyle={{ opacity: erased() ? 0 : 0.92 }}
     >
       <Image src={bubble} style={{ width: 18, height: 18, tintColor: overlayGlass.text }} />
       <If when={reading.value() && marker}>
@@ -267,8 +348,8 @@ export function AnnotationLayer(props: PageLayerProps) {
   );
   /** Highlights drawn now: one on a translation while its paragraph shows
    * that translation, one on the page's text while no translation hides it. */
-  const drawn = computed(() =>
-    items().filter((item) => {
+  const onView = (list: Annotation[]) =>
+    list.filter((item) => {
       if (item.origin === 'translation')
         return shown().some(
           (paragraph) => paragraph.id === item.blockId && paragraph.language === item.language,
@@ -278,8 +359,16 @@ export function AnnotationLayer(props: PageLayerProps) {
         !hidden.length ||
         !item.rects.every((rect) => hits(hidden, rect.x + rect.width / 2, rect.y + rect.height / 2))
       );
-    }),
-  );
+    });
+  const drawn = computed(() => onView(items()));
+  /** Removed annotations whose marks are wiping away here. */
+  const erased = computed(() => {
+    const here = erasing().filter(
+      (entry) => entry.docId === docId() && entry.annotation.page === index(),
+    );
+    const shownHere = onView(here.map((entry) => entry.annotation));
+    return here.filter((entry) => shownHere.includes(entry.annotation));
+  });
 
   const ownSelection = () => {
     const current = selection();
@@ -302,7 +391,7 @@ export function AnnotationLayer(props: PageLayerProps) {
     return target && target.docId === docId() && target.page === index() ? target : null;
   };
   const editing = () => {
-    const annotation = findAnnotation(commentEditor());
+    const annotation = editedAnnotation();
     return annotation && annotation.page === index() && annotations().docId === docId()
       ? annotation
       : undefined;
@@ -341,25 +430,26 @@ export function AnnotationLayer(props: PageLayerProps) {
     if (ownSelection()) setSelectionReader(textOfSelection);
   });
 
-  const copySelection = () => {
-    const text = textOfSelection();
-    if (text) void Clipboard.writeText(text).catch(() => undefined);
-  };
+  const copySelection = () => copyWithToast(textOfSelection());
+
+  /** The focused annotation, when it is on this page: Delete twice removes it, and ⌘C copies its
+   * text (or its comment) while no text is selected, as Electron's `key` and `copyFocused`. */
+  const focused = () =>
+    annotationsShown() ? items().find((item) => item.id === focusedAnnotation()) : undefined;
+  effect(() => {
+    if (!annotationsShown() || !items().length || editedAnnotation()) return;
+    return keymap.bind({ backspace: pressDelete, delete: pressDelete }, { when: 'notEditing' });
+  });
+  effect(() => {
+    const item = focused();
+    if (!item || selectionRange() || editedAnnotation()) return;
+    return keymap.bind('mod+c', () => copyWithToast((item.text || item.comment).trim()), {
+      when: 'notEditing',
+    });
+  });
 
   const highlightAt = (x: number, y: number) =>
     [...drawn()].reverse().find((item) => hits(item.rects, x, y, 2));
-
-  const openForHighlight = (annotation: Annotation) => {
-    selection.set(null);
-    commentReader.set(null);
-    toolbar.set({
-      docId: docId(),
-      page: index(),
-      rects: annotation.rects,
-      text: annotation.text,
-      highlightId: annotation.id,
-    });
-  };
 
   const openForSelection = () => {
     const range = selectionRange();
@@ -428,9 +518,16 @@ export function AnnotationLayer(props: PageLayerProps) {
     press = { x: event.locationX, y: event.locationY, time: now, count };
     beforePress = ownSelection();
     dragged = false;
+    notice.set(null);
+    const point = pointOf(event);
+    const hit = annotationsShown() ? highlightAt(point.x, point.y) : undefined;
+    if (hit && !event.modifiers?.shift) {
+      holdAnnotation(hit.id, { x: event.locationX, y: event.locationY }, event.pageX, event.pageY);
+      return true;
+    }
+    focusAnnotation(null);
     toolbar.set(null);
     commentReader.set(null);
-    const point = pointOf(event);
     const surface = surfaceAt(point) === 'translation' ? ('translation' as const) : undefined;
     const text = surface ? translatedText() : sourceText();
     if (!text) return true;
@@ -453,6 +550,10 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
 
   const onMove = (event: GestureResponderEvent) => {
+    if (holdingAnnotation()) {
+      dragAnnotation(event.pageX, event.pageY);
+      return;
+    }
     const text = activeText();
     if (!text) return;
     if (
@@ -477,7 +578,7 @@ export function AnnotationLayer(props: PageLayerProps) {
   const click = (point: { x: number; y: number }) => {
     const hit = annotationsShown() ? highlightAt(point.x, point.y) : undefined;
     selection.set(null);
-    if (hit) openForHighlight(hit);
+    if (hit) activateAnnotation(hit);
     else toolbar.set(null);
   };
 
@@ -488,6 +589,10 @@ export function AnnotationLayer(props: PageLayerProps) {
 
   const onRelease = (event: GestureResponderEvent) => {
     dragNearEdge(null);
+    if (holdingAnnotation() && !dropAnnotation()) {
+      dragged = true;
+      return;
+    }
     if (!dragged) {
       click(pointOf(event));
       return;
@@ -514,7 +619,11 @@ export function AnnotationLayer(props: PageLayerProps) {
       {
         label: textActionLabel('copy'),
         testID: 'menu-copy',
-        onSelect: () => void Clipboard.writeText(text).catch(() => undefined),
+        onSelect: () =>
+          void Clipboard.writeText(text).then(
+            () => showToast(strings().browser.copied, 3000),
+            () => undefined,
+          ),
       },
       {
         label: textActionLabel('share'),
@@ -570,7 +679,7 @@ export function AnnotationLayer(props: PageLayerProps) {
         testID: 'menu-delete',
         onSelect: () =>
           void confirmAnnotationDelete(hit.kind).then((confirmed) => {
-            if (confirmed) removeAnnotation(hit.id);
+            if (confirmed) eraseAnnotation(hit.id);
           }),
       },
     ];
@@ -696,7 +805,9 @@ export function AnnotationLayer(props: PageLayerProps) {
   };
 
   const commented = computed(() =>
-    items().filter((item) => item.comment.trim() && item.rects.length),
+    [...items(), ...erased().map((entry) => entry.annotation)].filter(
+      (item) => item.comment.trim() && item.rects.length,
+    ),
   );
   const markers = computed(() =>
     markerPositions(
@@ -725,6 +836,16 @@ export function AnnotationLayer(props: PageLayerProps) {
         <View class="absolute inset-0" style={{ pointerEvents: 'none' }}>
           <Each of={drawn()} key={(item) => `${item.id}:${item.color}`}>
             {(item) => <HighlightMark annotation={item} scale={scale} page={page} />}
+          </Each>
+          <Each of={erased()} key={(entry) => entry.annotation.id}>
+            {(entry) => (
+              <HighlightMark
+                annotation={() => entry().annotation}
+                scale={scale}
+                page={page}
+                erased={entry()}
+              />
+            )}
           </Each>
         </View>
       </If>
@@ -755,7 +876,10 @@ export function AnnotationLayer(props: PageLayerProps) {
         onResponderMove={onMove}
         onResponderRelease={onRelease}
         onResponderTerminationRequest={() => false}
-        onResponderTerminate={() => dragNearEdge(null)}
+        onResponderTerminate={() => {
+          dragNearEdge(null);
+          dropAnnotation(true);
+        }}
         onContextMenu={onContextMenu}
       />
       <If when={anchorBox() && compactRect(page(), anchorBox()!)}>

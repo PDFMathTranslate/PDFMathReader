@@ -10,7 +10,6 @@
   "aids/strings.outlineTopicsHint": "長い段落の最初の文を、その段落を含む目次の項目の下に一覧表示します。目次を開いたときに文書のテキストを読み込みます。",
   "annotations/strings.browser.page": "{page} ページ",
   "annotations/strings.confirmDelete": "もう一度クリックして削除",
-  "annotations/strings.originalHighlight": "元のハイライト",
   "annotations/strings.placeholder": "コメントを書く…",
   "developer/strings.action.clearView": "表示を消去",
   "developer/strings.action.copied": "診断情報をコピーしました",

@@ -5,14 +5,14 @@ import { uiLanguage } from '../shell/strings';
 import { colors, overlayGlass } from '../shell/theme';
 import { glassStyle, popoverIn, popoverOut } from '../ui-glass';
 import {
-  commentDrafts,
   commentEditor,
   commentReader,
-  findAnnotation,
-  setCommentDraft,
-  updateAnnotation,
+  newComment,
+  selection,
+  writeComment,
   type Annotation,
 } from './state';
+import { focusAnnotation } from './gesture';
 import { strings } from './strings';
 
 /** A comment popover's glass panel, read in JSX so that it follows the appearance. */
@@ -35,6 +35,7 @@ function PanelButton(props: {
   testID: string;
   label: string;
   primary?: boolean;
+  disabled?: boolean;
   onPress: () => void;
 }) {
   return (
@@ -42,8 +43,10 @@ function PanelButton(props: {
       testID={props.testID}
       role="button"
       accessibilityLabel={props.label}
-      onPress={props.onPress}
+      accessibilityState={{ disabled: props.disabled }}
+      onPress={() => !props.disabled && props.onPress()}
       style={{
+        opacity: props.disabled ? 0.5 : 1,
         paddingHorizontal: 12,
         paddingVertical: 5,
         borderRadius: 8,
@@ -57,20 +60,24 @@ function PanelButton(props: {
   );
 }
 
-/** Edits a highlight's comment: Save or ⌘Enter keeps it, Close or Escape
- * leaves it; what is typed is kept as a draft, across launches, until then. */
+/** Edits a highlight's comment or writes a new one, saved as it is typed as in Electron: Save or
+ * ⌘Enter also drops the selection and focuses the annotation, Close or Escape only closes. */
 export function CommentEditor(props: {
   annotation: () => Annotation;
   anchor: () => ViewRef;
   closing: () => boolean;
 }) {
   const id = props.annotation().id;
-  const draft = signal(commentDrafts.get(id) ?? props.annotation().comment);
-  const close = () => commentEditor.set(null);
+  const draft = signal(props.annotation().comment);
+  const close = () => {
+    commentEditor.set(null);
+    newComment.set(null);
+  };
   const save = () => {
-    if (!findAnnotation(id)) return close();
-    updateAnnotation(id, { comment: draft().trim() });
-    setCommentDraft(id, null);
+    if (!untracked(draft).trim()) return;
+    writeComment(id, untracked(draft));
+    focusAnnotation(id);
+    selection.set(null);
     close();
   };
   const motion = popoverMotion(props.closing, 'bottom');
@@ -102,7 +109,7 @@ export function CommentEditor(props: {
           placeholder={strings().placeholder}
           onChange={(event) => {
             draft.set(event.value);
-            setCommentDraft(id, event.value === findAnnotation(id)?.comment ? null : event.value);
+            writeComment(id, event.value);
           }}
           style={{
             minHeight: 110,
@@ -117,7 +124,13 @@ export function CommentEditor(props: {
         />
         <View style={{ flexDirection: 'row', justifyContent: 'flex-end', gap: 8 }}>
           <PanelButton testID="comment-close" label={strings().close} onPress={close} />
-          <PanelButton testID="comment-save" label={strings().save} primary onPress={save} />
+          <PanelButton
+            testID="comment-save"
+            label={strings().save}
+            primary
+            disabled={!draft().trim()}
+            onPress={save}
+          />
         </View>
       </View>
     </Overlay>
@@ -131,6 +144,13 @@ export function CommentReader(props: {
   closing: () => boolean;
 }) {
   const close = () => commentReader.set(null);
+  const title = () => {
+    const { annotationTitle, comment, browser } = strings();
+    const { origin, kind } = props.annotation();
+    return annotationTitle
+      .replace('{origin}', origin === 'translation' ? browser.translation : browser.source)
+      .replace('{kind}', kind === 'comment' ? comment : browser.highlight);
+  };
   const date = () => {
     const annotation = props.annotation();
     if (annotation.dateUnknown && !annotation.modifiedAt) return strings().browser.unknownDate;
@@ -153,9 +173,7 @@ export function CommentReader(props: {
       onPressOutside={close}
     >
       <View testID="comment-reader" style={{ ...panelStyle(), ...motion.style }}>
-        <Text style={{ fontSize: 13, fontWeight: '600', color: overlayGlass.text }}>
-          {strings().originalHighlight}
-        </Text>
+        <Text style={{ fontSize: 13, fontWeight: '600', color: overlayGlass.text }}>{title()}</Text>
         <Text style={{ fontSize: 13, color: overlayGlass.text }}>
           {props.annotation().comment.trim() || props.annotation().text}
         </Text>

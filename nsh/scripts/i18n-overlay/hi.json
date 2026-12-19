@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "हर लंबे अनुच्छेद का पहला वाक्य रूपरेखा के उसी खंड के नीचे दिखाता है जिसमें वह है। रूपरेखा खुली होने पर दस्तावेज़ का पाठ पढ़ता है।",
   "annotations/strings.browser.page": "पृ. {page}",
   "annotations/strings.confirmDelete": "हटाने के लिए फिर क्लिक करें",
-  "annotations/strings.originalHighlight": "मूल हाइलाइट",
   "annotations/strings.placeholder": "टिप्पणी लिखें…",
   "developer/strings.action.clearView": "दृश्य साफ़ करें",
   "developer/strings.action.copied": "निदान कॉपी किया गया",

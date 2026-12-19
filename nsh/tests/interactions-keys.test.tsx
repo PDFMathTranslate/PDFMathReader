@@ -92,3 +92,16 @@ test('↑ ↓ Home End move through the settings categories, as Electron’s nav
   await app.keyboard.press('up');
   expect(selected('about')).toBe(true);
 });
+
+test('a page opened from the sidebar offers the way back, which ⌘⌫ takes', async () => {
+  const app = await openPaper();
+  if (!app.layout('id:thumbnail-1')) await app.press('id:sidebar-toggle');
+  await app.waitFor('id:thumbnail-3', { timeout: 5000 });
+  await app.press('id:thumbnail-3');
+  await app.wait(400);
+  expect(app.accessibility('id:thumbnail-3')!.selected).toBe(true);
+  expect(app.texts()).toContain('Return to page 1');
+  await app.keyboard.press('mod+backspace');
+  await app.wait(400);
+  expect(app.accessibility('id:thumbnail-1')!.selected).toBe(true);
+});

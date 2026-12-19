@@ -1,6 +1,7 @@
 import { computed, signal, type Signal, untracked } from 'nsh';
 import {
   activeTab,
+  goToPage,
   pageScale,
   readingView,
   type ReadingView,
@@ -104,6 +105,11 @@ export function dropReturn(): void {
 export function jumpWithReturn(target: number, jump: () => void): void {
   if (!recordJump(target)) return;
   jump();
+}
+
+/** Electron's `navigateFromSidebar`: the top of page `target`, with the way back offered. */
+export function goToPageFromSidebar(target: number): void {
+  jumpWithReturn(target, () => goToPage(target));
 }
 
 /** Electron's `returnFromReference` (⌘⌫ and the capsule): back to where the latest jump left. */

@@ -5,6 +5,7 @@ import { Pdf } from 'pdf-native';
 import { AnnotationLayer } from '../src/annotations/AnnotationLayer';
 import { annotationsVisible, hasAnnotations } from '../src/annotations/state';
 import type { PageGeometry } from '../src/reader/types';
+import { Toast } from '../src/shell/Toast';
 import { samplePdf } from './sample-pdf';
 
 /** Page 1 of a generated paper at scale 1 with the annotation layer over
@@ -76,6 +77,7 @@ function Harness() {
         <Text testID="has-annotations">{hasAnnotations() ? 'has' : 'none'}</Text>
       </View>
       <Page />
+      <Toast />
     </View>
   );
 }

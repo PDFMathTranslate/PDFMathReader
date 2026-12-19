@@ -14,7 +14,6 @@
   "annotations/strings.browser.page": "p. {page}",
   "annotations/strings.confirmDelete": "Click again to delete am",
   "annotations/strings.copy": "Copy",
-  "annotations/strings.originalHighlight": "Original highlight",
   "annotations/strings.placeholder": "Write comment…",
   "developer/strings.action.clearView": "Clear wetin dey show",
   "developer/strings.action.copied": "Diagnostics don copy",

@@ -19,6 +19,7 @@ import {
 } from '../session';
 import { dropReturn, recordSearchReturn, referenceReturn, returnFromReference } from './history';
 import { navText } from './strings';
+import { showToast } from '../shell/Toast';
 
 /** A box on a page, in page points from its top-left corner. */
 export interface PageBox {
@@ -489,7 +490,7 @@ export async function createQuickLink(): Promise<void> {
       await storeQuickLinks(doc.id, untracked(list));
     } catch {
       list.update((links) => links.filter((other) => other.id !== link.id));
-      notice.set(navText('quickLinkSaveFailed'));
+      showToast(navText('quickLinkSaveFailed'));
       return;
     }
   }

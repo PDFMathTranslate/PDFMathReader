@@ -1,5 +1,5 @@
 import process from 'process';
-import { createMotion, effect, mount, Text, untracked, View } from 'nsh';
+import { createMotion, effect, keymap, mount, Text, untracked, View } from 'nsh';
 import { Application, focusedWindow, Window } from 'nsh/desktop';
 import { Pdf } from 'pdf-native';
 import type { PdfInfo } from 'pdf-native';
@@ -27,6 +27,7 @@ import {
   notice,
   openPaths,
   openWindows,
+  searchOpen,
   settingsOpen,
   type Tab,
   windowClosed,
@@ -152,6 +153,18 @@ function TabContent() {
 
 function App() {
   effect(applicationMenu);
+  /** Escape closes the error banner and an open search, as Electron's `dismissPopovers`. */
+  effect(() => {
+    if (!notice()) return;
+    return keymap.bind(
+      'escape',
+      () => {
+        notice.set(null);
+        if (untracked(searchOpen)) searchOpen.set(false);
+      },
+      { when: 'always' },
+    );
+  });
   effect(() => {
     const doc = currentDocument();
     if (doc) void refreshPdfApplications(doc.id);
@@ -225,7 +238,10 @@ mount(() => (
         controls: immersiveHeaderHidden() ? 'app' : 'system',
       }}
       open={mainWindowOpen()}
-      onFocusChange={({ focused }) => windowFocused('main', focused)}
+      onFocusChange={({ focused }) => {
+        windowFocused('main', focused);
+        if (!focused) notice.set(null);
+      }}
       onOpenChange={({ open }) => {
         mainWindowOpen.set(open);
         if (!open) windowClosed('main', focusedWindow()?.id);

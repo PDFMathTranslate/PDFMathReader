@@ -5,7 +5,9 @@ import { noteFileHash, recentIdOf } from '../library';
 import { errorMessage, saveSharedAnnotations } from '../backend';
 import { notice } from '../session';
 import { preferences } from '../settings/preferences';
+import { showToast } from '../shell/Toast';
 import { fromElectron, fromElectronFile, mergeOwn, toElectron } from '../storage/annotations-file';
+import { strings } from './strings';
 
 /** Toolbar eye button: show or hide highlights and comments. */
 export const annotationsVisible = signal(true);
@@ -110,16 +112,12 @@ export const toolbar = signal<ToolbarTarget | null>(null);
 /** The highlight whose comment is being edited, or read. */
 export const commentEditor = signal<string | null>(null);
 export const commentReader = signal<string | null>(null);
-/** Comment text typed but not saved yet, by highlight id. Kept in storage
- * under `COMMENT_DRAFTS_KEY`, so a draft outlives the app (Electron saves a
- * comment as it is typed; here Save keeps it and the draft waits until then). */
-export const commentDrafts = new Map<string, string>();
-export const COMMENT_DRAFTS_KEY = 'commentDrafts';
-const DRAFT_SAVE_DELAY_MS = 300;
+/** The comment being written on a fresh selection, an annotation once something is typed
+ * (Electron's `editor` before its first `saveComment`). */
+export const newComment = signal<Annotation | null>(null);
+/** The colour Electron gives a comment; its lines are drawn gray. */
+const COMMENT_COLOR = '#fff36a';
 
-let draftsLoading: Promise<void> | null = null;
-let draftsTimer: ReturnType<typeof setTimeout> | undefined;
-let draftsSaving: Promise<void> = Promise.resolve();
 /** The annotation ids last seen in each recent document's sidecar, by its Electron id. */
 const KNOWN_KEY = 'shared-annotation-ids';
 let known: Record<string, string[]> | null = null;
@@ -202,48 +200,6 @@ export async function reloadAnnotations(): Promise<void> {
   hasAnnotations.set(items.length > 0);
 }
 
-/** Reads the stored drafts once. Drafts typed before they arrive win. */
-export function loadCommentDrafts(): Promise<void> {
-  draftsLoading ??= Storage.getItem(COMMENT_DRAFTS_KEY)
-    .then((json) => {
-      const stored = json ? (JSON.parse(json) as unknown) : null;
-      if (!stored || typeof stored !== 'object') return;
-      for (const [id, text] of Object.entries(stored))
-        if (typeof text === 'string' && !commentDrafts.has(id)) commentDrafts.set(id, text);
-    })
-    .catch(() => undefined);
-  return draftsLoading;
-}
-
-function storeDrafts(): void {
-  clearTimeout(draftsTimer);
-  draftsTimer = setTimeout(() => {
-    const json = JSON.stringify(Object.fromEntries(commentDrafts));
-    draftsSaving = draftsSaving
-      .then(() => loadCommentDrafts())
-      .then(() =>
-        commentDrafts.size
-          ? Storage.setItem(COMMENT_DRAFTS_KEY, json)
-          : Storage.removeItem(COMMENT_DRAFTS_KEY),
-      )
-      .catch(() => undefined);
-  }, DRAFT_SAVE_DELAY_MS);
-}
-
-/** Keeps `text` as the draft of highlight `id`'s comment; `null` drops it. */
-export function setCommentDraft(id: string, text: string | null): void {
-  if (text === null) {
-    if (!commentDrafts.delete(id)) return;
-  } else commentDrafts.set(id, text);
-  storeDrafts();
-}
-
-/** Resolves once the drafts typed so far are in storage. */
-export async function commentDraftsSaved(): Promise<void> {
-  if (draftsTimer !== undefined) await new Promise((done) => setTimeout(done, DRAFT_SAVE_DELAY_MS));
-  await draftsSaving;
-}
-
 let loading: Promise<void> | null = null;
 let saving: Promise<void> = Promise.resolve();
 
@@ -303,9 +259,10 @@ export function loadAnnotations(docId: string): Promise<void> {
   selection.set(null);
   toolbar.set(null);
   commentEditor.set(null);
+  newComment.set(null);
   commentReader.set(null);
-  const load = Promise.all([savedAnnotations(docId), loadCommentDrafts()])
-    .then(([items]) => {
+  const load = savedAnnotations(docId)
+    .then((items) => {
       if (annotations().docId !== docId) return;
       annotations.set({ docId, items });
       hasAnnotations.set(items.length > 0);
@@ -319,15 +276,35 @@ export function loadAnnotations(docId: string): Promise<void> {
   return load;
 }
 
+/** The change waiting for the save before it; later changes to the same document join it, so
+ * typing a comment saves what it has become rather than every letter. */
+let queued: { docId: string; previous: Annotation[]; items: Annotation[] } | null = null;
+/** Documents whose first save has been announced, as Electron's `annotationSaved`. */
+const announced = new Set<string>();
+
 function commit(docId: string, items: Annotation[]) {
   if (annotations().docId !== docId) return;
   const previous = annotations().items;
   annotations.set({ docId, items });
   hasAnnotations.set(items.length > 0);
-  saving = saving.then(() => save(docId, previous, items)).catch(showError);
+  if (queued?.docId === docId) {
+    queued.items = items;
+    return;
+  }
+  const change = { docId, previous, items };
+  queued = change;
+  saving = saving
+    .then(() => {
+      if (queued === change) queued = null;
+      return save(change.docId, change.previous, change.items);
+    })
+    .then(() => {
+      if (announced.has(docId)) return;
+      announced.add(docId);
+      showToast(strings().autoSaved);
+    })
+    .catch((error: unknown) => showToast(errorMessage(error), 5000));
 }
-
-const showError = (error: unknown) => notice.set(errorMessage(error));
 
 /** Saves the change from `previous` to `items`: in this app's own store, and through the backend
  * in Electron's when the document is among its recent ones. */
@@ -377,7 +354,7 @@ export function addAnnotation(
     modifiedAt: now,
     ...fields,
   };
-  freshHighlights.add(annotation.id);
+  if (annotation.kind === 'highlight') freshHighlights.add(annotation.id);
   commit(docId, [...annotations().items, annotation]);
   return annotation;
 }
@@ -392,17 +369,51 @@ export function updateAnnotation(
     docId,
     items.map((item) => {
       if (item.id !== id) return item;
-      const next = { ...item, ...change, modifiedAt: new Date().toISOString() };
-      next.kind = next.comment.trim() ? 'comment' : 'highlight';
-      return next;
+      return { ...item, ...change, modifiedAt: new Date().toISOString() };
     }),
   );
+}
+
+/** Opens the comment editor on a fresh selection: `fields` are where it is and its text. Nothing
+ * is kept until something is typed. */
+export function beginComment(
+  fields: Pick<Annotation, 'page' | 'text' | 'rects'> & Partial<Annotation>,
+): void {
+  const now = new Date().toISOString();
+  const draft: Annotation = {
+    id: newId(),
+    origin: 'source',
+    createdAt: now,
+    modifiedAt: now,
+    ...fields,
+    kind: 'comment',
+    color: COMMENT_COLOR,
+    comment: '',
+  };
+  newComment.set(draft);
+  commentEditor.set(draft.id);
+}
+
+/** The annotation the comment editor is on: a saved one, or a new comment nothing is typed in. */
+export function editedAnnotation(): Annotation | undefined {
+  const id = commentEditor();
+  const draft = newComment();
+  return findAnnotation(id) ?? (draft && draft.id === id ? draft : undefined);
+}
+
+/** Saves `comment` as it is typed, as Electron's `saveComment`: blank text changes nothing, and
+ * the first text of a new comment makes its annotation. */
+export function writeComment(id: string, comment: string): void {
+  if (!comment.trim()) return;
+  const { docId } = untracked(annotations);
+  const draft = untracked(newComment);
+  if (untracked(() => findAnnotation(id))) updateAnnotation(id, { comment });
+  else if (docId && draft?.id === id) addAnnotation(docId, { ...draft, comment });
 }
 
 export function removeAnnotation(id: string) {
   const { docId, items } = annotations();
   if (!docId) return;
-  setCommentDraft(id, null);
   if (toolbar()?.highlightId === id) toolbar.set(null);
   if (commentEditor() === id) commentEditor.set(null);
   if (commentReader() === id) commentReader.set(null);

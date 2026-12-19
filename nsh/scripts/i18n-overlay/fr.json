@@ -10,7 +10,6 @@
   "aids/strings.outlineTopicsHint": "Affiche la première phrase de chaque long paragraphe sous la section du sommaire qui le contient. Lit le texte du document à l’ouverture du sommaire.",
   "annotations/strings.browser.page": "p. {page}",
   "annotations/strings.confirmDelete": "Cliquez à nouveau pour supprimer",
-  "annotations/strings.originalHighlight": "Surlignage d’origine",
   "annotations/strings.placeholder": "Écrire un commentaire…",
   "developer/strings.action.clearView": "Effacer la vue",
   "developer/strings.action.copied": "Diagnostics copiés",

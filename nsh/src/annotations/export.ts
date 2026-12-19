@@ -12,6 +12,7 @@ import {
   oneLine,
 } from './browser';
 import { type Annotation, annotations } from './state';
+import { showToast } from '../shell/Toast';
 
 /** A document's annotations: the open one's as the reader holds them, another's as saved. */
 export async function annotationsOf(doc: PdfInfo): Promise<Annotation[]> {
@@ -73,14 +74,15 @@ export async function exportAnnotations(format: AnnotationExportFormat): Promise
       await Pdf.writeExport(path, text);
     } catch (error) {
       await Clipboard.writeText(text);
-      notice.set(
+      showToast(
         `${menuText('exportFailed', { error: errorText(error) })} ${menuText('copiedInstead')}`,
+        4500,
       );
       return;
     }
-    notice.set(menuText('annotationsExported'));
+    showToast(menuText('annotationsExported'));
     void revealPath(path).catch(() => undefined);
   } catch (error) {
-    notice.set(menuText('exportFailed', { error: errorText(error) }));
+    showToast(menuText('exportFailed', { error: errorText(error) }), 4500);
   }
 }

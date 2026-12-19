@@ -6,6 +6,7 @@ import { AppShell } from 'pdf-native';
 import { scheduleSearch, searchFor } from '../search/state';
 import { currentDocument, notice, searchOpen } from '../session';
 import { localize } from '../i18n/localize';
+import { showToast } from './Toast';
 
 /** The words of Electron's selection and annotation menus (`shared/i18n/menu.mjs`,
  * `annotation-menu-labels.mjs`) and of the AI hand-over notices (`annotations.*`). */
@@ -216,7 +217,7 @@ export function searchInDocument(text: string): void {
 /** Electron's `copy-email`: copies `email` and says so. */
 export function copyEmail(email: string): void {
   void Clipboard.writeText(email)
-    .then(() => notice.set(`${textActionLabel('emailCopied')}\n${email}`))
+    .then(() => showToast(`${textActionLabel('emailCopied')}\n${email}`, 2500))
     .catch(() => undefined);
 }
 
@@ -314,15 +315,17 @@ export async function discussWithAI(text: string, at: { x: number; y: number }):
     if (!client) return;
     if (!(await installed(client))) throw new Error(textActionLabel('clientMissing', { client }));
     const delivery = await handOver(client, context);
-    notice.set(
+    showToast(
       textActionLabel(
         delivery === 'prefilled' ? 'prefilled' : delivery === 'pasted' ? 'pasted' : 'copied',
         { client },
       ),
+      4500,
     );
   } catch (error) {
-    notice.set(
+    showToast(
       error instanceof Error && error.message ? error.message : textActionLabel('openFailed'),
+      4500,
     );
   }
 }

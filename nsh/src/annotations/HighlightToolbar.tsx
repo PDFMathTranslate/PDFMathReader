@@ -1,6 +1,5 @@
 import {
   cleanup,
-  Clipboard,
   createMotion,
   effect,
   Image,
@@ -19,22 +18,22 @@ import bubble from './icons/bubble.svg';
 import trash from './icons/trash.svg';
 import {
   addAnnotation,
+  beginComment,
   commentEditor,
   findAnnotation,
   HIGHLIGHT_COLORS,
-  removeAnnotation,
   selection,
   toolbar,
   updateAnnotation,
   type ToolbarTarget,
 } from './state';
+import { eraseAnnotation, focusAnnotation } from './gesture';
 import { strings } from './strings';
 
 /** Electron's toolbar hides 3 s after it opens or was last used (`touch` in
  * `useAnnotationSelection.mjs`). Here the 3 s count from the end of the fade-in, and not while
  * the pointer rests on the toolbar. */
 export const AUTO_HIDE_MS = 3000;
-const DOUBLE_DELETE_MS = 600;
 
 /** `color` mixed `share` with white, as CSS `color-mix(in srgb, …)`. */
 export function mixWithWhite(color: string, share: number): string {
@@ -75,31 +74,21 @@ function ToolbarButton(props: {
   );
 }
 
-/** Copies a fresh selection or a highlight to the clipboard. */
-export function copyTarget(target: ToolbarTarget) {
-  void Clipboard.writeText(target.text).catch(() => undefined);
-}
-
-function createFrom(target: ToolbarTarget, color: string) {
-  const annotation = addAnnotation(target.docId, {
-    page: target.page,
-    text: target.text,
-    color,
-    rects: target.rects.map((rect) => ({ ...rect })),
-    ...(target.translation
-      ? {
-          origin: 'translation' as const,
-          blockId: target.translation.blockId,
-          language: target.translation.language,
-        }
-      : {}),
-  });
-  selection.set(null);
-  return annotation;
-}
+const fieldsOf = (target: ToolbarTarget) => ({
+  page: target.page,
+  text: target.text,
+  rects: target.rects.map((rect) => ({ ...rect })),
+  ...(target.translation
+    ? {
+        origin: 'translation' as const,
+        blockId: target.translation.blockId,
+        language: target.translation.language,
+      }
+    : {}),
+});
 
 /** The floating toolbar over a selection or a highlight: five colours,
- * a comment button and, for a highlight, a delete button that asks twice.
+ * a comment button and, for a highlight, a delete button that asks twice and its comment below.
  * A Liquid Glass capsule that fades in from the side of the text it went on
  * and out again while `closing()`, as Electron's `annotation-fade`.
  *
@@ -114,7 +103,6 @@ export function HighlightToolbar(props: {
 }) {
   const armedFor = signal<string | null>(null);
   const armed = () => !!props.target().highlightId && armedFor() === props.target().highlightId;
-  let lastDeleteKey = 0;
   let hideTimer: number | undefined;
   let hovered = false;
   let opened = false;
@@ -138,36 +126,24 @@ export function HighlightToolbar(props: {
     if (target.highlightId) {
       updateAnnotation(target.highlightId, { color });
     } else {
-      createFrom(target, color);
+      focusAnnotation(addAnnotation(target.docId, { ...fieldsOf(target), color }).id);
+      selection.set(null);
       close();
     }
   };
   const comment = () => {
     const target = props.target();
-    const id = target.highlightId ?? createFrom(target, HIGHLIGHT_COLORS[0]).id;
     close();
-    commentEditor.set(id);
+    if (target.highlightId) commentEditor.set(target.highlightId);
+    else beginComment(fieldsOf(target));
   };
   const remove = () => {
     touch();
     const id = props.target().highlightId;
     if (!id) return;
-    if (armed()) removeAnnotation(id);
+    if (armed()) eraseAnnotation(id);
     else armedFor.set(id);
   };
-  const deleteKey = () => {
-    touch();
-    const id = props.target().highlightId;
-    if (!id) return;
-    const now = Date.now();
-    if (now - lastDeleteKey <= DOUBLE_DELETE_MS) {
-      removeAnnotation(id);
-    } else {
-      lastDeleteKey = now;
-      armedFor.set(id);
-    }
-  };
-
   const side = signal<'top' | 'bottom' | 'left' | 'right'>('bottom');
   const motion = createMotion({ initial: { opacity: 0 } });
   effect(() => {
@@ -184,12 +160,6 @@ export function HighlightToolbar(props: {
           HIGHLIGHT_COLORS.map((color, index) => [String(index + 1), () => pick(color)]),
         ),
         '6': comment,
-        'mod+c': () => {
-          touch();
-          copyTarget(props.target());
-        },
-        backspace: deleteKey,
-        delete: deleteKey,
       },
       { when: 'notEditing' },
     );
@@ -218,61 +188,81 @@ export function HighlightToolbar(props: {
         }}
         style={{
           ...glassStyle('palette'),
-          flexDirection: 'row',
-          alignItems: 'center',
-          gap: 2,
+          ...(highlight()?.comment.trim() ? { borderRadius: 22 } : {}),
           padding: 8,
           ...motion.style,
         }}
       >
-        {HIGHLIGHT_COLORS.map((color, index) => (
-          <ToolbarButton
-            testID={`swatch-${index + 1}`}
-            label={strings().colors[index]}
-            onPress={() => pick(color)}
-          >
-            <View
-              style={{
-                width: 20,
-                height: 20,
-                borderRadius: 10,
-                backgroundColor: mixWithWhite(color, 0.42),
-                borderWidth: highlight()?.color === color ? 2 : 1,
-                borderColor: highlight()?.color === color ? colors.accent : overlayGlass.divider,
-              }}
-            />
-          </ToolbarButton>
-        ))}
-        <View
-          style={{
-            width: 1,
-            height: 20,
-            marginHorizontal: 4,
-            backgroundColor: overlayGlass.divider,
-          }}
-        />
-        <ToolbarButton testID="comment-highlight" label={strings().comment} onPress={comment}>
-          <Image src={bubble} style={{ width: 20, height: 20, tintColor: overlayGlass.text }} />
-        </ToolbarButton>
-        <If when={props.target().highlightId}>
-          <ToolbarButton
-            testID="delete-highlight"
-            label={armed() ? strings().confirmDelete : strings().delete}
-            onPress={remove}
-            danger={armed}
-          >
-            <If
-              when={armed()}
-              else={
-                <Image
-                  src={trash}
-                  style={{ width: 20, height: 20, tintColor: overlayGlass.text }}
-                />
-              }
+        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 2 }}>
+          {HIGHLIGHT_COLORS.map((color, index) => (
+            <ToolbarButton
+              testID={`swatch-${index + 1}`}
+              label={strings().colors[index]}
+              onPress={() => pick(color)}
             >
-              <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '700' }}>?</Text>
-            </If>
+              <View
+                style={{
+                  width: 20,
+                  height: 20,
+                  borderRadius: 10,
+                  backgroundColor: mixWithWhite(color, 0.42),
+                  borderWidth: highlight()?.color === color ? 2 : 1,
+                  borderColor: highlight()?.color === color ? colors.accent : overlayGlass.divider,
+                }}
+              />
+            </ToolbarButton>
+          ))}
+          <View
+            style={{
+              width: 1,
+              height: 20,
+              marginHorizontal: 4,
+              backgroundColor: overlayGlass.divider,
+            }}
+          />
+          <ToolbarButton testID="comment-highlight" label={strings().comment} onPress={comment}>
+            <Image src={bubble} style={{ width: 20, height: 20, tintColor: overlayGlass.text }} />
           </ToolbarButton>
+          <If when={props.target().highlightId}>
+            <ToolbarButton
+              testID="delete-highlight"
+              label={armed() ? strings().confirmDelete : strings().delete}
+              onPress={remove}
+              danger={armed}
+            >
+              <If
+                when={armed()}
+                else={
+                  <Image
+                    src={trash}
+                    style={{ width: 20, height: 20, tintColor: overlayGlass.text }}
+                  />
+                }
+              >
+                <Text style={{ color: '#ffffff', fontSize: 17, fontWeight: '700' }}>?</Text>
+              </If>
+            </ToolbarButton>
+          </If>
+        </View>
+        <If when={highlight()?.comment.trim()}>
+          {(comment) => (
+            <View
+              testID="toolbar-comment"
+              accessibilityLabel={strings().comment}
+              style={{
+                width: 0,
+                minWidth: '100%',
+                marginTop: 8,
+                padding: 8,
+                borderTopWidth: 1,
+                borderColor: overlayGlass.divider,
+              }}
+            >
+              <Text style={{ fontSize: 13, lineHeight: 19.5, color: overlayGlass.text }}>
+                {comment()}
+              </Text>
+            </View>
+          )}
         </If>
       </View>
     </Overlay>

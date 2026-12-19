@@ -1,5 +1,5 @@
 import { Text, View } from 'nsh';
-import { goToPage } from '../session';
+import { goToPageFromSidebar } from '../navigation/history';
 import { chrome, colors } from '../shell/theme';
 import {
   cancelTocGeneration,
@@ -90,7 +90,7 @@ export function OutlineTopicRows(props: {
         <View
           role="button"
           accessibilityLabel={topic().sentence}
-          onPress={() => goToPage(topic().page - 1)}
+          onPress={() => goToPageFromSidebar(topic().page - 1)}
           class="flex-row rounded-[6px] corner-squircle"
           hoverStyle={{ backgroundColor: chrome.pressed }}
           style={{

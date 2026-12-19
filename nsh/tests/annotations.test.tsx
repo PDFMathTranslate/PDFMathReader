@@ -13,6 +13,7 @@ import {
   wipeTimings,
   wordRange,
 } from '../src/annotations/geometry';
+import { createShake, stepTether, type Tether, updateShake } from '../src/annotations/gesture';
 import { blockAt, prepareTranslation } from '../src/annotations/translated-text';
 import type { ShownParagraph } from '../src/translation/state';
 
@@ -165,6 +166,39 @@ describe('translated text', () => {
   });
 });
 
+describe('gestures', () => {
+  test('four alternating legs of 12 points along one axis are a shake', () => {
+    const shake = createShake(100, 100);
+    for (const x of [115, 100, 114]) expect(updateShake(shake, x, 100)).toBe(false);
+    expect(updateShake(shake, 101, 100)).toBe(true);
+    const tremble = createShake(100, 100);
+    for (let turn = 0; turn < 10; turn++) updateShake(tremble, 100 + (turn % 2) * 10, 100);
+    expect(tremble.recognized).toBe(false);
+  });
+
+  test('a held annotation stays within 14 points and settles back once let go', () => {
+    const still = {
+      id: 'a',
+      anchorX: 0,
+      anchorY: 0,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      stretch: 0,
+      tilt: 0,
+    };
+    let pulled: Tether | null = { ...still, tx: 40, ty: 0 };
+    for (let step = 0; step < 120; step++) pulled = stepTether(pulled!, 1 / 60, true);
+    expect(Math.hypot(pulled!.x, pulled!.y)).toBeLessThan(14.001);
+    expect(pulled!.x).toBeGreaterThan(13);
+    pulled = { ...pulled!, tx: 0, ty: 0 };
+    let steps = 0;
+    while (pulled && steps++ < 600) pulled = stepTether(pulled, 1 / 60, false);
+    expect(pulled).toBe(null);
+  });
+});
+
 async function openPage(seed: string): Promise<App> {
   const app = await open('./annotations-harness.tsx', {
     storage: { seed },
@@ -194,6 +228,7 @@ describe('the page', () => {
     const copied = app.clipboard() ?? '';
     expect(copied).toContain('combination of');
     expect(copied).not.toContain('\n');
+    expect(app.texts()).toContain('Copied');
     await app.keyboard.press('escape');
     expect(app.shows('id:highlight-toolbar')).toBe(false);
   });
@@ -245,7 +280,7 @@ describe('the page', () => {
     expect(app.shows('id:comment-editor')).toBe(false);
     await app.press('id:comment-marker');
     await app.waitFor('id:comment-reader');
-    expect(app.texts()).toContain('Original highlight');
+    expect(app.texts()).toContain('Original Comment');
     expect(app.texts()).toContain('Weights come from the pre-period fit.');
   });
 
@@ -257,32 +292,112 @@ describe('the page', () => {
     await app.waitFor('id:highlight-toolbar', { state: 'gone', timeout: 2000 });
   });
 
-  test('a comment draft outlives a relaunch until it is saved', async () => {
-    const seed = `draft-${Date.now()}`;
+  test('a comment is kept as it is typed, and none is made when nothing is', async () => {
+    const seed = `typed-${Date.now()}`;
     const app = await openPage(seed);
+    await selectAcrossTwoLines(app);
+    await app.press('id:comment-highlight');
+    await app.waitFor('id:comment-editor');
+    await app.press('id:comment-close');
+    await app.waitFor('id:comment-editor', { state: 'gone', timeout: 2000 });
+    expect(app.count('id:highlight')).toBe(0);
+    expect(app.texts()).toContain('none');
+
     await selectAcrossTwoLines(app);
     await app.press('id:comment-highlight');
     await app.waitFor('id:comment-editor');
     await app.type('id:comment-input', 'Half a thought');
     await app.press('id:comment-close');
-    await app.waitUntil(() => (app.storage().commentDrafts ?? '').includes('Half a thought'));
-    await app.wait(300);
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    await app.wait(500);
 
-    const again = await open('./annotations-harness.tsx', {
-      storage: app.storage(),
-      width: 800,
-      height: 900,
-      platform: 'macos',
-    });
+    const again = await openPage(seed);
     await again.waitUntil(() => again.count('id:highlight') === 2);
-    await again.press('id:text-surface-1', { position: { x: 350, y: 400 } });
-    await again.waitFor('id:comment-highlight');
-    await again.press('id:comment-highlight');
-    await again.waitFor('id:comment-editor');
-    expect(again.value('id:comment-input')).toBe('Half a thought');
-    await again.press('id:comment-save');
-    await again.waitFor('id:comment-marker');
-    await again.waitUntil(() => !(again.storage().commentDrafts ?? '').includes('Half'));
+    await again.press('id:comment-marker');
+    await again.waitFor('id:comment-reader');
+    expect(again.texts()).toContain('Half a thought');
+  });
+
+  test('a commented highlight stays one and shows its comment in the toolbar', async () => {
+    const app = await openPage(`noted-${Date.now()}`);
+    await selectAcrossTwoLines(app);
+    await app.press('id:swatch-2');
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    await app.press('id:text-surface-1', { position: { x: 350, y: 400 } });
+    await app.waitFor('id:comment-highlight');
+    await app.press('id:comment-highlight');
+    await app.waitFor('id:comment-editor');
+    await app.type('id:comment-input', 'Check this');
+    await app.press('id:comment-save');
+    await app.waitFor('id:comment-marker');
+    await app.press('id:comment-marker');
+    await app.waitFor('id:toolbar-comment');
+    expect(app.shows('id:delete-highlight')).toBe(true);
+    expect(app.shows('id:comment-reader')).toBe(false);
+  });
+
+  test('the focus outlives the toolbar: ⌘C copies the highlight, Delete twice removes it', async () => {
+    const app = await openPage(`focus-${Date.now()}`);
+    await selectAcrossTwoLines(app);
+    await app.press('id:swatch-1');
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    await app.press('id:text-surface-1', { position: { x: 350, y: 400 } });
+    await app.waitFor('id:delete-highlight');
+    await app.waitFor('id:highlight-toolbar', { state: 'gone', timeout: 6000 });
+    await app.keyboard.press('mod+c');
+    expect(app.clipboard() ?? '').toContain('combination of');
+    await app.keyboard.press('backspace');
+    await app.wait(800);
+    await app.keyboard.press('backspace');
+    expect(app.count('id:highlight')).toBe(2);
+    await app.keyboard.press('backspace');
+    await app.waitUntil(() => app.count('id:highlight') === 0);
+    expect(app.count('id:highlight-erasing')).toBe(0);
+    expect(app.texts()).toContain('none');
+  });
+
+  test('a press elsewhere on the page takes the focus away', async () => {
+    const app = await openPage(`blur-${Date.now()}`);
+    await selectAcrossTwoLines(app);
+    await app.press('id:swatch-1');
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    await app.press('id:text-surface-1', { position: { x: 300, y: 700 } });
+    await app.keyboard.press('backspace');
+    await app.keyboard.press('backspace');
+    await app.wait(300);
+    expect(app.count('id:highlight')).toBe(2);
+  });
+
+  test('dragging a highlight moves it on its tether, selects nothing and lets it spring back', async () => {
+    const app = await openPage(`drag-${Date.now()}`);
+    await selectAcrossTwoLines(app);
+    await app.press('id:swatch-1');
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    await app.wait(400);
+    await app.drag('id:text-surface-1', { x: 30, y: 0 });
+    expect(app.count('id:selection-rect')).toBe(0);
+    expect(app.shows('id:highlight-toolbar')).toBe(false);
+    expect(app.count('id:highlight')).toBe(2);
+  });
+
+  test('shaking a highlight to and fro twice removes it', async () => {
+    const app = await openPage(`shake-${Date.now()}`);
+    await selectAcrossTwoLines(app);
+    await app.press('id:swatch-1');
+    await app.waitUntil(() => app.count('id:highlight') === 2);
+    const move = (x: number) => ({ type: 'move' as const, position: { x, y: 400 } });
+    await app.touch([
+      {
+        id: 1,
+        actions: [
+          { type: 'down', target: 'id:text-surface-1', position: { x: 350, y: 400 } },
+          ...[370, 350, 372, 350].map(move),
+          { type: 'up' },
+        ],
+      },
+    ]);
+    await app.waitUntil(() => app.count('id:highlight') === 0);
+    expect(app.texts()).toContain('none');
   });
 });
 

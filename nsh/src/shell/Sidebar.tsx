@@ -29,7 +29,8 @@ import { annotations } from '../annotations/state';
 import { strings as annotationStrings } from '../annotations/strings';
 import { viewMode } from '../reader/mode';
 import { pageFilter, paperColor } from '../reader/PageView';
-import { currentPage, goToPage, sidebarTab, toolbarHeight } from '../session';
+import { goToPageFromSidebar } from '../navigation/history';
+import { currentPage, sidebarTab, toolbarHeight } from '../session';
 import {
   DOCUMENT_CURVE,
   DOCUMENT_OPEN_MS,
@@ -222,13 +223,13 @@ function Thumbnail(props: { row: () => ThumbRow; count: () => number }) {
         node = view;
         thumbnailArrows.register(untracked(props.row).index, view);
       }}
-      {...thumbnailArrows.focusHandlers(() => props.row().index, props.count, goToPage)}
+      {...thumbnailArrows.focusHandlers(() => props.row().index, props.count, goToPageFromSidebar)}
       accessibilityLabel={t('goToPage', { page: props.row().index + 1 })}
       accessibilityState={{ selected: selected() }}
       onPress={(event) => {
         node?.focus();
-        goToPage(props.row().index);
         if (event.clickCount % 2 === 0) viewMode.set('gallery');
+        else goToPageFromSidebar(props.row().index);
       }}
       class="items-center"
       style={{
@@ -395,14 +396,14 @@ function OutlineRow(props: {
           outlineArrows.register(untracked(props.index), view);
         }}
         {...outlineArrows.focusHandlers(props.index, props.count, (target) =>
-          goToPage(props.pageAt(target)),
+          goToPageFromSidebar(props.pageAt(target)),
         )}
         accessibilityLabel={props.item().label}
         onPress={(event) => {
           node?.focus();
           if (event.clickCount % 2 === 0) {
             if (props.expandable) props.onToggle();
-          } else goToPage(props.item().page);
+          } else goToPageFromSidebar(props.item().page);
         }}
         class="flex-1 flex-row items-start rounded-[14px] corner-squircle"
         style={{ paddingVertical: 9, paddingLeft: 2, paddingRight: 8, gap: 8 }}

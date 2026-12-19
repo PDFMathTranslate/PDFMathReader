@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "在目錄中把每個長段落的第一句列在其所屬小節下。開啟目錄時會讀取文件文字。",
   "annotations/strings.browser.page": "第 {page} 頁",
   "annotations/strings.confirmDelete": "再按一次以刪除",
-  "annotations/strings.originalHighlight": "原文螢光標示",
   "annotations/strings.placeholder": "寫下評論…",
   "developer/strings.action.clearView": "清除檢視",
   "developer/strings.action.copied": "診斷資訊已複製",

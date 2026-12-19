@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "긴 문단마다 첫 문장을 그 문단이 속한 목차 항목 아래에 나열합니다. 목차를 열면 문서 텍스트를 읽습니다.",
   "annotations/strings.browser.page": "{page}쪽",
   "annotations/strings.confirmDelete": "삭제하려면 다시 클릭",
-  "annotations/strings.originalHighlight": "원문 하이라이트",
   "annotations/strings.placeholder": "댓글 쓰기…",
   "developer/strings.action.clearView": "보기 지우기",
   "developer/strings.action.copied": "진단 정보를 복사함",

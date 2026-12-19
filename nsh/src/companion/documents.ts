@@ -22,6 +22,7 @@ import {
 } from '../navigation/quick-links';
 import { notice, openWindows, savedDocumentView, type Tab, windowTabs } from '../session';
 import { companionHelperRunning, companionRequest, onCompanionMessage } from './companion';
+import { showToast } from '../shell/Toast';
 
 /** Electron's companion documents for the NSH app: PDFMathReader on iPhone and iPad lists this
  * Mac's recent documents, opens one for reading and annotating, and hands it back, through
@@ -240,7 +241,7 @@ async function hold(nshId: string): Promise<void> {
     if (answer.code === 'DOCUMENT_LOCKED') {
       closeEverywhere(nshId);
       const device = typeof answer.deviceName === 'string' ? answer.deviceName.trim() : '';
-      notice.set(device ? at('companionLocked', { device }) : at('companionLockedElsewhere'));
+      showToast(device ? at('companionLocked', { device }) : at('companionLockedElsewhere'), 5000);
     }
     return;
   }

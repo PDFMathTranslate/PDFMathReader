@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "يعرض الجملة الأولى من كل فقرة طويلة تحت قسم الفهرس الذي يحتويها. يقرأ نص المستند عندما يكون الفهرس مفتوحًا.",
   "annotations/strings.browser.page": "ص {page}",
   "annotations/strings.confirmDelete": "انقر مرة أخرى للحذف",
-  "annotations/strings.originalHighlight": "التمييز الأصلي",
   "annotations/strings.placeholder": "اكتب تعليقًا…",
   "developer/strings.action.clearView": "مسح العرض",
   "developer/strings.action.copied": "تم نسخ التشخيصات",

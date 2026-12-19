@@ -10,7 +10,6 @@
   "aids/strings.outlineTopicsHint": "Apresenta a primeira frase de cada parágrafo longo sob a secção do índice que o contém. Lê o texto do documento quando o índice está aberto.",
   "annotations/strings.browser.page": "p. {page}",
   "annotations/strings.confirmDelete": "Clique novamente para eliminar",
-  "annotations/strings.originalHighlight": "Destaque original",
   "annotations/strings.placeholder": "Escreva um comentário…",
   "developer/strings.action.clearView": "Limpar vista",
   "developer/strings.action.copied": "Diagnóstico copiado",

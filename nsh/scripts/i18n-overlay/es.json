@@ -9,7 +9,6 @@
   "aids/strings.outlineTopicsHint": "Muestra la primera oración de cada párrafo largo bajo la sección del índice que lo contiene. Lee el texto del documento cuando el índice está abierto.",
   "annotations/strings.browser.page": "pág. {page}",
   "annotations/strings.confirmDelete": "Haz clic de nuevo para eliminar",
-  "annotations/strings.originalHighlight": "Resaltado original",
   "annotations/strings.placeholder": "Escribe un comentario…",
   "developer/strings.action.clearView": "Limpiar vista",
   "developer/strings.action.copied": "Diagnóstico copiado",
