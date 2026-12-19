@@ -191,6 +191,11 @@ export async function verifyKernelUI(window) {
       `(()=>{const b=document.querySelector('[aria-label="Translation settings"]');b.focus();b.click();})()`,
     );
     await wait(`!!document.querySelector('.kernel-mode-switcher button')`);
+    const openingGap = await evaluate(
+      `Math.max(...window.fixtureStalls,performance.now()-window.fixtureLast)`,
+    );
+    assert.ok(openingGap < 250, `opening settings stalled the renderer for ${openingGap}ms`);
+    console.log('Longest gap while opening settings', id, openingGap + 'ms');
     await evaluate(
       `(()=>{const button=document.querySelector('[data-kernel-mode="${id}"]');button.focus();button.click();})()`,
     );
@@ -198,14 +203,8 @@ export async function verifyKernelUI(window) {
       `document.querySelector('.kernel-traffic-light')?.dataset.status==='ready'&&!document.querySelector('.kernel-mode-switcher button')?.disabled`,
     );
     await evaluate(`document.querySelector('[aria-label="Close settings"]').click()`);
-    // Opening settings is a cost of its own; from here on the translation must not block reading.
-    console.log(
-      'Longest gap while opening settings',
-      id,
-      await evaluate(
-        `(()=>{const longest=Math.max(...window.fixtureStalls);window.fixtureStalls=[];window.fixtureLast=performance.now();return longest;})()`,
-      ),
-    );
+    // From here on the translation must not block reading; starting the kernel is not part of it.
+    await evaluate(`window.fixtureStalls=[];window.fixtureLast=performance.now();true`);
     await evaluate(
       `(()=>{const toggle=document.querySelector('.translation-toggle');if(toggle.getAttribute('aria-pressed')!=='true')toggle.click();})()`,
     );

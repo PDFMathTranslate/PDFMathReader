@@ -1,6 +1,6 @@
 <script setup>
-import { computed, inject, onMounted, ref } from 'vue';
-import { AppPopUpButton, AppPopUpButtonItem } from '../../ui/controls.mjs';
+import { computed, inject, onMounted, ref, shallowReactive } from 'vue';
+import { AppPopUpButton, AppPopUpButtonItem, platform } from '../../ui/controls.mjs';
 import { uiLanguage } from '../../i18n/index.mjs';
 import { documentFontLabel } from './document-font-labels.mjs';
 import {
@@ -31,24 +31,32 @@ onMounted(async () => {
   }
 });
 
+// The macOS menu mounts its items even while closed, and every installed font in each of these popups
+// took most of the time settings needed to open. A popup lists them once it has been opened.
+const opened = shallowReactive(new Set());
+const listed = (id, value, items) =>
+  platform === 'win32' || opened.has(id) ? items : items.filter((item) => item.value === value);
+
 const capitalized = (text) => text[0].toUpperCase() + text.slice(1);
 const groups = computed(() =>
   ['original', 'translated'].map((document) => ({
     document,
     rows: DOCUMENT_FONT_STYLES.map((style) => {
       const preference = preferences[`${document}${scope}${capitalized(style)}Font`];
+      const id = `${prefix}-${document}-${style}`;
+      const items = documentFontMenu({
+        fonts: fonts.value,
+        style,
+        value: preference.value,
+        recent: preferences.recentDocumentFonts.value,
+        label,
+        cjk: props.cjk,
+      });
       return {
-        id: `${prefix}-${document}-${style}`,
+        id,
         style,
         preference,
-        items: documentFontMenu({
-          fonts: fonts.value,
-          style,
-          value: preference.value,
-          recent: preferences.recentDocumentFonts.value,
-          label,
-          cjk: props.cjk,
-        }),
+        items: listed(id, preference.value || DOCUMENT_FONT_DEFAULT, items),
       };
     }),
   })),
@@ -112,6 +120,7 @@ function choose(preference, value) {
               :disabled="status === 'loading' && !row.preference.value"
               :aria-labelledby="`${prefix}-${group.document} ${row.id}-label`"
               :aria-describedby="`${row.id}-examples ${prefix}-hint`"
+              @update:open="$event && opened.add(row.id)"
               @update:model-value="choose(row.preference, $event)"
               ><AppPopUpButtonItem
                 v-for="item in row.items"

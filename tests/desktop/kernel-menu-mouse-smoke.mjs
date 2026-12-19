@@ -114,6 +114,7 @@ export async function verifyKernelMenuMouse(window, createWindow) {
     await pause(100);
   };
   await waitSettings('window.previewReady');
+  await waitSettings('!!document.querySelector("[data-settings-category=translation]")');
   await inspect("document.querySelector('[data-settings-category=translation]').click()");
   await pause(100);
   await clickSettings('.language-code-control .macvue-pop-up-button[aria-label="Source language"]');
