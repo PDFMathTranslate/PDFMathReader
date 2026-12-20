@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { mkdir, open, lstat, rename, unlink } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
+import { compiledModelDirectory, removeCompiledModels } from '../kernels/compiled-models.mjs';
 import { applicationPath } from '../../runtime/node/application-paths.mjs';
 
 export const FORMULA_OCR_MODEL_ID = 'breezedeus/pix2text-mfr-1.5';
@@ -243,6 +244,7 @@ function recognizeInChild({
   preferGpu,
   signal,
   activeChildren,
+  modelDirectory,
 }) {
   return new Promise((resolveResult, rejectResult) => {
     if (signal?.aborted) {
@@ -293,10 +295,11 @@ function recognizeInChild({
       killChild(child);
     }, RECOGNITION_TIMEOUT_MS);
     timeoutHandle.unref?.();
-    child.once?.('close', (code, exitSignal) => {
+    child.once?.('close', async (code, exitSignal) => {
       if (settled) return;
       settled = true;
       clearTimeout(timeoutHandle);
+      if (preferGpu) await removeCompiledModels([child.pid], modelDirectory).catch(() => {});
       activeChildren.delete(child);
       signal?.removeEventListener?.('abort', onAbort);
       if (abortRequested) {
@@ -361,6 +364,7 @@ export function createFormulaOcrService({
   spawnImpl = spawn,
   processExecPath = process.execPath,
   workerPath = applicationPath('server', 'formula', 'formula-ocr-worker.mjs'),
+  modelDirectory = compiledModelDirectory,
 } = {}) {
   if (typeof cacheDir !== 'string' || !cacheDir.trim())
     throw serviceError('A formula OCR cache directory is required.', 'INVALID_CACHE_DIR');
@@ -524,6 +528,7 @@ export function createFormulaOcrService({
         preferGpu: preferGpu === true,
         signal,
         activeChildren,
+        modelDirectory,
       });
     } finally {
       activeRecognition = false;

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
-import { mkdtemp, mkdir, open, rm, readdir } from 'node:fs/promises';
+import { mkdtemp, mkdir, open, rm, readdir, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -103,4 +103,23 @@ test('aborting recognition terminates the worker before rejection', async (t) =>
   await rejected;
   assert.equal(child.signalCode, 'SIGTERM');
   assert.deepEqual((await service.status()).activePids, []);
+});
+test('an aborted recognition on the GPU removes the models its worker compiled', async (t) => {
+  const modelDirectory = await mkdtemp(join(tmpdir(), 'compiled-models-test-'));
+  t.after(() => rm(modelDirectory, { recursive: true, force: true }));
+  const model = (pid) =>
+    `onnxruntime-C83B5F6F-2987-498F-9493-F433C912243F-${pid}-000000BBD99D40D9.model.mlmodel`;
+  const child = new Child();
+  for (const pid of [child.pid, 777]) await writeFile(join(modelDirectory, model(pid)), '');
+  const service = await fixture(t, { spawnImpl: () => child, modelDirectory }, true);
+  const controller = new AbortController();
+  const recognition = service.recognize(Buffer.from('png'), {
+    preferGpu: true,
+    signal: controller.signal,
+  });
+  const rejected = assert.rejects(recognition, { name: 'AbortError' });
+  await started(service);
+  controller.abort();
+  await rejected;
+  assert.deepEqual(await readdir(modelDirectory), [model(777)]);
 });
