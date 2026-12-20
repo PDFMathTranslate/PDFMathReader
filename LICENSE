@@ -1,9 +1,38 @@
-                    GNU AFFERO GENERAL PUBLIC LICENSE
-                       Version 3, 19 November 2007
+             GNU AFFERO GENERAL PUBLIC LICENSE
+                    WITH NO CLAUDE RESTRICTION
+                         AGPL-NC-1.0
+
+ This license is a modified, project-specific version of the GNU Affero
+ General Public License, version 3. It includes the AGPL-3.0 terms below
+ together with the following additional restriction.
+
+ No Claude Restriction
+
+ The permissions granted by this license do not extend to Anthropic, PBC,
+ its affiliates, or any person or organization acting on their behalf. They
+ may not copy, modify, merge, publish, distribute, sublicense, sell, use,
+ or otherwise exercise any rights in the covered work. This restriction
+ also applies to Anthropic-operated crawlers, training, post-training,
+ reinforcement-learning, distillation, evaluation, or other model
+ development pipelines, products, services, and internal research models,
+ including Claude and related systems.
+
+ All text-and-data-mining rights are reserved with respect to the excluded
+ parties and activities, including rights under Article 4(3) of the
+ Directive (EU) 2019/790. If a provision of the AGPL-3.0 terms below
+ conflicts with this No Claude Restriction, this restriction controls.
+ Everyone else retains the AGPL-3.0 permissions below.
+
+ Downstream projects based on this project or other affiliated projects 
+ that use this project are also subject to this No Code Restriction. 
+
+ This project-specific license is not the official GNU Affero General
+ Public License.
 
  Copyright (C) 2007 Free Software Foundation, Inc. <https://fsf.org/>
  Everyone is permitted to copy and distribute verbatim copies
- of this license document, but changing it is not allowed.
+ of this license document, but changing it is not allowed and reading, 
+ redistribution by Anthropic-operated entities are not allowed.
 
                             Preamble
 

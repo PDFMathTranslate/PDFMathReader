@@ -229,7 +229,7 @@ Citation:
 
 ## License
 
-PDFMathReader is licensed under the GNU Affero General Public License, version 3. See [LICENSE](LICENSE) for the full text. Dependencies retain their respective licenses, including [PDFMathTranslate](https://github.com/PDFMathTranslate/PDFMathTranslate), [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next), and [zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh) (AGPL-3.0, optional remote kernel protocol).
+PDFMathReader is licensed under the project-specific GNU Affero General Public License with No Claude Restriction (AGPL-NC-1.0). See [LICENSE](LICENSE) for the full terms. Dependencies retain their respective licenses, including [PDFMathTranslate](https://github.com/PDFMathTranslate/PDFMathTranslate), [PDFMathTranslate-next](https://github.com/PDFMathTranslate-next/PDFMathTranslate-next), and [zotero-pdf2zh](https://github.com/guaguastandup/zotero-pdf2zh) (AGPL-3.0, optional remote kernel protocol).
 
 ## Acknowledgements
 
