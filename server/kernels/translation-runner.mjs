@@ -1,8 +1,8 @@
 import { createKernelProgressParser } from '../../shared/translation/kernel-progress.mjs';
 import { mkdir, readFile, writeFile, mkdtemp, rm, readdir, rename } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
+import { compiledModelDirectory, removeCompiledModels } from './compiled-models.mjs';
 import { translationAdvancedArgs } from './kernel-options.mjs';
 import { createTranslationCache } from '../translation/translation-cache.mjs';
 import { buildKernelServiceConfig } from './kernel-services.mjs';
@@ -41,21 +41,9 @@ function finalStderrMessage(stderr) {
   return /^Traceback \(most recent call last\):$/i.test(last) ? '' : last;
 }
 
-/**
- * CoreML compiles the layout model into the system's temporary directory, whatever TMPDIR says, and
- * a kernel process that exits or is stopped leaves it there: about 180 MB a page. The file names
- * carry the process ID, and kernel-worker.py records the ID of each of its processes in the job.
- */
-async function removeCompiledModels(jobDirectory, directory) {
-  const workers = new Set(
-    (await readdir(jobDirectory)).map((name) => name.match(/^worker-(\d+)\.pid$/)?.[1]),
-  );
-  workers.delete(undefined);
-  if (!workers.size) return;
-  for (const name of await readdir(directory)) {
-    const pid = name.match(/^onnxruntime-[0-9A-F-]{36}-(\d+)-[0-9A-F]+\./i)?.[1];
-    if (workers.has(pid)) await rm(join(directory, name), { recursive: true, force: true });
-  }
+/** The IDs of a job's kernel processes, which kernel-worker.py records in the job's directory. */
+async function workerPids(jobDirectory) {
+  return (await readdir(jobDirectory)).map((name) => name.match(/^worker-(\d+)\.pid$/)?.[1]);
 }
 
 let pdfLib;
@@ -82,9 +70,11 @@ export function createTranslationRunner({
   onOutput,
   onTiming,
   remote = createRemoteKernel(),
-  compiledModelDirectory = process.platform === 'darwin' ? tmpdir() : null,
+  modelDirectory = compiledModelDirectory,
 } = {}) {
-  async function translate({
+  const jobs = new Set();
+
+  async function translatePage({
     id,
     bytes,
     documentHash,
@@ -710,14 +700,26 @@ export function createTranslationRunner({
         });
         return result;
       } finally {
-        if (compiledModelDirectory)
-          await removeCompiledModels(dir, compiledModelDirectory).catch((error) =>
-            onDiagnostic?.(`Compiled models could not be removed: ${error.message}`),
-          );
+        try {
+          await removeCompiledModels(await workerPids(dir), modelDirectory);
+        } catch (error) {
+          onDiagnostic?.(`Compiled models could not be removed: ${error.message}`);
+        }
         await rm(dir, { recursive: true, force: true });
       }
     });
   }
 
-  return { translate };
+  function translate(options) {
+    const job = translatePage(options);
+    jobs.add(job);
+    const done = () => jobs.delete(job);
+    job.then(done, done);
+    return job;
+  }
+
+  /** Waits until the running translations have ended and removed their files. */
+  const settled = () => Promise.allSettled([...jobs]);
+
+  return { translate, settled };
 }

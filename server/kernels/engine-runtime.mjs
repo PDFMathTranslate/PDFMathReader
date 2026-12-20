@@ -711,6 +711,9 @@ export function createEngineRuntime({
     tasks,
     observeProcess: (child, file, metadata = {}) => processes.observe(child, file, metadata),
     processes: processes.snapshot,
-    close: processes.close,
+    close: async () => {
+      await processes.close();
+      await translationRunner.settled();
+    },
   };
 }

@@ -10,10 +10,12 @@ import json
 import math
 import os
 import re
+import shutil
+import signal
 import sys
 import tempfile
 import threading
-from time import perf_counter
+from time import perf_counter, sleep
 
 # Set before native imports, including multiprocessing capture workers.
 os.environ["ORT_DISABLE_TELEMETRY"] = "1"
@@ -1098,6 +1100,48 @@ def install_shared_optimized_model():
     ort.InferenceSession.__init__ = initialize
 
 
+def stop_abandoned_job(job):
+    """Stop this job's other processes and remove what the job wrote, as the backend would have."""
+    workers = {int(path.stem.removeprefix("worker-")) for path in job.glob("worker-*.pid")}
+    for pid in workers - {os.getpid()}:
+        with contextlib.suppress(OSError):
+            # An ID may have passed to another program since; a job's processes share a group.
+            if os.getpgid(pid) == os.getpgrp():
+                os.kill(pid, signal.SIGKILL)
+    for path in Path(tempfile.gettempdir()).glob("onnxruntime-*"):
+        owner = re.match(r"onnxruntime-[0-9A-F-]{36}-(\d+)-", path.name)
+        if owner and int(owner[1]) in workers:
+            if path.is_dir():
+                shutil.rmtree(path, ignore_errors=True)
+            else:
+                path.unlink(missing_ok=True)
+    if job.name.startswith("job-"):
+        shutil.rmtree(job, ignore_errors=True)
+
+
+def stop_with_backend(job, interval=1):
+    """End the job when the backend is gone.
+
+    A kernel runs in a process group of its own, so it outlives a backend that is killed, as NSH
+    kills its own when the app quits, and would go on translating a page nobody will read.
+    """
+    if sys.platform == "win32":
+        return
+    backend = os.getppid()
+
+    def watch():
+        while os.getppid() == backend:
+            sleep(interval)
+        try:
+            stop_abandoned_job(job)
+        finally:
+            if os.getpgrp() == os.getpid():
+                os.killpg(0, signal.SIGKILL)
+            os._exit(1)
+
+    threading.Thread(target=watch, daemon=True).start()
+
+
 def configure_gpu_inference():
     import onnxruntime as ort
 
@@ -1135,6 +1179,7 @@ def main(capture_only=False):
         )
     else:
         kind, sidecar, selected, input_path, *args = sys.argv[1:]
+        stop_with_backend(Path(sidecar).parent)
     # translation-runner.mjs removes what these processes leave in the system's temporary directory.
     Path(sidecar).with_name(f"worker-{os.getpid()}.pid").touch()
     if "--prefer-gpu" in args:

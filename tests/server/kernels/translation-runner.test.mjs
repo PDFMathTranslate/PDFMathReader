@@ -105,7 +105,7 @@ test('a finished job removes the models its own processes compiled', async (t) =
         await writeFile(join(child.spawnOptions.cwd, `worker-${pid}.pid`), '');
       child.emit('close', 1, null);
     },
-    { compiledModelDirectory: models },
+    { modelDirectory: models },
   );
   await assert.rejects(data.translate(), /exit code 1/);
   assert.deepEqual((await readdir(models)).sort(), kept.sort());
