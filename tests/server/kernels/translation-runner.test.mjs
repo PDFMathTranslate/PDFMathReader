@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { test } from 'node:test';
-import { mkdtemp, rm, writeFile, readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, writeFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { createTranslationRunner } from '../../../server/kernels/translation-runner.mjs';
@@ -88,6 +88,28 @@ for (const id of ['pdf_math_fast', 'pdf_math_precise']) {
     }
   });
 }
+
+test('a finished job removes the models its own processes compiled', async (t) => {
+  const models = await mkdtemp(join(tmpdir(), 'compiled-models-test-'));
+  t.after(() => rm(models, { recursive: true, force: true }));
+  const model = (pid, extension) =>
+    `onnxruntime-C83B5F6F-2987-498F-9493-F433C912243F-${pid}-000000BBD99D40D9.model.${extension}`;
+  const kept = [model(777, 'mlmodel'), model(4242, 'mlmodelc'), 'onnxruntime-42'];
+  for (const name of [model(42, 'mlmodel'), model(43, 'mlmodel'), ...kept])
+    await writeFile(join(models, name), '');
+  await mkdir(join(models, model(43, 'mlmodelc'), 'weights'), { recursive: true });
+  const data = await fixture(
+    t,
+    async (child) => {
+      for (const pid of [42, 43])
+        await writeFile(join(child.spawnOptions.cwd, `worker-${pid}.pid`), '');
+      child.emit('close', 1, null);
+    },
+    { compiledModelDirectory: models },
+  );
+  await assert.rejects(data.translate(), /exit code 1/);
+  assert.deepEqual((await readdir(models)).sort(), kept.sort());
+});
 
 test('translation failure uses the final exception and redacts secrets', async (t) => {
   const fixtureData = await fixture(t, (child) => {

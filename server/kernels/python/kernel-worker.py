@@ -1135,6 +1135,8 @@ def main(capture_only=False):
         )
     else:
         kind, sidecar, selected, input_path, *args = sys.argv[1:]
+    # translation-runner.mjs removes what these processes leave in the system's temporary directory.
+    Path(sidecar).with_name(f"worker-{os.getpid()}.pid").touch()
     if "--prefer-gpu" in args:
         os.environ["PDFMATHREADER_PREFER_GPU"] = "1"
         args = [arg for arg in args if arg != "--prefer-gpu"]

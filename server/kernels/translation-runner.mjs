@@ -1,5 +1,6 @@
 import { createKernelProgressParser } from '../../shared/translation/kernel-progress.mjs';
 import { mkdir, readFile, writeFile, mkdtemp, rm, readdir, rename } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createHash } from 'node:crypto';
 import { translationAdvancedArgs } from './kernel-options.mjs';
@@ -40,6 +41,23 @@ function finalStderrMessage(stderr) {
   return /^Traceback \(most recent call last\):$/i.test(last) ? '' : last;
 }
 
+/**
+ * CoreML compiles the layout model into the system's temporary directory, whatever TMPDIR says, and
+ * a kernel process that exits or is stopped leaves it there: about 180 MB a page. The file names
+ * carry the process ID, and kernel-worker.py records the ID of each of its processes in the job.
+ */
+async function removeCompiledModels(jobDirectory, directory) {
+  const workers = new Set(
+    (await readdir(jobDirectory)).map((name) => name.match(/^worker-(\d+)\.pid$/)?.[1]),
+  );
+  workers.delete(undefined);
+  if (!workers.size) return;
+  for (const name of await readdir(directory)) {
+    const pid = name.match(/^onnxruntime-[0-9A-F-]{36}-(\d+)-[0-9A-F]+\./i)?.[1];
+    if (workers.has(pid)) await rm(join(directory, name), { recursive: true, force: true });
+  }
+}
+
 let pdfLib;
 
 function loadPdfLib() {
@@ -64,6 +82,7 @@ export function createTranslationRunner({
   onOutput,
   onTiming,
   remote = createRemoteKernel(),
+  compiledModelDirectory = process.platform === 'darwin' ? tmpdir() : null,
 } = {}) {
   async function translate({
     id,
@@ -691,6 +710,10 @@ export function createTranslationRunner({
         });
         return result;
       } finally {
+        if (compiledModelDirectory)
+          await removeCompiledModels(dir, compiledModelDirectory).catch((error) =>
+            onDiagnostic?.(`Compiled models could not be removed: ${error.message}`),
+          );
         await rm(dir, { recursive: true, force: true });
       }
     });
