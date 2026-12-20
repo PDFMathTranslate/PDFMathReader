@@ -369,8 +369,17 @@ export async function verifyProviderHistory(window, createWindow) {
     settings,
     `window.previewServiceCredentials.save({engine:'pdf_inspector',service:'openai',values:${JSON.stringify(service)}}).then(()=>new Promise(resolve=>setTimeout(resolve,250))).then(()=>window.previewPreferences.save({translationServices:{pdf_inspector:{id:'openai',values:${JSON.stringify(mock.values)}}}}))`,
   );
+  // Saving through the bridge leaves out the window that saves. Its own controls would have changed
+  // it, and it clears the history of a service whose profile changes: do that before translating.
+  settings.webContents.send('preferences:changed', {
+    translationServices: { pdf_inspector: { id: 'openai', values: mock.values } },
+  });
+  await new Promise((resolve) => setTimeout(resolve, 250));
   window.webContents.send('reader:action', 'force-retranslate');
   await wait(window, `${outcome('openai')}.then(status=>status==='success')`);
+  // The outcome stays once every window has heard of it.
+  await new Promise((resolve) => setTimeout(resolve, 500));
+  assert.equal(await evaluate(window, outcome('openai')), 'success');
   await mock.close();
   window.webContents.send('reader:action', 'force-retranslate');
   await wait(window, `${outcome('openai')}.then(status=>status==='error')`);
