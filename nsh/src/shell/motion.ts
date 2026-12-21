@@ -1,4 +1,4 @@
-import { LayoutAnimation, reduceMotion, signal, Storage, untracked } from 'nsh';
+import { LayoutAnimation, reduceMotion, signal, Storage, type MotionOptions, untracked } from 'nsh';
 import { sidebarVisible } from '../session';
 import { preferences } from '../settings/preferences';
 
@@ -23,6 +23,31 @@ export const SIDEBAR_SHIFT = 12;
 export const DOCUMENT_OPEN_MS = 360;
 export const DOCUMENT_CLOSE_MS = 300;
 export const DOCUMENT_CURVE: [number, number, number, number] = [0.22, 0.75, 0.2, 1];
+
+/** The reader scene's frozen-surface transition. NSH renders this natively, so an interrupted
+ * scene keeps its current opacity and scale instead of leaving a detached capture alive. The
+ * motion runtime resolves this at once when reduced motion is enabled. */
+export function documentSceneMotion(opening: boolean): MotionOptions {
+  if (opening) {
+    return {
+      initial: { opacity: 0, scale: 0.97 },
+      enter: {
+        duration: slow(DOCUMENT_OPEN_MS),
+        keyframes: {
+          opacity: [{ value: 0, easing: DOCUMENT_CURVE }, 1],
+          scale: [{ value: 0.97, easing: DOCUMENT_CURVE }, 1],
+        },
+      },
+    };
+  }
+  return {
+    initial: { opacity: 0 },
+    enter: {
+      duration: slow(DOCUMENT_CLOSE_MS),
+      keyframes: { opacity: [{ value: 0, easing: 'easeInOut' }, 1] },
+    },
+  };
+}
 
 /** Electron's tab bar (`WindowTabBar.vue`): it fades in over 200 ms, tabs change colour over
  * 140 ms and move over 180 ms, a tab's close button fades over 120 ms. */

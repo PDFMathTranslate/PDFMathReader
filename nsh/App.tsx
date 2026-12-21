@@ -34,13 +34,7 @@ import {
 } from './src/session';
 import { immersiveHeaderHidden } from './src/navigation/immersive';
 import { applicationMenu, mainWindowOpen } from './src/shell/menu';
-import {
-  announceSidebarEntrance,
-  DOCUMENT_CLOSE_MS,
-  DOCUMENT_CURVE,
-  DOCUMENT_OPEN_MS,
-  slow,
-} from './src/shell/motion';
+import { announceSidebarEntrance, documentSceneMotion } from './src/shell/motion';
 import { refreshPdfApplications } from './src/shell/open-with';
 import { colors, glass, solid } from './src/shell/theme';
 import { Toast } from './src/shell/Toast';
@@ -95,20 +89,7 @@ function sceneChange(tab: Tab, doc: string | null): 'open' | 'close' | null {
 function ReaderScene(props: { tab: Tab; doc: () => PdfInfo }) {
   const opening = sceneChange(props.tab, untracked(props.doc).id) === 'open';
   if (opening) announceSidebarEntrance('document');
-  const motion = createMotion(
-    opening
-      ? {
-          initial: { opacity: 0, scale: 0.97 },
-          enter: {
-            duration: slow(DOCUMENT_OPEN_MS),
-            keyframes: {
-              opacity: [{ value: 0, easing: DOCUMENT_CURVE }, 1],
-              scale: [{ value: 0.97, easing: DOCUMENT_CURVE }, 1],
-            },
-          },
-        }
-      : {},
-  );
+  const motion = createMotion(opening ? documentSceneMotion(true) : {});
   return (
     <View testID="reader-scene" class="flex-1" style={motion.style}>
       <ReaderView doc={props.doc} />
@@ -119,17 +100,7 @@ function ReaderScene(props: { tab: Tab; doc: () => PdfInfo }) {
 /** The start page, fading back in over Electron's 300 ms when the tab's document closes. */
 function LibraryScene(props: { tab: Tab }) {
   const closing = sceneChange(props.tab, null) === 'close';
-  const motion = createMotion(
-    closing
-      ? {
-          initial: { opacity: 0 },
-          enter: {
-            duration: slow(DOCUMENT_CLOSE_MS),
-            keyframes: { opacity: [{ value: 0, easing: 'easeInOut' }, 1] },
-          },
-        }
-      : {},
-  );
+  const motion = createMotion(closing ? documentSceneMotion(false) : {});
   return (
     <View testID="library-scene" class="flex-1" style={motion.style}>
       <LibraryView />

@@ -60,6 +60,8 @@ const clamp = (value: number, low: number, high: number) =>
 
 /** How long after its last event a pinch counts as over when no `end` comes. */
 const PINCH_IDLE_MS = 160;
+const LAYOUT_MS = 300;
+const LAYOUT_EASING: [number, number, number, number] = [0.22, 0.75, 0.2, 1];
 
 /** The horizontal reader's pinch handler while it shows, for `pinchReader`. */
 export let pinchHandler:
@@ -199,18 +201,6 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
     });
   };
 
-  /** Zooms, fits and pages per row keep the reading position, as the vertical reader does,
-   * without its morph: Electron animates them in the vertical layout only. */
-  const changeLayout = (_kind: LayoutChange, apply: () => void) => {
-    const view = readView();
-    batch(apply);
-    if (view) placeView(view);
-  };
-  setLayoutChanger(changeLayout);
-
-  /** A touchpad pinch, as in the vertical reader: while the fingers move the pages are only
-   * scaled about the point under them; when the gesture ends (or 160 ms after its last event)
-   * the zoom is laid out with that point of its page kept under the fingers. */
   const motionScale = createAnimatedValue(1);
   const motionX = createAnimatedValue(0);
   const motionY = createAnimatedValue(0);
@@ -219,6 +209,53 @@ export function HorizontalPages(props: { doc: () => PdfInfo }) {
     motionX.set(0);
     motionY.set(0);
   };
+
+  /** Keep the active page's frame in place while the new horizontal layout commits, then morph
+   * the old frame into the new one. This is the same snapshot-style transition used by Electron
+   * for fit and layout changes, expressed as a transform because native views have no DOM clone. */
+  const changeLayout = (kind: LayoutChange, apply: () => void, animate = true) => {
+    const view = readView();
+    if (!view || restoring || untracked(viewport).width <= 0) {
+      batch(apply);
+      return;
+    }
+    const page = untracked(props.doc).pages[view.page];
+    if (!page) {
+      batch(apply);
+      return;
+    }
+    settle();
+    noteProgrammaticScroll();
+    const crop = untracked(pageCrop);
+    const beforeScale = untracked(pageScale);
+    const beforeSize = untracked(sizes)[view.page];
+    const beforeX = columnLeft(position, view.page);
+    const beforeY =
+      top() +
+      (untracked(band) - (beforeSize?.height ?? 0)) / 2 +
+      pageFrame() / 2 -
+      untracked(scrollY);
+    batch(apply);
+    const afterScale = untracked(pageScale);
+    if (Math.abs(afterScale - beforeScale) < 0.00001 && kind !== 'fit') return;
+    placeView(view);
+    const afterSize = untracked(sizes)[view.page];
+    if (!afterSize) return;
+    const afterX = pageFrame() / 2 - (view.offsetX - crop.left) * page.width * afterScale;
+    const afterY = toolbarHeight() - (view.offsetY - crop.top) * page.height * afterScale;
+    if (untracked(reduceMotion) || !animate) return;
+    const ratio = (beforeSize?.width ?? 1) / Math.max(1, afterSize.width);
+    const shiftX = beforeX - ratio * afterX - (untracked(viewport).width / 2) * (1 - ratio);
+    const shiftY = beforeY - ratio * afterY - (untracked(viewport).height / 2) * (1 - ratio);
+    void motionScale.keyframes([ratio, 1], { duration: LAYOUT_MS, easing: LAYOUT_EASING });
+    void motionX.keyframes([shiftX, 0], { duration: LAYOUT_MS, easing: LAYOUT_EASING });
+    void motionY.keyframes([shiftY, 0], { duration: LAYOUT_MS, easing: LAYOUT_EASING });
+  };
+  setLayoutChanger(changeLayout);
+
+  /** A touchpad pinch, as in the vertical reader: while the fingers move the pages are only
+   * scaled about the point under them; when the gesture ends (or 160 ms after its last event)
+   * the zoom is laid out with that point of its page kept under the fingers. */
   let pinchFactor = 1;
   let pinchPoint = { x: 0, y: 0 };
   let pinchFrame = 0;
