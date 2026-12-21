@@ -17,6 +17,8 @@ import {
   openFromPicker,
   opening,
   openSample,
+  pageAreaHeight,
+  pageAreaWidth,
   toolbarHeight,
 } from './session';
 import { general, setGeneral } from './settings/general-actions';
@@ -229,7 +231,14 @@ function Gallery() {
     <Scroll
       testID="recent-gallery"
       horizontal
-      style={{ width: galleryWidth(), maxWidth: '100%' }}
+      style={{
+        width: galleryWidth(),
+        maxWidth: '100%',
+        zIndex: zooming() ? 5 : undefined,
+        paddingTop: zooming() ? 296 : undefined,
+        marginTop: zooming() ? -292 : undefined,
+        pointerEvents: zooming() ? 'none' : undefined,
+      }}
       contentStyle={{ flexGrow: 1 }}
     >
       <View
@@ -294,7 +303,15 @@ function Gallery() {
  * its first page, then the title, page count and Remove. */
 function RecentList() {
   return (
-    <View testID="recent-list" class="w-full" style={{ maxWidth: LIST_MAX_WIDTH, gap: 6 }}>
+    <Scroll
+      testID="recent-list"
+      class="w-full"
+      style={{
+        maxWidth: LIST_MAX_WIDTH,
+        maxHeight: Math.max(148, (pageAreaHeight() || 700) - toolbarHeight() - 340),
+      }}
+      contentStyle={{ gap: 6 }}
+    >
       <Each of={library()} key={(entry) => entry.id}>
         {(entry) => (
           <View
@@ -345,7 +362,7 @@ function RecentList() {
           </View>
         )}
       </Each>
-    </View>
+    </Scroll>
   );
 }
 
@@ -454,10 +471,15 @@ function StartPage() {
       class="flex-1 items-center justify-center"
       style={{
         backgroundColor: fills.pageArea,
-        paddingTop: toolbarHeight() + 41,
-        paddingBottom: 24,
-        paddingHorizontal: 24,
-        gap: 18,
+        paddingTop: toolbarHeight() + (pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 24),
+        paddingBottom: pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 24,
+        paddingHorizontal: pageAreaWidth() > 0 && pageAreaWidth() < 700 ? 14 : 24,
+        gap: pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 18,
+        minHeight: 0,
+      }}
+      onLayout={(event) => {
+        pageAreaWidth.set(event.bounds.size.width);
+        pageAreaHeight.set(event.bounds.size.height);
       }}
     >
       <TitlebarWash surface="page" />
@@ -500,7 +522,7 @@ function StartPage() {
           <View
             testID="recent-heading"
             class="flex-row items-center justify-between self-stretch"
-            style={{ gap: 16, marginBottom: 14 }}
+            style={{ gap: 16, marginBottom: 14, flexWrap: 'wrap', rowGap: 8 }}
           >
             <Text
               style={{
