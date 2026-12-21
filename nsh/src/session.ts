@@ -268,13 +268,13 @@ export function activeTabSignal<T>(pick: (tab: Tab) => Signal<T>): Signal<T> {
   return read;
 }
 
+/** The page area's width and height, kept by the reader and start page. */
+export const pageAreaWidth = signal(0);
+export const pageAreaHeight = signal(0);
 export const currentDocument = activeTabSignal((tab) => tab.document);
 export const notice = signal<string | null>(null);
 /** View points per PDF point chosen by the user; `null` fits the page width. */
 export const zoom = activeTabSignal((tab) => tab.zoom);
-/** The page area's width and height, kept by the reader. */
-export const pageAreaWidth = signal(0);
-export const pageAreaHeight = signal(0);
 /** The 1-point frame around each page, both sides together. */
 export const PAGE_FRAME = 2;
 const fitMode = activeTabSignal((tab) => tab.fit);

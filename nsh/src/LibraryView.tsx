@@ -465,6 +465,8 @@ export function LibraryView() {
 }
 
 function StartPage() {
+  const compact = () => pageAreaWidth() > 0 && pageAreaWidth() <= 700;
+  const narrow = () => pageAreaWidth() > 0 && pageAreaWidth() <= 420;
   return (
     <View
       testID="library"
@@ -473,7 +475,7 @@ function StartPage() {
         backgroundColor: fills.pageArea,
         paddingTop: toolbarHeight() + (pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 24),
         paddingBottom: pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 24,
-        paddingHorizontal: pageAreaWidth() > 0 && pageAreaWidth() < 700 ? 14 : 24,
+        paddingHorizontal: compact() ? 14 : 24,
         gap: pageAreaHeight() > 0 && pageAreaHeight() < 600 ? 12 : 18,
         minHeight: 0,
       }}
@@ -522,7 +524,7 @@ function StartPage() {
           <View
             testID="recent-heading"
             class="flex-row items-center justify-between self-stretch"
-            style={{ gap: 16, marginBottom: 14, flexWrap: 'wrap', rowGap: 8 }}
+            style={{ gap: narrow() ? 8 : 16, marginBottom: 14 }}
           >
             <Text
               style={{
@@ -534,7 +536,7 @@ function StartPage() {
             >
               {t('recent')}
             </Text>
-            <View class="flex-row items-center" style={{ gap: 10 }}>
+            <View class="flex-row items-center" style={{ gap: narrow() ? 6 : 10 }}>
               <View
                 role="button"
                 testID="clear-recents"
@@ -542,7 +544,7 @@ function StartPage() {
                 class="items-center justify-center"
                 hoverStyle={{ backgroundColor: chrome.raised }}
                 activeStyle={{ backgroundColor: chrome.pressed }}
-                style={{ ...headerControl(), paddingHorizontal: 14 }}
+                style={{ ...headerControl(), paddingHorizontal: narrow() ? 10 : 14 }}
               >
                 <Text style={{ fontSize: 13, fontWeight: '500', color: colors.text }}>
                   {t('clearRecents')}

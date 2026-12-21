@@ -4,6 +4,7 @@ import { immersiveHeaderHidden } from '../navigation/immersive';
 import {
   currentDocument,
   currentPage,
+  pageAreaWidth,
   fullScreen,
   searchOpen,
   sidebarVisible,
@@ -172,6 +173,7 @@ export function Toolbar() {
 /** The toolbar's row, gone while the immersive header hides it and in full screen (Electron's
  * `.is-fullscreen .toolbar`, with the tab bar in it). */
 function ToolbarBar() {
+  const compact = () => !currentDocument() && pageAreaWidth() > 0 && pageAreaWidth() <= 700;
   return (
     <View
       testID="toolbar"
@@ -180,10 +182,10 @@ function ToolbarBar() {
       class="absolute left-0 right-0 top-0 flex-row items-center"
       style={{
         height: toolbarHeight(),
-        paddingLeft: 88,
-        paddingRight: 14,
+        paddingLeft: compact() ? 52 : 88,
+        paddingRight: compact() ? 10 : 14,
         paddingBottom: tabBarVisible() ? TAB_BAR_HEIGHT : 0,
-        gap: 18,
+        gap: compact() ? 6 : 18,
         backgroundColor: 'transparent',
       }}
     >
@@ -204,7 +206,7 @@ function ToolbarBar() {
           />
         </View>
       </If>
-      <View class="flex-1 justify-center" style={{ minWidth: 0, gap: 1 }}>
+      <View class="flex-1 justify-center" style={{ minWidth: 0, gap: 1, overflow: 'hidden' }}>
         <Title />
         <If when={currentDocument()}>
           {(doc) => (
